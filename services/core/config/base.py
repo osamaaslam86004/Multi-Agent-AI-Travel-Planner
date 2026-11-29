@@ -4,7 +4,7 @@ aliases, profile management, and validation.
 """
 
 import os
-from typing import Any, Self, TypeVar
+from typing import Any, Self, TypeVar, get_origin
 
 from pydantic import BaseModel
 
@@ -67,7 +67,7 @@ class BaseDomainSettings(BaseModel):
                         data[field_name] = env_val
                 elif annotation is bool or annotation is (bool | None):
                     data[field_name] = env_val.lower() in ("true", "1", "yes", "on")
-                elif annotation is list[str] or annotation is (list[str] | None):
+                elif get_origin(annotation) is list or annotation is list:
                     if isinstance(env_val, str):
                         data[field_name] = [
                             item.strip() for item in env_val.split(",") if item.strip()

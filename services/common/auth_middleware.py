@@ -24,6 +24,7 @@ EXPECTED_ISSUER = _s.auth.jwt_issuer
 EXPECTED_AUDIENCE = _s.auth.jwt_audience
 ENVIRONMENT = _s.app.environment
 _jwks_client: PyJWKClient | None = None
+
 security_scheme = HTTPBearer(auto_error=False)
 CredentialsDep = Annotated[
     HTTPAuthorizationCredentials | None, Depends(security_scheme)
@@ -125,14 +126,14 @@ async def get_current_user(
                     detail="Authentication token has been revoked.",
                     headers={"WWW-Authenticate": "Bearer error='invalid_token'"},
                 )
-            if sid and await r.get(f"revoked:sid:{sid}"):
+            if sid and await r.get(f"revoked_sid:{digest(sid)}"):
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="User session has been revoked.",
                     headers={"WWW-Authenticate": "Bearer error='invalid_token'"},
                 )
             if user_id:
-                valid_after = await r.get(f"tokens_valid_after:{user_id}")
+                valid_after = await r.get(f"user_tokens_valid_after:{user_id}")
                 iat = payload.get("iat", 0)
                 if valid_after and iat < float(valid_after):
                     raise HTTPException(

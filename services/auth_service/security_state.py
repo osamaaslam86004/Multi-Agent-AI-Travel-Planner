@@ -357,6 +357,7 @@ async def is_session_revoked(sid: str) -> bool:
     r = await _redis()
     if r is not None:
         return bool(await r.get(f"revoked_sid:{digest(sid)}"))
+    return bool(_in_memory_sec_state.get(f"revoked_sid:{digest(sid)}"))
 
 
 async def check_and_mark_totp_used(

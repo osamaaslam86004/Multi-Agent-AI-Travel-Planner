@@ -254,9 +254,20 @@ def evaluate_scim_filter(resource_dict: dict, filter_query: str) -> bool:
     attr_path, op, target_val = tokens[0], tokens[1].lower(), tokens[2].strip("\"'")
     val = _get_nested_attr(resource_dict, attr_path)
     if isinstance(val, list):
+        str_vals = [str(x).lower() for x in val]
+        t_val = str(target_val).lower()
         if op == "eq":
-            return target_val in [str(x) for x in val]
-        return len(val) > 0
+            return t_val in str_vals
+        elif op == "ne":
+            return t_val not in str_vals
+        elif op == "co":
+            return any(t_val in s for s in str_vals)
+        elif op == "sw":
+            return any(s.startswith(t_val) for s in str_vals)
+        elif op == "ew":
+            return any(s.endswith(t_val) for s in str_vals)
+        elif op == "pr":
+            return len(val) > 0
     if val is None:
         return op == "ne"
     s_val = str(val).lower()

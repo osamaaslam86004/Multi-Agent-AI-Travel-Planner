@@ -695,6 +695,10 @@ class SAML2Adapter(BaseAuthProviderAdapter):
             raise ValueError("SAML Response IssueInstant is required")
         try:
             issue_time = datetime.fromisoformat(response_issue)
+            if issue_time.tzinfo is None:
+                issue_time = issue_time.replace(tzinfo=UTC)
+            else:
+                issue_time = issue_time.astimezone(UTC)
         except ValueError as exc:
             raise ValueError("Invalid SAML Response IssueInstant") from exc
         if issue_time > datetime.now(UTC) + timedelta(
@@ -780,7 +784,10 @@ class SAML2Adapter(BaseAuthProviderAdapter):
         now = datetime.now(UTC)
 
         def parse_time(val: str) -> datetime:
-            return datetime.fromisoformat(val)
+            dt = datetime.fromisoformat(val)
+            if dt.tzinfo is None:
+                return dt.replace(tzinfo=UTC)
+            return dt.astimezone(UTC)
 
         if not_on_or_after and now >= parse_time(not_on_or_after):
             raise ValueError("SAML assertion expired or missing expiry")
