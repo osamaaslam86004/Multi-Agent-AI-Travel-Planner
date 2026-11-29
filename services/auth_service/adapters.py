@@ -695,6 +695,10 @@ class SAML2Adapter(BaseAuthProviderAdapter):
             raise ValueError("SAML Response IssueInstant is required")
         try:
             issue_time = datetime.fromisoformat(response_issue)
+            if issue_time.tzinfo is None:
+                issue_time = issue_time.replace(tzinfo=UTC)
+            else:
+                issue_time = issue_time.astimezone(UTC)
         except ValueError as exc:
             raise ValueError("Invalid SAML Response IssueInstant") from exc
         if issue_time > datetime.now(UTC) + timedelta(
@@ -729,11 +733,22 @@ class SAML2Adapter(BaseAuthProviderAdapter):
         if signature is None:
             raise ValueError("SAML Response/Assertion signature missing")
         target_id = signed_target.attrib.get("ID")
-        ref_node = signature.find(".//ds:Reference", ns)
-        ref_uri = ref_node.attrib.get("URI", "") if ref_node is not None else ""
-        if target_id and ref_uri and ref_uri != f"#{target_id}":
+        if not target_id or not target_id.strip():
             raise ValueError(
-                "SAML XML Signature Wrapping (XSW) detected: Reference URI mismatch"
+                "SAML signature target element is missing required 'ID' attribute"
+            )
+        ref_node = signature.find(".//ds:Reference", ns)
+        if ref_node is None:
+            raise ValueError("SAML Signature element missing ds:Reference node")
+        ref_uri = ref_node.attrib.get("URI", "").strip()
+        if not ref_uri:
+            raise ValueError(
+                "SAML Signature ds:Reference node missing required 'URI' attribute"
+            )
+        expected_ref_uri = f"#{target_id.strip()}"
+        if ref_uri != expected_ref_uri:
+            raise ValueError(
+                f"SAML XML Signature Wrapping (XSW) detected: Reference URI '{ref_uri}' does not match target ID '{expected_ref_uri}'"
             )
         if xmlsec is not None:
             try:
@@ -769,7 +784,10 @@ class SAML2Adapter(BaseAuthProviderAdapter):
         now = datetime.now(UTC)
 
         def parse_time(val: str) -> datetime:
-            return datetime.fromisoformat(val)
+            dt = datetime.fromisoformat(val)
+            if dt.tzinfo is None:
+                return dt.replace(tzinfo=UTC)
+            return dt.astimezone(UTC)
 
         if not_on_or_after and now >= parse_time(not_on_or_after):
             raise ValueError("SAML assertion expired or missing expiry")

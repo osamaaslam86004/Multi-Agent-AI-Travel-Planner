@@ -2,22 +2,27 @@
 Base configuration settings engine built on Pydantic v2 with environment variable parsing,
 aliases, profile management, and validation.
 """
+
 import os
-from typing import Any, Self, TypeVar
+from typing import Any, Self, TypeVar, get_origin
 
 from pydantic import BaseModel
 
 T = TypeVar("T", bound="BaseDomainSettings")
+
+
 class BaseDomainSettings(BaseModel):
     """
     Base domain settings model. Automatically populates fields from environment variables
     matching field names or explicit aliases, with support for environment prefixes.
     """
+
     model_config = {
         "arbitrary_types_allowed": True,
         "populate_by_name": True,
         "extra": "ignore",
     }
+
     @classmethod
     def load_from_env(
         cls, prefix: str = "", aliases: dict[str, str] | None = None
@@ -62,7 +67,7 @@ class BaseDomainSettings(BaseModel):
                         data[field_name] = env_val
                 elif annotation is bool or annotation is (bool | None):
                     data[field_name] = env_val.lower() in ("true", "1", "yes", "on")
-                elif annotation is list[str] or annotation is (list[str] | None):
+                elif get_origin(annotation) is list or annotation is list:
                     if isinstance(env_val, str):
                         data[field_name] = [
                             item.strip() for item in env_val.split(",") if item.strip()
