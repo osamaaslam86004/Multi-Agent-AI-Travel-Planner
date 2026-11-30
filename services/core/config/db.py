@@ -2,9 +2,28 @@
 Database Domain Settings.
 """
 
+import os
+
 from pydantic import Field
 
 from services.core.config.base import BaseDomainSettings
+
+SERVICE_POOL_PROFILES: dict[str, tuple[int, int, float, float]] = {
+    "bff_gateway": (5, 20, 5.0, 10.0),
+    "bff-gateway": (5, 20, 5.0, 10.0),
+    "auth_service": (5, 25, 3.0, 5.0),
+    "auth-service": (5, 25, 3.0, 5.0),
+    "trip_store": (2, 10, 10.0, 30.0),
+    "trip-store": (2, 10, 10.0, 30.0),
+    "synthesis_service": (2, 10, 5.0, 15.0),
+    "synthesis-service": (2, 10, 5.0, 15.0),
+    "flight_service": (2, 10, 5.0, 15.0),
+    "flight-service": (2, 10, 5.0, 15.0),
+    "hotel_service": (2, 10, 5.0, 15.0),
+    "hotel-service": (2, 10, 5.0, 15.0),
+    "weather_service": (2, 10, 5.0, 15.0),
+    "weather-service": (2, 10, 5.0, 15.0),
+}
 
 
 class DatabaseSettings(BaseDomainSettings):
@@ -47,6 +66,36 @@ class DatabaseSettings(BaseDomainSettings):
         if self.read_replica_host:
             return f"postgresql://{self.user}:{self.password}@{self.read_replica_host}:{self.read_replica_port}/{self.db_name}"
         return self.dsn
+
+    def get_service_pool_config(
+        self, service_name: str | None = None
+    ) -> dict[str, float | int]:
+        svc = service_name or os.getenv("SERVICE_NAME") or os.getenv("APP_NAME") or ""
+        svc_key = svc.lower().strip()
+        profile = SERVICE_POOL_PROFILES.get(svc_key)
+
+        if profile:
+            default_min, default_max, default_conn_timeout, default_stmt_timeout = (
+                profile
+            )
+        else:
+            default_min = self.pool_min_size
+            default_max = self.pool_max_size
+            default_conn_timeout = self.pool_timeout_seconds
+            default_stmt_timeout = self.statement_timeout_seconds
+
+        min_s = int(os.getenv("POSTGRES_POOL_MIN", default_min))
+        max_s = int(os.getenv("POSTGRES_POOL_MAX", default_max))
+        conn_t = float(os.getenv("POSTGRES_POOL_TIMEOUT", default_conn_timeout))
+        stmt_t = float(os.getenv("POSTGRES_STATEMENT_TIMEOUT", default_stmt_timeout))
+
+        return {
+            "pool_min_size": min_s,
+            "pool_max_size": max_s,
+            "pool_timeout_seconds": conn_t,
+            "statement_timeout_seconds": stmt_t,
+            "statement_timeout_ms": int(stmt_t * 1000),
+        }
 
     @classmethod
     def load(cls) -> "DatabaseSettings":

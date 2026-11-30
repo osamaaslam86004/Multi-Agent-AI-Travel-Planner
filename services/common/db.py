@@ -14,12 +14,17 @@ from typing import Any
 
 try:
     import psycopg
-    from psycopg_pool import AsyncConnectionPool
 
-    _PSYCOPG_ERRORS = (psycopg.Error,)
+    # import psycopg_pool
+    from psycopg_pool import AsyncConnectionPool
+    from psycopg_pool.errors import PoolTimeout
+
+    _PSYCOPG_ERRORS = (psycopg.Error, PoolTimeout)
 except ImportError:
     psycopg = None
+    psycopg_pool = None
     AsyncConnectionPool = None
+    PoolTimeout = Exception
     _PSYCOPG_ERRORS = ()
 from services.core.config import get_settings
 
@@ -323,23 +328,26 @@ async def init_identity_schema(conn: Any) -> None:
     await conn.commit()
 
 
-async def init_db_pool(replica: bool = False) -> Any:
+async def init_db_pool(service_name: str | None = None, replica: bool = False) -> Any:
     global _write_pool, _read_pool, _pool
     db_cfg = _get_db_settings()
-    env = get_settings().app.environment.lower()
-    allow_fallback = db_cfg.allow_dev_fallback
+    app_cfg = get_settings().app
+    env = app_cfg.environment.lower()
+
+    pool_cfg = db_cfg.get_service_pool_config(service_name)
+    allow_fallback = env == "development" and db_cfg.allow_dev_fallback
 
     if replica:
         if _read_pool is not None:
             return _read_pool
         if db_cfg.read_replica_host is None:
-            return await init_db_pool(replica=False)
+            return await init_db_pool(service_name=service_name, replica=False)
     else:
         if _write_pool is not None:
             return _write_pool
 
     if psycopg is None or AsyncConnectionPool is None:
-        if env in ("production", "staging") or not allow_fallback:
+        if not allow_fallback:
             raise RuntimeError(
                 "PostgreSQL driver unavailable; fail-closed persistence required in staging/production."
             )
@@ -349,30 +357,46 @@ async def init_db_pool(replica: bool = False) -> Any:
         conn_str = db_cfg.read_replica_dsn if replica else db_cfg.dsn
         pool_inst = AsyncConnectionPool(
             conninfo=conn_str,
-            min_size=db_cfg.pool_min_size,
-            max_size=db_cfg.pool_max_size,
-            timeout=db_cfg.pool_timeout_seconds,
+            min_size=int(pool_cfg["pool_min_size"]),
+            max_size=int(pool_cfg["pool_max_size"]),
+            timeout=float(pool_cfg["pool_timeout_seconds"]),
             open=False,
         )
-        await pool_inst.open()
+        try:
+            await pool_inst.open()
+        except PoolTimeout as exc:
+            raise DatabasePoolExhaustedError(
+                "PostgreSQL connection pool acquisition timeout"
+            ) from exc
+
         if replica:
             _read_pool = pool_inst
-            logger.info("Initialized Postgres READ replica connection pool.")
+            logger.info(
+                f"Initialized Postgres READ replica connection pool for service '{service_name or 'default'}' "
+                f"(min={pool_cfg['pool_min_size']}, max={pool_cfg['pool_max_size']}, "
+                f"timeout={pool_cfg['pool_timeout_seconds']}s)."
+            )
         else:
             _write_pool = pool_inst
             _pool = pool_inst
-            logger.info("Initialized Postgres PRIMARY connection pool.")
+            logger.info(
+                f"Initialized Postgres PRIMARY connection pool for service '{service_name or 'default'}' "
+                f"(min={pool_cfg['pool_min_size']}, max={pool_cfg['pool_max_size']}, "
+                f"timeout={pool_cfg['pool_timeout_seconds']}s)."
+            )
             async with pool_inst.connection() as conn:
                 await init_identity_schema(conn)
         return pool_inst
+    except DatabasePoolExhaustedError:
+        raise
     except Exception as exc:
-        if env in ("production", "staging") or not allow_fallback:
+        if not allow_fallback:
             logger.exception(
                 "PostgreSQL pool initialization failed; refusing fallback in environment '%s'",
                 env,
             )
             raise RuntimeError(
-                "PostgreSQL unavailable; fail-closed persistence required."
+                f"PostgreSQL unavailable; fail-closed persistence required in environment '{env}'."
             ) from exc
         logger.warning(
             "Postgres pool initialization failed: %s. Controlled development-only memory fallback active.",
@@ -395,14 +419,94 @@ async def close_db_pool() -> None:
 
 
 @contextlib.asynccontextmanager
-async def get_tenant_conn(tenant_id: str = "default") -> AsyncGenerator[Any, None]:
-    pool = await init_db_pool()
+async def get_tenant_conn(
+    tenant_id: str = "default",
+    isolation_level: str | None = None,
+    replica: bool = False,
+    service_name: str | None = None,
+) -> AsyncGenerator[Any, None]:
+    try:
+        pool = await init_db_pool(service_name=service_name, replica=replica)
+    except (*_DB_ERRORS, TimeoutError) as exc:
+        logger.warning(f"Database Unavailable: {exc}")
+        raise
+
     if pool is None:
         yield None
         return
-    async with pool.connection() as conn, conn.cursor() as cur:
-        await cur.execute("SET LOCAL app.current_tenant_id = %s;", (tenant_id,))
-    yield conn
+
+    db_cfg = _get_db_settings()
+    pool_cfg = db_cfg.get_service_pool_config(service_name)
+    conn_timeout = float(pool_cfg["pool_timeout_seconds"])
+
+    try:
+        async with pool.connection(timeout=conn_timeout) as conn:
+            async with conn.cursor() as cur:
+                stmt_ms = int(pool_cfg["statement_timeout_ms"])
+                if stmt_ms > 0:
+                    await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
+                await cur.execute("SET LOCAL app.current_tenant_id = %s;", (tenant_id,))
+                if isolation_level:
+                    iso_clean = isolation_level.upper().strip()
+                    if iso_clean in (
+                        "READ COMMITTED",
+                        "REPEATABLE READ",
+                        "SERIALIZABLE",
+                    ):
+                        await cur.execute(
+                            f"SET TRANSACTION ISOLATION LEVEL {iso_clean};"
+                        )
+            yield conn
+    except Exception as exc:
+        if (
+            (PoolTimeout is not Exception and isinstance(exc, PoolTimeout))
+            or "timeout" in str(exc).lower()
+            or "exhausted" in str(exc).lower()
+        ):
+            raise DatabasePoolExhaustedError(
+                "Database connection pool exhausted"
+            ) from exc
+        raise
+
+
+@contextlib.asynccontextmanager
+async def get_db_connection(
+    tenant_id: str = "default",
+    isolation_level: str = "READ COMMITTED",
+    replica: bool = False,
+    service_name: str | None = None,
+) -> AsyncGenerator[Any, None]:
+    """Context manager for acquiring tenant-isolated, transaction-configured database connections."""
+    async with get_tenant_conn(
+        tenant_id=tenant_id,
+        isolation_level=isolation_level,
+        replica=replica,
+        service_name=service_name,
+    ) as conn:
+        yield conn
+
+
+async def db_health_check(
+    timeout_seconds: float = 2.0, service_name: str | None = None
+) -> bool:
+    """Async database health check executing 'SELECT 1' with 2s timeout."""
+    import asyncio
+
+    try:
+        pool = await init_db_pool(service_name=service_name)
+        if pool is None:
+            return False
+
+        async def _ping():
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute("SELECT 1;")
+                row = await cur.fetchone()
+                return row is not None and row[0] == 1
+
+        return await asyncio.wait_for(_ping(), timeout=timeout_seconds)
+    except (*_DB_ERRORS, TimeoutError) as exc:
+        logger.warning(f"Database health check failed: {exc}")
+        return False
 
 
 # --- User Profile & Credential Repository ---
@@ -2243,28 +2347,28 @@ async def db_delete_scim_token(token_id: str, org_id: str) -> bool:
     return False
 
 
-async def db_health_check(replica: bool = False) -> bool:
-    import asyncio
+# Commented: Look Like a Re-definition of exisitng db_health_check
+#
+# async def db_health_check(replica: bool = False) -> bool:
+#     import asyncio
 
-    try:
-        async with asyncio.timeout(2.0):
-            pool = await init_db_pool(replica=replica)
-            if pool is None:
-                return False
-            async with pool.connection() as conn, conn.cursor() as cur:
-                await cur.execute("SELECT 1;")
-                row = await cur.fetchone()
-                return row is not None and row[0] == 1
-    except (*_DB_ERRORS, TimeoutError) as exc:
-        logger.warning("Database health check failed (replica=%s): %s", replica, exc)
-        return False
+#     try:
+#         async with asyncio.timeout(2.0):
+#             pool = await init_db_pool(replica=replica)
+#             if pool is None:
+#                 return False
+#             async with pool.connection() as conn, conn.cursor() as cur:
+#                 await cur.execute("SELECT 1;")
+#                 row = await cur.fetchone()
+#                 return row is not None and row[0] == 1
+#     except (*_DB_ERRORS, TimeoutError) as exc:
+#         logger.warning("Database health check failed (replica=%s): %s", replica, exc)
+#         return False
 
 
 # ==============================================================================
 # Phase 3.3 — Expanded Domain CRUD Helpers
 # ==============================================================================
-
-
 async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
     pref_id = prefs.get("preference_id") or f"pref_{uuid.uuid4().hex[:12]}"
     user_id = prefs["user_id"]
@@ -2276,7 +2380,6 @@ async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
     airlines = json.dumps(prefs.get("preferred_airlines", []))
     hotels = json.dumps(prefs.get("preferred_hotel_chains", []))
     accessibility = json.dumps(prefs.get("accessibility_needs", []))
-
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -2358,7 +2461,6 @@ async def db_create_trip_version(version_dict: dict[str, Any]) -> str:
     snapshot = json.dumps(version_dict["snapshot_payload"])
     change_summary = version_dict.get("change_summary")
     created_by = version_dict["created_by"]
-
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -2512,7 +2614,6 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
     currency = item_dict.get("currency", "USD")
     booking_ref = item_dict.get("booking_reference")
     metadata = json.dumps(item_dict.get("metadata", {}))
-
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -2603,7 +2704,6 @@ async def db_add_budget_entry(entry_dict: dict[str, Any]) -> str:
     actual = entry_dict.get("actual_amount", 0.0)
     currency = entry_dict.get("currency", "USD")
     notes = entry_dict.get("notes")
-
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -2671,7 +2771,6 @@ async def db_create_saved_item(item_dict: dict[str, Any]) -> str:
     title = item_dict["title"]
     payload = json.dumps(item_dict["payload"])
     tags = json.dumps(item_dict.get("tags", []))
-
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -2730,7 +2829,6 @@ async def db_create_travel_document(doc_dict: dict[str, Any]) -> str:
     file_path = doc_dict.get("file_path")
     exp_date = doc_dict.get("expiration_date")
     metadata = json.dumps(doc_dict.get("metadata", {}))
-
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -2766,7 +2864,6 @@ async def db_create_notification(notif_dict: dict[str, Any]) -> str:
     body = notif_dict["body"]
     is_read = notif_dict.get("is_read", False)
     payload = json.dumps(notif_dict.get("payload", {}))
-
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -2791,7 +2888,6 @@ async def db_create_user_feedback(fb_dict: dict[str, Any]) -> str:
     rating = fb_dict["rating"]
     comments = fb_dict.get("comments")
     score = fb_dict.get("generation_quality_score")
-
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -2817,7 +2913,6 @@ async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
     status = prov_dict.get("fetch_status", "live")
     latency = prov_dict.get("latency_ms")
     payload_hash = prov_dict.get("raw_payload_hash")
-
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:

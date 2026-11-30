@@ -225,17 +225,18 @@ async def readiness():
         raise HTTPException(
             status_code=503, detail="Redis is required for auth readiness"
         )
-    from services.common.db import init_db_pool
+    from services.common.db import db_health_check
 
-    pool = await init_db_pool()
-    if ENVIRONMENT in ("production", "staging") and pool is None:
+    db_ok = await db_health_check(service_name="auth_service")
+    if ENVIRONMENT in ("production", "staging") and not db_ok:
         raise HTTPException(
-            status_code=503, detail="PostgreSQL is required for auth readiness"
+            status_code=503,
+            detail="PostgreSQL is required for auth readiness (fail-closed)",
         )
     return {
-        "status": "READY",
+        "status": "READY" if db_ok else "DEGRADED",
         "redis": "connected" if r else "disconnected",
-        "postgres": "connected" if pool else "development-memory",
+        "postgres": "connected" if db_ok else "development-memory",
     }
 
 

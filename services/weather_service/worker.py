@@ -1,8 +1,9 @@
+from services.common.db import db_health_check
+
 """
 Weather Agent background worker subscribing to Redis Streams with OpenTelemetry tracing,
 Structured Logging, Signal-based Graceful Shutdown, and HTTP Health Probes.
 """
-
 import asyncio
 import logging
 import os
@@ -46,8 +47,16 @@ async def handle_liveness(request):
 
 
 async def handle_readiness(request):
+    db_ok = await db_health_check(service_name="weather_service")
+    env = get_settings().app.environment.lower()
+    if not db_ok and env in ("production", "staging"):
+        return web.json_response(
+            {"status": "UNHEALTHY", "database": "unavailable"}, status=503
+        )
     if is_healthy and not stop_event.is_set():
-        return web.json_response({"status": "READY"})
+        return web.json_response(
+            {"status": "READY", "database": "connected" if db_ok else "degraded"}
+        )
     return web.json_response({"status": "DRAINING"}, status=503)
 
 

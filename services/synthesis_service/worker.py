@@ -15,7 +15,12 @@ from aiohttp import web
 from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-from services.common.db import record_llm_usage, record_trip_event, upsert_trip_result
+from services.common.db import (
+    db_health_check,
+    record_llm_usage,
+    record_trip_event,
+    upsert_trip_result,
+)
 from services.common.event_bus import EventBus
 from services.common.pii_redactor import redact_pii, sanitize_tool_output
 from services.common.schemas import (
@@ -56,8 +61,16 @@ async def handle_liveness(request):
 
 
 async def handle_readiness(request):
+    db_ok = await db_health_check(service_name="synthesis_service")
+    env = get_settings().app.environment.lower()
+    if not db_ok and env in ("production", "staging"):
+        return web.json_response(
+            {"status": "UNHEALTHY", "database": "unavailable"}, status=503
+        )
     if is_healthy and not stop_event.is_set():
-        return web.json_response({"status": "READY"})
+        return web.json_response(
+            {"status": "READY", "database": "connected" if db_ok else "degraded"}
+        )
     return web.json_response({"status": "DRAINING"}, status=503)
 
 

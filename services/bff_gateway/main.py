@@ -33,6 +33,7 @@ from services.bff_gateway.session_manager import (
 from services.common.db import (
     db_can_access_trip,
     db_get_login_history,
+    db_health_check,
     db_list_user_trips,
     get_trip_by_id,
     relay_outbox,
@@ -205,9 +206,17 @@ async def liveness_probe():
 
 @app.get("/health/ready")
 async def readiness_probe():
+    db_ok = await db_health_check(service_name="bff_gateway")
+    env = _settings.app.environment.lower()
+    if not db_ok and env in ("production", "staging"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database persistence layer unavailable (fail-closed)",
+        )
     return {
-        "status": "READY",
+        "status": "READY" if db_ok else "DEGRADED",
         "service": "bff-gateway",
+        "database": "connected" if db_ok else "unavailable",
         "event_bus": event_bus.is_connected,
     }
 
