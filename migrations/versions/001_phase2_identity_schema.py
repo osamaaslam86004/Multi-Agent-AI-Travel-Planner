@@ -1,6 +1,6 @@
 """Phase 2 Identity and Auth Schema Migration
 Revision ID: 001_phase2_identity
-Revises:
+Revises: None
 Create Date: 2026-11-24 00:00:00.000000
 """
 
@@ -15,6 +15,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    op.execute("SET lock_timeout = '5s';")
     op.execute("""
     CREATE TABLE IF NOT EXISTS orgs (
         org_id VARCHAR(64) PRIMARY KEY,
@@ -146,4 +147,18 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    pass
+    op.execute("SET lock_timeout = '5s';")
+    op.execute("""
+    DROP TABLE IF EXISTS scim_users CASCADE;
+    DROP TABLE IF EXISTS scim_groups CASCADE;
+    DROP TABLE IF EXISTS scim_tokens CASCADE;
+    DROP TABLE IF EXISTS idp_configs CASCADE;
+    DROP TABLE IF EXISTS org_invitations CASCADE;
+    DROP TABLE IF EXISTS role_assignments CASCADE;
+    DROP TABLE IF EXISTS org_memberships CASCADE;
+    DROP TABLE IF EXISTS login_history CASCADE;
+    DROP TABLE IF EXISTS federated_identities CASCADE;
+    DROP TABLE IF EXISTS user_credentials CASCADE;
+    DROP TABLE IF EXISTS user_profiles CASCADE;
+    DROP TABLE IF EXISTS orgs CASCADE;
+    """)

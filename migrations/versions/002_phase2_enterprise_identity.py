@@ -1,48 +1,39 @@
 """Phase 2 Enterprise Identity & Access Management Schema Migration
 Revision ID: 002_phase2_enterprise_identity
-Revises: 001_initial_schema
+Revises: 001_phase2_identity
 Create Date: 2026-11-23 13:30:00.000000
 """
 
-import sqlalchemy as sa
 from alembic import op
 
 revision = "002_phase2_enterprise_identity"
-down_revision = "001_initial_schema"
+down_revision = "001_phase2_identity"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
-    op.create_table(
-        "org_invitations",
-        sa.Column("token", sa.String(128), primary_key=True),
-        sa.Column("email", sa.String(255), nullable=False),
-        sa.Column(
-            "org_id",
-            sa.String(64),
-            sa.ForeignKey("orgs.org_id", ondelete="CASCADE"),
-            nullable=False,
-        ),
-        sa.Column("role", sa.String(64), server_default="member", nullable=False),
-        sa.Column("created_by", sa.String(64), nullable=False),
-        sa.Column(
-            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now()
-        ),
-        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("accepted", sa.Boolean(), server_default="false"),
-    )
-    op.add_column(
-        "user_profiles",
-        sa.Column("deletion_requested_at", sa.DateTime(timezone=True), nullable=True),
-    )
-    op.add_column(
-        "user_profiles",
-        sa.Column("deletion_scheduled_at", sa.DateTime(timezone=True), nullable=True),
-    )
+    op.execute("SET lock_timeout = '5s';")
+    op.execute("""
+    CREATE TABLE IF NOT EXISTS org_invitations (
+        token VARCHAR(128) PRIMARY KEY,
+        email VARCHAR(255) NOT NULL,
+        org_id VARCHAR(64) NOT NULL REFERENCES orgs(org_id) ON DELETE CASCADE,
+        role VARCHAR(64) NOT NULL DEFAULT 'member',
+        created_by VARCHAR(64) NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        expires_at TIMESTAMPTZ NOT NULL,
+        accepted BOOLEAN DEFAULT FALSE
+    );
+    ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS deletion_requested_at TIMESTAMPTZ;
+    ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS deletion_scheduled_at TIMESTAMPTZ;
+    """)
 
 
 def downgrade() -> None:
-    op.drop_column("user_profiles", "deletion_scheduled_at")
-    op.drop_column("user_profiles", "deletion_requested_at")
-    op.drop_table("org_invitations")
+    op.execute("SET lock_timeout = '5s';")
+    op.execute("""
+    ALTER TABLE user_profiles DROP COLUMN IF EXISTS deletion_scheduled_at;
+    ALTER TABLE user_profiles DROP COLUMN IF EXISTS deletion_requested_at;
+    DROP TABLE IF EXISTS org_invitations CASCADE;
+    """)
