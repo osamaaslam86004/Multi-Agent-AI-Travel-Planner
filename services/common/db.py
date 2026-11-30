@@ -333,10 +333,8 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
     db_cfg = _get_db_settings()
     app_cfg = get_settings().app
     env = app_cfg.environment.lower()
-
     pool_cfg = db_cfg.get_service_pool_config(service_name)
     allow_fallback = env == "development" and db_cfg.allow_dev_fallback
-
     if replica:
         if _read_pool is not None:
             return _read_pool
@@ -345,14 +343,12 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
     else:
         if _write_pool is not None:
             return _write_pool
-
     if psycopg is None or AsyncConnectionPool is None:
         if not allow_fallback:
             raise RuntimeError(
                 "PostgreSQL driver unavailable; fail-closed persistence required in staging/production."
             )
         return None
-
     try:
         conn_str = db_cfg.read_replica_dsn if replica else db_cfg.dsn
         pool_inst = AsyncConnectionPool(
@@ -368,7 +364,6 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
             raise DatabasePoolExhaustedError(
                 "PostgreSQL connection pool acquisition timeout"
             ) from exc
-
         if replica:
             _read_pool = pool_inst
             logger.info(
@@ -430,15 +425,12 @@ async def get_tenant_conn(
     except (*_DB_ERRORS, TimeoutError) as exc:
         logger.warning(f"Database Unavailable: {exc}")
         raise
-
     if pool is None:
         yield None
         return
-
     db_cfg = _get_db_settings()
     pool_cfg = db_cfg.get_service_pool_config(service_name)
     conn_timeout = float(pool_cfg["pool_timeout_seconds"])
-
     try:
         async with pool.connection(timeout=conn_timeout) as conn:
             async with conn.cursor() as cur:
@@ -2351,7 +2343,6 @@ async def db_delete_scim_token(token_id: str, org_id: str) -> bool:
 #
 # async def db_health_check(replica: bool = False) -> bool:
 #     import asyncio
-
 #     try:
 #         async with asyncio.timeout(2.0):
 #             pool = await init_db_pool(replica=replica)
@@ -2364,8 +2355,6 @@ async def db_delete_scim_token(token_id: str, org_id: str) -> bool:
 #     except (*_DB_ERRORS, TimeoutError) as exc:
 #         logger.warning("Database health check failed (replica=%s): %s", replica, exc)
 #         return False
-
-
 # ==============================================================================
 # Phase 3.3 — Expanded Domain CRUD Helpers
 # ==============================================================================
@@ -2936,3 +2925,366 @@ async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
     prov_dict["provenance_id"] = pid
     _in_memory_db["provider_provenance"].append(prov_dict)
     return pid
+
+
+# --- Phase 3.3 Domain Model Extended CRUD & Query Helpers ---
+
+
+async def db_get_trip_version(
+    trip_id: str, version_number: int, tenant_id: str = "default"
+) -> dict[str, Any] | None:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT version_id, trip_id, tenant_id, version_number, snapshot_payload, change_summary, created_by, created_at "
+                        "FROM trip_versions WHERE trip_id = %s AND version_number = %s;",
+                        (trip_id, version_number),
+                    )
+                    r = await cur.fetchone()
+                    if r:
+                        return {
+                            "version_id": r[0],
+                            "trip_id": r[1],
+                            "tenant_id": r[2],
+                            "version_number": r[3],
+                            "snapshot_payload": json.loads(r[4])
+                            if isinstance(r[4], str)
+                            else r[4],
+                            "change_summary": r[5],
+                            "created_by": r[6],
+                            "created_at": str(r[7]) if r[7] else None,
+                        }
+                    return None
+    for v in _in_memory_db["trip_versions"]:
+        if v.get("trip_id") == trip_id and v.get("version_number") == version_number:
+            return v
+    return None
+
+
+async def db_update_itinerary_item(
+    item_id: str, updates: dict[str, Any], tenant_id: str = "default"
+) -> bool:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                set_clauses = []
+                params = []
+                for k, v in updates.items():
+                    if k in ("item_id", "trip_id", "tenant_id", "created_at"):
+                        continue
+                    if k == "metadata":
+                        set_clauses.append(f"{k} = %s::jsonb")
+                        params.append(json.dumps(v))
+                    else:
+                        set_clauses.append(f"{k} = %s")
+                        params.append(v)
+                if not set_clauses:
+                    return False
+                set_clauses.append("updated_at = NOW()")
+                query = f"UPDATE itinerary_items SET {', '.join(set_clauses)} WHERE item_id = %s;"
+                params.append(item_id)
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(query, tuple(params))
+                    return cur.rowcount > 0
+    for item in _in_memory_db["itinerary_items"]:
+        if item.get("item_id") == item_id:
+            item.update(updates)
+            item["updated_at"] = datetime.now(UTC).isoformat()
+            return True
+    return False
+
+
+async def db_delete_itinerary_item(item_id: str, tenant_id: str = "default") -> bool:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "DELETE FROM itinerary_items WHERE item_id = %s;", (item_id,)
+                    )
+                    return cur.rowcount > 0
+    before = len(_in_memory_db["itinerary_items"])
+    _in_memory_db["itinerary_items"] = [
+        i for i in _in_memory_db["itinerary_items"] if i.get("item_id") != item_id
+    ]
+    return len(_in_memory_db["itinerary_items"]) < before
+
+
+async def db_update_budget_entry(
+    entry_id: str, updates: dict[str, Any], tenant_id: str = "default"
+) -> bool:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                set_clauses = []
+                params = []
+                for k, v in updates.items():
+                    if k in ("entry_id", "trip_id", "tenant_id", "created_at"):
+                        continue
+                    set_clauses.append(f"{k} = %s")
+                    params.append(v)
+                if not set_clauses:
+                    return False
+                set_clauses.append("updated_at = NOW()")
+                query = f"UPDATE budget_entries SET {', '.join(set_clauses)} WHERE entry_id = %s;"
+                params.append(entry_id)
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(query, tuple(params))
+                    return cur.rowcount > 0
+    for entry in _in_memory_db["budget_entries"]:
+        if entry.get("entry_id") == entry_id:
+            entry.update(updates)
+            entry["updated_at"] = datetime.now(UTC).isoformat()
+            return True
+    return False
+
+
+async def db_delete_budget_entry(entry_id: str, tenant_id: str = "default") -> bool:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "DELETE FROM budget_entries WHERE entry_id = %s;", (entry_id,)
+                    )
+                    return cur.rowcount > 0
+    before = len(_in_memory_db["budget_entries"])
+    _in_memory_db["budget_entries"] = [
+        b for b in _in_memory_db["budget_entries"] if b.get("entry_id") != entry_id
+    ]
+    return len(_in_memory_db["budget_entries"]) < before
+
+
+async def db_delete_saved_item(
+    saved_id: str, user_id: str, tenant_id: str = "default"
+) -> bool:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "DELETE FROM saved_items WHERE saved_id = %s AND user_id = %s;",
+                        (saved_id, user_id),
+                    )
+                    return cur.rowcount > 0
+    before = len(_in_memory_db["saved_items"])
+    _in_memory_db["saved_items"] = [
+        s
+        for s in _in_memory_db["saved_items"]
+        if not (s.get("saved_id") == saved_id and s.get("user_id") == user_id)
+    ]
+    return len(_in_memory_db["saved_items"]) < before
+
+
+async def db_list_travel_documents(
+    user_id: str, trip_id: str | None = None, tenant_id: str = "default"
+) -> list[dict[str, Any]]:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    if trip_id:
+                        await cur.execute(
+                            "SELECT doc_id, user_id, trip_id, tenant_id, doc_type, title, file_path, expiration_date, metadata, created_at "
+                            "FROM travel_documents WHERE user_id = %s AND trip_id = %s ORDER BY created_at DESC;",
+                            (user_id, trip_id),
+                        )
+                    else:
+                        await cur.execute(
+                            "SELECT doc_id, user_id, trip_id, tenant_id, doc_type, title, file_path, expiration_date, metadata, created_at "
+                            "FROM travel_documents WHERE user_id = %s ORDER BY created_at DESC;",
+                            (user_id,),
+                        )
+                    rows = await cur.fetchall()
+                    return [
+                        {
+                            "doc_id": r[0],
+                            "user_id": r[1],
+                            "trip_id": r[2],
+                            "tenant_id": r[3],
+                            "doc_type": r[4],
+                            "title": r[5],
+                            "file_path": r[6],
+                            "expiration_date": str(r[7]) if r[7] else None,
+                            "metadata": json.loads(r[8])
+                            if isinstance(r[8], str)
+                            else r[8],
+                            "created_at": str(r[9]) if r[9] else None,
+                        }
+                        for r in rows
+                    ]
+    return [
+        d
+        for d in _in_memory_db["travel_documents"]
+        if d.get("user_id") == user_id
+        and (trip_id is None or d.get("trip_id") == trip_id)
+    ]
+
+
+async def db_delete_travel_document(
+    doc_id: str, user_id: str, tenant_id: str = "default"
+) -> bool:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "DELETE FROM travel_documents WHERE doc_id = %s AND user_id = %s;",
+                        (doc_id, user_id),
+                    )
+                    return cur.rowcount > 0
+    before = len(_in_memory_db["travel_documents"])
+    _in_memory_db["travel_documents"] = [
+        d
+        for d in _in_memory_db["travel_documents"]
+        if not (d.get("doc_id") == doc_id and d.get("user_id") == user_id)
+    ]
+    return len(_in_memory_db["travel_documents"]) < before
+
+
+async def db_list_user_notifications(
+    user_id: str, unread_only: bool = False, tenant_id: str = "default"
+) -> list[dict[str, Any]]:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    if unread_only:
+                        await cur.execute(
+                            "SELECT notification_id, user_id, tenant_id, type, title, body, is_read, payload, created_at "
+                            "FROM notifications WHERE user_id = %s AND is_read = FALSE ORDER BY created_at DESC;",
+                            (user_id,),
+                        )
+                    else:
+                        await cur.execute(
+                            "SELECT notification_id, user_id, tenant_id, type, title, body, is_read, payload, created_at "
+                            "FROM notifications WHERE user_id = %s ORDER BY created_at DESC;",
+                            (user_id,),
+                        )
+                    rows = await cur.fetchall()
+                    return [
+                        {
+                            "notification_id": r[0],
+                            "user_id": r[1],
+                            "tenant_id": r[2],
+                            "type": r[3],
+                            "title": r[4],
+                            "body": r[5],
+                            "is_read": r[6],
+                            "payload": json.loads(r[7])
+                            if isinstance(r[7], str)
+                            else r[7],
+                            "created_at": str(r[8]) if r[8] else None,
+                        }
+                        for r in rows
+                    ]
+    return [
+        n
+        for n in _in_memory_db["notifications"]
+        if n.get("user_id") == user_id
+        and (not unread_only or not n.get("is_read", False))
+    ]
+
+
+async def db_mark_notification_read(
+    notification_id: str, user_id: str, tenant_id: str = "default"
+) -> bool:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE notifications SET is_read = TRUE WHERE notification_id = %s AND user_id = %s;",
+                        (notification_id, user_id),
+                    )
+                    return cur.rowcount > 0
+    for n in _in_memory_db["notifications"]:
+        if n.get("notification_id") == notification_id and n.get("user_id") == user_id:
+            n["is_read"] = True
+            return True
+    return False
+
+
+async def db_list_trip_feedback(
+    trip_id: str | None = None, tenant_id: str = "default"
+) -> list[dict[str, Any]]:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    if trip_id:
+                        await cur.execute(
+                            "SELECT feedback_id, user_id, trip_id, tenant_id, rating, comments, generation_quality_score, created_at "
+                            "FROM user_feedback WHERE trip_id = %s ORDER BY created_at DESC;",
+                            (trip_id,),
+                        )
+                    else:
+                        await cur.execute(
+                            "SELECT feedback_id, user_id, trip_id, tenant_id, rating, comments, generation_quality_score, created_at "
+                            "FROM user_feedback ORDER BY created_at DESC;"
+                        )
+                    rows = await cur.fetchall()
+                    return [
+                        {
+                            "feedback_id": r[0],
+                            "user_id": r[1],
+                            "trip_id": r[2],
+                            "tenant_id": r[3],
+                            "rating": r[4],
+                            "comments": r[5],
+                            "generation_quality_score": r[6],
+                            "created_at": str(r[7]) if r[7] else None,
+                        }
+                        for r in rows
+                    ]
+    return [
+        f
+        for f in _in_memory_db["user_feedback"]
+        if trip_id is None or f.get("trip_id") == trip_id
+    ]
+
+
+async def db_list_trip_provenance(
+    trip_id: str, tenant_id: str = "default"
+) -> list[dict[str, Any]]:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT provenance_id, trip_id, tenant_id, provider_name, domain, fetch_status, latency_ms, raw_payload_hash, fetched_at "
+                        "FROM provider_provenance WHERE trip_id = %s ORDER BY fetched_at DESC;",
+                        (trip_id,),
+                    )
+                    rows = await cur.fetchall()
+                    return [
+                        {
+                            "provenance_id": r[0],
+                            "trip_id": r[1],
+                            "tenant_id": r[2],
+                            "provider_name": r[3],
+                            "domain": r[4],
+                            "fetch_status": r[5],
+                            "latency_ms": r[6],
+                            "raw_payload_hash": r[7],
+                            "fetched_at": str(r[8]) if r[8] else None,
+                        }
+                        for r in rows
+                    ]
+    return [
+        p for p in _in_memory_db["provider_provenance"] if p.get("trip_id") == trip_id
+    ]
