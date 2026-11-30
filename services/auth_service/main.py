@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 import jwt
+import redis.asyncio as aioredis
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -175,7 +176,14 @@ async def lifespan(app: FastAPI):
             r = await get_redis_client()
             if r is not None:
                 await r.ping()
-        except Exception as exc:
+        except (
+            aioredis.RedisError,
+            ConnectionError,
+            OSError,
+            RuntimeError,
+            AttributeError,
+            ValueError,
+        ) as exc:
             logger.warning(f"Redis initialization warning: {exc}")
         yield
         logger.info("Shutting down Auth & Identity Service dependencies...")
@@ -805,8 +813,8 @@ async def saml_acs(
             body = await request.json()
             saml_resp_val = body.get("SAMLResponse")
             relay_state_val = body.get("RelayState")
-        except Exception:
-            pass
+        except (json.JSONDecodeError, ValueError, AttributeError, TypeError) as exc:
+            logger.debug("Failed parsing SAML callback request body as JSON: %s", exc)
     if not saml_resp_val:
         raise HTTPException(
             status_code=400,
@@ -1225,7 +1233,7 @@ async def revoke_all_sessions(user: CurrentUserDep):
         if session.get("jwt"):
             try:
                 claims = decode_signed_token_allow_expired(session["jwt"])
-            except Exception:
+            except (jwt.PyJWTError, ValueError, KeyError, TypeError, AttributeError):
                 claims = {}
             ttl = max(60, int(claims.get("exp", 0)) - int(time.time()))
             if claims.get("sid"):
@@ -1515,9 +1523,10 @@ async def reauthenticate(req: ReauthRequest, user: CurrentUserDep):
         proof = True
     if req.mfa_code:
         secret = await get_mfa_secret(user.user_id)
-        if not secret or not verify_totp_code(secret, req.mfa_code):
-            if not await consume_backup_code(user.user_id, req.mfa_code):
-                raise HTTPException(status_code=401, detail="MFA proof failed.")
+        if (
+            not secret or not verify_totp_code(secret, req.mfa_code)
+        ) and not await consume_backup_code(user.user_id, req.mfa_code):
+            raise HTTPException(status_code=401, detail="MFA proof failed.")
         proof = True
     if not proof:
         raise HTTPException(
@@ -1570,16 +1579,15 @@ async def change_status_route(
         target = await lifecycle_service.get_profile(target_id)
         if not target:
             raise HTTPException(status_code=404, detail="Target user not found.")
-        if not user.has_permission("platform:admin"):
-            if (
-                target.tenant_id != user.tenant_id
-                or (target.org_id and target.org_id != user.org_id)
-                or (user.org_id and not target.org_id)
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Cross-tenant or cross-organization status change denied.",
-                )
+        if not user.has_permission("platform:admin") and (
+            target.tenant_id != user.tenant_id
+            or (target.org_id and target.org_id != user.org_id)
+            or (user.org_id and not target.org_id)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-tenant or cross-organization status change denied.",
+            )
         if get_max_caller_rank(user.roles) <= get_max_caller_rank(target.roles):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

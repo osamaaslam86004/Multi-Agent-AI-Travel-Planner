@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 import time
 from typing import Any
@@ -349,8 +350,15 @@ async def consume_backup_code(user_id: str, code: str) -> bool:
                     enabled=True,
                 )
                 return True
-        except Exception:
-            pass
+        except (
+            json.JSONDecodeError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            RuntimeError,
+        ) as exc:
+            logger.debug("Failed consuming backup code: %s", exc)
     return False
 
 
@@ -381,3 +389,6 @@ async def check_and_mark_totp_used(
         return True
     _in_memory_sec_state[key] = time.time()
     return False
+
+
+logger = logging.getLogger("travelbrain.security_state")

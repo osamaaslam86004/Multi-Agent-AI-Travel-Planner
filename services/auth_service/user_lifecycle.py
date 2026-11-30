@@ -334,13 +334,14 @@ class UserLifecycleService:
                 await conn.commit()
             return cleaned_count
         for uid, p in list(_in_memory_profiles.items()):
-            if p.status == AccountStatus.PENDING_DELETION:
-                if not p.deletion_scheduled_at or p.deletion_scheduled_at <= now_iso:
-                    p.status = AccountStatus.DELETED
-                    p.display_name = "Deleted User"
-                    p.email = f"deleted_{uuid.uuid4().hex[:8]}@anonymized.local"
-                    p.linked_providers = []
-                    cleaned_count += 1
+            if p.status == AccountStatus.PENDING_DELETION and (
+                not p.deletion_scheduled_at or p.deletion_scheduled_at <= now_iso
+            ):
+                p.status = AccountStatus.DELETED
+                p.display_name = "Deleted User"
+                p.email = f"deleted_{uuid.uuid4().hex[:8]}@anonymized.local"
+                p.linked_providers = []
+                cleaned_count += 1
         return cleaned_count
 
     async def link_provider(

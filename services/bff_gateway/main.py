@@ -767,8 +767,13 @@ async def stream_planning_events(correlation_id: str, request: Request):
                             or parsed.get("percentage") == 100
                         ):
                             break
-                    except Exception:
-                        pass
+                    except (
+                        json.JSONDecodeError,
+                        ValueError,
+                        AttributeError,
+                        TypeError,
+                    ) as exc:
+                        logger.debug("Failed parsing SSE payload JSON: %s", exc)
         except (
             asyncio.CancelledError,
             RuntimeError,

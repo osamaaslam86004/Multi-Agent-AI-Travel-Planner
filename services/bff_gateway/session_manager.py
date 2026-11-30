@@ -47,7 +47,14 @@ class SessionManager:
                     decode_responses=True,
                 )
                 await self._redis.ping()
-            except Exception:
+            except (
+                aioredis.RedisError,
+                ConnectionError,
+                OSError,
+                RuntimeError,
+                AttributeError,
+                ValueError,
+            ):
                 self._redis = None
         return self._redis
 

@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 
+import aiohttp
 from aiohttp import web
 
 from services.common.event_bus import EventBus
