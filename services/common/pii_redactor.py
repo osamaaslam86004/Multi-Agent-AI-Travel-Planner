@@ -1,9 +1,12 @@
 """
 PII Redaction utility for sanitizing user queries, tool outputs, and telemetry streams.
 Redacts emails, phone numbers, credit card numbers, and government identification numbers.
+Also provides profile anonymization and trip payload scrubbing for account deletion/archival workflows.
 """
 
+import hashlib
 import re
+from typing import Any
 
 # Regex patterns for common PII formats
 EMAIL_REGEX = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -52,3 +55,37 @@ def sanitize_tool_output(text: str | None, max_length: int = 3000) -> str:
             + f"\n...[Output truncated to {max_length} characters to prevent token blowup]"
         )
     return cleaned
+
+
+def anonymize_user_profile_data(user_dict: dict[str, Any]) -> dict[str, Any]:
+    """
+    Anonymizes user profile fields for soft/hard-deleted account scavenging workflows.
+    Replaces display names, emails, avatars, and bios with anonymized placeholders.
+    """
+    cloned = dict(user_dict)
+    user_id = cloned.get("user_id", "unknown")
+    user_hash = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:8]
+
+    cloned["email"] = f"deleted_{user_hash}@anonymized.local"
+    cloned["display_name"] = "[DELETED_USER]"
+    cloned["avatar_url"] = None
+    cloned["bio"] = None
+    cloned["status"] = "deleted"
+    cloned["roles"] = ["member"]
+    cloned["mfa_enabled"] = False
+    return cloned
+
+
+def scrub_trip_pii(trip_dict: dict[str, Any]) -> dict[str, Any]:
+    """
+    Scrubs PII from trip queries, itineraries, and final AI responses during retention
+    archival or user profile deletion operations.
+    """
+    cloned = dict(trip_dict)
+    if cloned.get("user_query"):
+        cloned["user_query"] = redact_pii(cloned["user_query"])
+    if cloned.get("itinerary"):
+        cloned["itinerary"] = redact_pii(cloned["itinerary"])
+    if cloned.get("final_response"):
+        cloned["final_response"] = redact_pii(cloned["final_response"])
+    return cloned

@@ -40,7 +40,6 @@ from services.common.db import (
     db_save_user_password,
     db_unlink_federated_identity,
     db_upsert_user_profile,
-    init_db_pool,
 )
 from services.shared.redis_client import get_redis_client
 
@@ -247,7 +246,7 @@ class UserLifecycleService:
 
     async def schedule_account_deletion(
         self, user_id: str, grace_period_days: int = 30
-    ) -> UserProfile:
+    ) -> tuple[UserProfile, str]:
         profile = await self.get_profile(user_id)
         if not profile:
             raise ValueError(f"User profile '{user_id}' not found")
@@ -257,13 +256,21 @@ class UserLifecycleService:
         profile.deletion_requested_at = now.isoformat()
         profile.deletion_scheduled_at = sched.isoformat()
         profile.updated_at = now.isoformat()
+
+        # Generate cancellation token and save hash
+        cancellation_token = secrets.token_urlsafe(32)
+        c_hash = hashlib.sha256(cancellation_token.encode("utf-8")).hexdigest()
+        from services.common.db import db_save_cancellation_token
+
+        await db_save_cancellation_token(c_hash, user_id, sched.isoformat())
+
         await db_upsert_user_profile(profile.model_dump())
         await self.logout_all_devices(user_id)
         _in_memory_profiles[user_id] = profile
         logger.info(
             f"Scheduled soft-deletion for user '{user_id}' at {sched.isoformat()}"
         )
-        return profile
+        return profile, cancellation_token
 
     async def cancel_account_deletion(
         self, user_id: str | None = None, cancellation_token: str | None = None
@@ -303,36 +310,13 @@ class UserLifecycleService:
 
     async def cleanup_expired_deleted_accounts(self) -> int:
         """Background worker step: hard-deletes & anonymizes accounts past their grace period."""
-        now_iso = datetime.now(UTC).isoformat()
-        cleaned_count = 0
-        pool = await init_db_pool()
-        if pool is not None:
-            async with pool.connection() as conn:
-                async with conn.cursor() as cur:
-                    await cur.execute(
-                        "SELECT user_id, email FROM user_profiles WHERE status = 'pending_deletion' "
-                        "AND deletion_scheduled_at <= NOW();"
-                    )
-                    rows = await cur.fetchall()
-                    for r in rows:
-                        uid, _email = r[0], r[1]
-                        anon_email = f"deleted_{uuid.uuid4().hex[:8]}@anonymized.local"
-                        await cur.execute(
-                            "UPDATE user_profiles SET email = %s, display_name = 'Deleted User', "
-                            "avatar_url = NULL, bio = NULL, status = 'deleted', updated_at = NOW() "
-                            "WHERE user_id = %s;",
-                            (anon_email, uid),
-                        )
-                        await cur.execute(
-                            "DELETE FROM user_credentials WHERE user_id = %s;", (uid,)
-                        )
-                        await cur.execute(
-                            "DELETE FROM federated_identities WHERE user_id = %s;",
-                            (uid,),
-                        )
-                        cleaned_count += 1
-                await conn.commit()
-            return cleaned_count
+        from services.common.db import db_purge_hard_deleted_accounts
+
+        cleaned_count = await db_purge_hard_deleted_accounts()
+        logger.info(
+            f"Scavenged and anonymized {cleaned_count} expired deleted accounts."
+        )
+        return cleaned_count
         for uid, p in list(_in_memory_profiles.items()):
             if p.status == AccountStatus.PENDING_DELETION and (
                 not p.deletion_scheduled_at or p.deletion_scheduled_at <= now_iso

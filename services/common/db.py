@@ -9,7 +9,7 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 try:
@@ -3299,3 +3299,151 @@ async def db_list_trip_provenance(
     return [
         p for p in _in_memory_db["provider_provenance"] if p.get("trip_id") == trip_id
     ]
+
+
+# --- Retention, Archival & Data Lifecycle Repositories ---
+async def db_purge_expired_outbox(days: int = 7) -> int:
+    """Purges processed outbox records older than the retention threshold (default: 7 days)."""
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn() as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "DELETE FROM outbox WHERE processed = TRUE AND processed_at < NOW() - (%s || ' days')::INTERVAL;",
+                        (days,),
+                    )
+                    return cur.rowcount
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    before = len(_in_memory_db["outbox"])
+    _in_memory_db["outbox"] = [
+        o
+        for o in _in_memory_db["outbox"]
+        if not (
+            o.get("processed")
+            and o.get("processed_at")
+            and str(o["processed_at"]) < cutoff.isoformat()
+        )
+    ]
+    return before - len(_in_memory_db["outbox"])
+
+
+async def db_purge_expired_trip_events(days: int = 90) -> int:
+    """Purges transient audit trip_events records older than retention threshold (default: 90 days)."""
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn() as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "DELETE FROM trip_events WHERE created_at < NOW() - (%s || ' days')::INTERVAL;",
+                        (days,),
+                    )
+                    return cur.rowcount
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    before = len(_in_memory_db["trip_events"])
+    _in_memory_db["trip_events"] = [
+        e
+        for e in _in_memory_db["trip_events"]
+        if not (e.get("created_at") and str(e["created_at"]) < cutoff.isoformat())
+    ]
+    return before - len(_in_memory_db["trip_events"])
+
+
+async def db_archive_expired_trips(active_years: int = 2) -> int:
+    """Transitions completed trips older than active threshold (default: 2 years) to ARCHIVED status."""
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn() as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE trips SET status = 'ARCHIVED', archived_at = NOW(), updated_at = NOW() "
+                        "WHERE status = 'DONE' AND updated_at < NOW() - (%s || ' years')::INTERVAL;",
+                        (active_years,),
+                    )
+                    return cur.rowcount
+    cutoff = datetime.now(UTC) - timedelta(days=active_years * 365)
+    archived_count = 0
+    for trip in _in_memory_db["trips"].values():
+        if trip.get("status") == "DONE":
+            upd = trip.get("updated_at") or trip.get("created_at")
+            if upd and str(upd) < cutoff.isoformat():
+                trip["status"] = "ARCHIVED"
+                trip["archived_at"] = datetime.now(UTC).isoformat()
+                archived_count += 1
+    return archived_count
+
+
+async def db_purge_hard_deleted_accounts() -> int:
+    """Hard deletes credentials/tokens and anonymizes user profiles past their 30-day grace period."""
+    from services.common.pii_redactor import anonymize_user_profile_data
+
+    pool = await init_db_pool()
+    cleaned_count = 0
+    if pool is not None:
+        async with get_tenant_conn() as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT user_id, tenant_id, email FROM user_profiles "
+                        "WHERE status = 'pending_deletion' AND deletion_scheduled_at <= NOW();"
+                    )
+                    rows = await cur.fetchall()
+                    for r in rows:
+                        uid, tid, _email = r[0], r[1], r[2]
+                        anon_dict = anonymize_user_profile_data({"user_id": uid})
+                        await cur.execute(
+                            "UPDATE user_profiles SET email = %s, display_name = %s, avatar_url = %s, "
+                            "bio = %s, status = 'deleted', updated_at = NOW() WHERE user_id = %s;",
+                            (
+                                anon_dict["email"],
+                                anon_dict["display_name"],
+                                None,
+                                None,
+                                uid,
+                            ),
+                        )
+                        await cur.execute(
+                            "DELETE FROM user_credentials WHERE user_id = %s;", (uid,)
+                        )
+                        await cur.execute(
+                            "DELETE FROM federated_identities WHERE user_id = %s;",
+                            (uid,),
+                        )
+                        await cur.execute(
+                            "DELETE FROM user_preferences WHERE user_id = %s;", (uid,)
+                        )
+                        await cur.execute(
+                            "DELETE FROM active_sessions WHERE user_id = %s;", (uid,)
+                        )
+                        cleaned_count += 1
+                return cleaned_count
+
+    now_iso = datetime.now(UTC).isoformat()
+    for uid, profile in list(_in_memory_db["user_profiles"].items()):
+        status = (
+            profile.get("status")
+            if isinstance(profile, dict)
+            else getattr(profile, "status", None)
+        )
+        status_val = status.value if hasattr(status, "value") else str(status or "")
+        sched = (
+            profile.get("deletion_scheduled_at")
+            if isinstance(profile, dict)
+            else getattr(profile, "deletion_scheduled_at", None)
+        )
+        if status_val == "pending_deletion" and sched and str(sched) <= now_iso:
+            anon = anonymize_user_profile_data({"user_id": uid})
+            if isinstance(profile, dict):
+                profile.update(anon)
+            else:
+                profile.email = anon["email"]
+                profile.display_name = anon["display_name"]
+                profile.avatar_url = None
+                profile.bio = None
+                profile.status = "deleted"
+            _in_memory_db["user_credentials"].pop(uid, None)
+            _in_memory_db["user_preferences"].pop(uid, None)
+            cleaned_count += 1
+    return cleaned_count
