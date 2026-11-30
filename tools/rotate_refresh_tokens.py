@@ -22,7 +22,6 @@ async def rotate_refresh_tokens():
     now_ts = time.time()
     logger.info("Setting global tokens_valid_after timestamp to current time...")
     await r.set("global_tokens_valid_after", str(now_ts))
-
     # Invalidate per-user token timestamp keys
     keys = await r.keys("user_tokens_valid_after:*")
     if keys:
@@ -31,7 +30,6 @@ async def rotate_refresh_tokens():
             pipeline.set(key, str(now_ts))
         await pipeline.execute()
         logger.info(f"Updated {len(keys)} per-user token validity keys.")
-
     logger.info("Legacy refresh token rotation completed successfully.")
 
 

@@ -24,7 +24,6 @@ EXPECTED_ISSUER = _s.auth.jwt_issuer
 EXPECTED_AUDIENCE = _s.auth.jwt_audience
 ENVIRONMENT = _s.app.environment
 _jwks_client: PyJWKClient | None = None
-
 security_scheme = HTTPBearer(auto_error=False)
 CredentialsDep = Annotated[
     HTTPAuthorizationCredentials | None, Depends(security_scheme)

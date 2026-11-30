@@ -1,9 +1,7 @@
 """Phase 2 Enterprise Identity & Access Management Schema Migration
-
 Revision ID: 002_phase2_enterprise_identity
 Revises: 001_initial_schema
 Create Date: 2026-11-23 13:30:00.000000
-
 """
 
 import sqlalchemy as sa

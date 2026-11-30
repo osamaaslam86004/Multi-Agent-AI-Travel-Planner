@@ -30,12 +30,10 @@
   var idpTypeSelect = $("idpTypeSelect");
   var idpIssuerInput = $("idpIssuerInput");
   var idpClientIdInput = $("idpClientIdInput");
-
   var csrfToken = "";
   var userSession = null;
   var currentEventSource = null;
   var mfaChallengeToken = null;
-
   function showToast(msg) {
     var toast = $("toast");
     if (!toast) return;
@@ -47,7 +45,6 @@
       toast.hidden = true;
     }, 3000);
   }
-
   function initSession() {
     if (statusBtn && statusText) {
       statusBtn.setAttribute("data-state", "checking");
@@ -74,7 +71,6 @@
         }
       });
   }
-
   /* Safe rendering of security events without innerHTML concatenation */
   function loadSecurityEvents() {
     if (!securityEventsList) return;
@@ -117,7 +113,6 @@
         securityEventsList.textContent = "Sign in to view security log.";
       });
   }
-
   /* Render Active Sessions with per-session Revoke UI */
   function loadActiveSessions() {
     if (!activeSessionsList) return;
@@ -143,17 +138,14 @@
           li.style.justifyContent = "space-between";
           li.style.alignItems = "center";
           li.style.padding = "4px 0";
-
           var info = document.createElement("span");
           info.textContent = (sess.ip_address || "IP: unknown") + " - " + (sess.user_agent || "Browser") + (sess.is_current ? " (Current)" : "");
-
           var btn = document.createElement("button");
           btn.className = "btn btn-ghost btn-xs";
           btn.textContent = "Revoke";
           btn.addEventListener("click", function () {
             revokeSession(sess.session_id);
           });
-
           li.appendChild(info);
           li.appendChild(btn);
           ul.appendChild(li);
@@ -164,7 +156,6 @@
         activeSessionsList.textContent = "Sign in to view active sessions.";
       });
   }
-
   function revokeSession(sessionId) {
     fetch("/api/v1/users/me/sessions/revoke", {
       method: "POST",
@@ -186,7 +177,6 @@
         showToast("Error revoking session: " + err.message);
       });
   }
-
   /* Direct Login Submission Handler */
   if (loginSubmitBtn && loginEmailInput && loginPasswordInput) {
     loginSubmitBtn.addEventListener("click", function () {
@@ -226,7 +216,6 @@
         });
     });
   }
-
   /* Enterprise IdP Configuration Handler */
   if (saveIdpBtn && idpOrgIdInput && idpNameInput) {
     saveIdpBtn.addEventListener("click", function () {
@@ -235,12 +224,10 @@
       var idpType = idpTypeSelect ? idpTypeSelect.value : "oidc";
       var issuer = idpIssuerInput ? idpIssuerInput.value.trim() : "";
       var clientId = idpClientIdInput ? idpClientIdInput.value.trim() : "";
-
       if (!orgId || !idpName) {
         showToast("Org ID and IdP Name required.");
         return;
       }
-
       var payload = {
         idp_name: idpName,
         idp_type: idpType,
@@ -248,7 +235,6 @@
         client_id: clientId,
         allowed_domains: []
       };
-
       fetch("/api/v1/orgs/" + encodeURIComponent(orgId) + "/idp-config", {
         method: "POST",
         headers: {
@@ -272,7 +258,6 @@
         });
     });
   }
-
   /* Planning Stream and Render Logic */
   function startPlanning(queryText) {
     if (!queryText || !queryText.trim()) return;
@@ -309,7 +294,6 @@
         if (sendBtn) sendBtn.disabled = false;
       });
   }
-
   function connectSSE(url, targetElem) {
     if (currentEventSource) {
       currentEventSource.close();
@@ -338,7 +322,6 @@
       if (sendBtn) sendBtn.disabled = false;
     };
   }
-
   if (composer && input) {
     composer.addEventListener("submit", function (e) {
       e.preventDefault();
@@ -347,7 +330,6 @@
       startPlanning(val);
     });
   }
-
   if (securityBtn && securityModal && securityModalScrim) {
     securityBtn.addEventListener("click", function () {
       securityModal.hidden = false;
@@ -365,7 +347,6 @@
       doneSecurityModal.addEventListener("click", closeModal);
     securityModalScrim.addEventListener("click", closeModal);
   }
-
   if (submitMfaBtn && mfaCodeInput) {
     submitMfaBtn.addEventListener("click", function () {
       var code = mfaCodeInput.value.trim();
@@ -399,7 +380,6 @@
         });
     });
   }
-
   if (logoutAllBtn) {
     logoutAllBtn.addEventListener("click", function () {
       fetch("/api/v1/users/me/logout-all", {
@@ -412,6 +392,5 @@
       });
     });
   }
-
   initSession();
 })();

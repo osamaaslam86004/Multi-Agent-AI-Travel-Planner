@@ -1,9 +1,7 @@
 """Phase 2 Identity and Auth Schema Migration
-
 Revision ID: 001_phase2_identity
 Revises:
 Create Date: 2026-11-24 00:00:00.000000
-
 """
 
 from collections.abc import Sequence

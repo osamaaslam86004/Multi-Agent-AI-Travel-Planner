@@ -23,6 +23,11 @@ except ImportError:
     _PSYCOPG_ERRORS = ()
 from services.core.config import get_settings
 
+
+class DatabasePoolExhaustedError(Exception):
+    """Raised when the database connection pool is exhausted or times out."""
+
+
 logger = logging.getLogger("travelbrain.db")
 
 
@@ -37,6 +42,8 @@ _DB_ERRORS: tuple[type[Exception], ...] = _PSYCOPG_ERRORS + (
     ValueError,
     json.JSONDecodeError,
 )
+_write_pool: Any = None
+_read_pool: Any = None
 _pool: Any = None
 _in_memory_db: dict[str, Any] = {
     "trips": {},
@@ -58,6 +65,16 @@ _in_memory_db: dict[str, Any] = {
     "trip_shares": {},
     "active_sessions": {},
     "org_invitations": {},
+    "user_preferences": {},
+    "trip_versions": [],
+    "trip_collaborators": [],
+    "itinerary_items": [],
+    "budget_entries": [],
+    "saved_items": [],
+    "travel_documents": [],
+    "notifications": [],
+    "user_feedback": [],
+    "provider_provenance": [],
 }
 
 
@@ -306,58 +323,75 @@ async def init_identity_schema(conn: Any) -> None:
     await conn.commit()
 
 
-async def init_db_pool() -> Any:
-    global _pool
-    if _pool is not None:
-        return _pool
+async def init_db_pool(replica: bool = False) -> Any:
+    global _write_pool, _read_pool, _pool
+    db_cfg = _get_db_settings()
+    env = get_settings().app.environment.lower()
+    allow_fallback = db_cfg.allow_dev_fallback
+
+    if replica:
+        if _read_pool is not None:
+            return _read_pool
+        if db_cfg.read_replica_host is None:
+            return await init_db_pool(replica=False)
+    else:
+        if _write_pool is not None:
+            return _write_pool
+
     if psycopg is None or AsyncConnectionPool is None:
-        _pool = None
-        if get_settings().app.environment.lower() in ("production", "staging"):
+        if env in ("production", "staging") or not allow_fallback:
             raise RuntimeError(
-                "PostgreSQL driver unavailable; identity persistence cannot fall back to memory in production/staging."
+                "PostgreSQL driver unavailable; fail-closed persistence required in staging/production."
             )
         return None
+
     try:
-        db_cfg = _get_db_settings()
-        conn_str = (
-            f"postgresql://{db_cfg.user}:{db_cfg.password}@"
-            f"{db_cfg.host}:{db_cfg.port}/{db_cfg.db_name}"
+        conn_str = db_cfg.read_replica_dsn if replica else db_cfg.dsn
+        pool_inst = AsyncConnectionPool(
+            conninfo=conn_str,
+            min_size=db_cfg.pool_min_size,
+            max_size=db_cfg.pool_max_size,
+            timeout=db_cfg.pool_timeout_seconds,
+            open=False,
         )
-        _pool = AsyncConnectionPool(
-            conninfo=conn_str, min_size=1, max_size=10, open=False
-        )
-        await _pool.open()
-        logger.info("Initialized Postgres connection pool.")
-        async with _pool.connection() as conn:
-            await init_identity_schema(conn)
-        return _pool
-    except (ImportError, OSError, RuntimeError, ValueError, Exception) as exc:
-        environment = get_settings().app.environment.lower()
-        if environment in ("production", "staging"):
+        await pool_inst.open()
+        if replica:
+            _read_pool = pool_inst
+            logger.info("Initialized Postgres READ replica connection pool.")
+        else:
+            _write_pool = pool_inst
+            _pool = pool_inst
+            logger.info("Initialized Postgres PRIMARY connection pool.")
+            async with pool_inst.connection() as conn:
+                await init_identity_schema(conn)
+        return pool_inst
+    except Exception as exc:
+        if env in ("production", "staging") or not allow_fallback:
             logger.exception(
-                "PostgreSQL initialization failed; refusing ephemeral identity persistence in %s",
-                environment,
+                "PostgreSQL pool initialization failed; refusing fallback in environment '%s'",
+                env,
             )
-            _pool = None
             raise RuntimeError(
-                "PostgreSQL unavailable; fail-closed identity persistence required."
+                "PostgreSQL unavailable; fail-closed persistence required."
             ) from exc
         logger.warning(
-            "Postgres pool initialization unavailable: %s. Development-only memory fallback enabled.",
+            "Postgres pool initialization failed: %s. Controlled development-only memory fallback active.",
             exc,
         )
-        _pool = None
         return None
 
 
 async def close_db_pool() -> None:
-    global _pool
-    if _pool is not None:
-        try:
-            await _pool.close()
-        except _DB_ERRORS as exc:
-            logger.debug(f"Error closing Postgres pool: {exc}")
-        _pool = None
+    global _write_pool, _read_pool, _pool
+    for p in (_write_pool, _read_pool):
+        if p is not None:
+            try:
+                await p.close()
+            except _DB_ERRORS as exc:
+                logger.debug(f"Error closing Postgres pool: {exc}")
+    _write_pool = None
+    _read_pool = None
+    _pool = None
 
 
 @contextlib.asynccontextmanager
@@ -2207,3 +2241,603 @@ async def db_delete_scim_token(token_id: str, org_id: str) -> bool:
         del scim_toks[token_id]
         return True
     return False
+
+
+async def db_health_check(replica: bool = False) -> bool:
+    import asyncio
+
+    try:
+        async with asyncio.timeout(2.0):
+            pool = await init_db_pool(replica=replica)
+            if pool is None:
+                return False
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute("SELECT 1;")
+                row = await cur.fetchone()
+                return row is not None and row[0] == 1
+    except (*_DB_ERRORS, TimeoutError) as exc:
+        logger.warning("Database health check failed (replica=%s): %s", replica, exc)
+        return False
+
+
+# ==============================================================================
+# Phase 3.3 — Expanded Domain CRUD Helpers
+# ==============================================================================
+
+
+async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
+    pref_id = prefs.get("preference_id") or f"pref_{uuid.uuid4().hex[:12]}"
+    user_id = prefs["user_id"]
+    tenant_id = prefs.get("tenant_id", "default")
+    currency = prefs.get("preferred_currency", "USD")
+    pace = prefs.get("preferred_pace", "moderate")
+    budget = prefs.get("budget_tier", "mid_range")
+    dietary = json.dumps(prefs.get("dietary_restrictions", []))
+    airlines = json.dumps(prefs.get("preferred_airlines", []))
+    hotels = json.dumps(prefs.get("preferred_hotel_chains", []))
+    accessibility = json.dumps(prefs.get("accessibility_needs", []))
+
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO user_preferences (preference_id, user_id, tenant_id, preferred_currency, preferred_pace, "
+                        "budget_tier, dietary_restrictions, preferred_airlines, preferred_hotel_chains, accessibility_needs) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb) "
+                        "ON CONFLICT (user_id) DO UPDATE SET "
+                        "preferred_currency = EXCLUDED.preferred_currency, preferred_pace = EXCLUDED.preferred_pace, "
+                        "budget_tier = EXCLUDED.budget_tier, dietary_restrictions = EXCLUDED.dietary_restrictions, "
+                        "preferred_airlines = EXCLUDED.preferred_airlines, preferred_hotel_chains = EXCLUDED.preferred_hotel_chains, "
+                        "accessibility_needs = EXCLUDED.accessibility_needs, updated_at = NOW();",
+                        (
+                            pref_id,
+                            user_id,
+                            tenant_id,
+                            currency,
+                            pace,
+                            budget,
+                            dietary,
+                            airlines,
+                            hotels,
+                            accessibility,
+                        ),
+                    )
+                return
+    _in_memory_db["user_preferences"][user_id] = prefs
+
+
+async def db_get_user_preferences(
+    user_id: str, tenant_id: str = "default"
+) -> dict[str, Any] | None:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT preference_id, user_id, tenant_id, preferred_currency, preferred_pace, budget_tier, "
+                        "dietary_restrictions, preferred_airlines, preferred_hotel_chains, accessibility_needs, created_at, updated_at "
+                        "FROM user_preferences WHERE user_id = %s;",
+                        (user_id,),
+                    )
+                    row = await cur.fetchone()
+                    if row:
+                        return {
+                            "preference_id": row[0],
+                            "user_id": row[1],
+                            "tenant_id": row[2],
+                            "preferred_currency": row[3],
+                            "preferred_pace": row[4],
+                            "budget_tier": row[5],
+                            "dietary_restrictions": json.loads(row[6])
+                            if isinstance(row[6], str)
+                            else row[6],
+                            "preferred_airlines": json.loads(row[7])
+                            if isinstance(row[7], str)
+                            else row[7],
+                            "preferred_hotel_chains": json.loads(row[8])
+                            if isinstance(row[8], str)
+                            else row[8],
+                            "accessibility_needs": json.loads(row[9])
+                            if isinstance(row[9], str)
+                            else row[9],
+                            "created_at": str(row[10]) if row[10] else None,
+                            "updated_at": str(row[11]) if row[11] else None,
+                        }
+                    return None
+    return _in_memory_db["user_preferences"].get(user_id)
+
+
+async def db_create_trip_version(version_dict: dict[str, Any]) -> str:
+    version_id = version_dict.get("version_id") or f"ver_{uuid.uuid4().hex[:12]}"
+    trip_id = version_dict["trip_id"]
+    tenant_id = version_dict.get("tenant_id", "default")
+    version_number = version_dict.get("version_number", 1)
+    snapshot = json.dumps(version_dict["snapshot_payload"])
+    change_summary = version_dict.get("change_summary")
+    created_by = version_dict["created_by"]
+
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO trip_versions (version_id, trip_id, tenant_id, version_number, snapshot_payload, change_summary, created_by) "
+                        "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s);",
+                        (
+                            version_id,
+                            trip_id,
+                            tenant_id,
+                            version_number,
+                            snapshot,
+                            change_summary,
+                            created_by,
+                        ),
+                    )
+                return version_id
+    _in_memory_db["trip_versions"].append(version_dict)
+    return version_id
+
+
+async def db_get_trip_versions(
+    trip_id: str, tenant_id: str = "default"
+) -> list[dict[str, Any]]:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT version_id, trip_id, tenant_id, version_number, snapshot_payload, change_summary, created_by, created_at "
+                        "FROM trip_versions WHERE trip_id = %s ORDER BY version_number ASC;",
+                        (trip_id,),
+                    )
+                    rows = await cur.fetchall()
+                    return [
+                        {
+                            "version_id": r[0],
+                            "trip_id": r[1],
+                            "tenant_id": r[2],
+                            "version_number": r[3],
+                            "snapshot_payload": json.loads(r[4])
+                            if isinstance(r[4], str)
+                            else r[4],
+                            "change_summary": r[5],
+                            "created_by": r[6],
+                            "created_at": str(r[7]) if r[7] else None,
+                        }
+                        for r in rows
+                    ]
+    return [v for v in _in_memory_db["trip_versions"] if v.get("trip_id") == trip_id]
+
+
+async def db_add_trip_collaborator(
+    trip_id: str,
+    user_id: str,
+    role: str = "viewer",
+    invited_by: str = "system",
+    tenant_id: str = "default",
+) -> None:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO trip_collaborators (trip_id, user_id, tenant_id, role, invited_by) "
+                        "VALUES (%s, %s, %s, %s, %s) "
+                        "ON CONFLICT (trip_id, user_id) DO UPDATE SET role = EXCLUDED.role;",
+                        (trip_id, user_id, tenant_id, role, invited_by),
+                    )
+                return
+    _in_memory_db["trip_collaborators"].append(
+        {
+            "trip_id": trip_id,
+            "user_id": user_id,
+            "tenant_id": tenant_id,
+            "role": role,
+            "invited_by": invited_by,
+        }
+    )
+
+
+async def db_get_trip_collaborators(
+    trip_id: str, tenant_id: str = "default"
+) -> list[dict[str, Any]]:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT trip_id, user_id, tenant_id, role, invited_by, created_at "
+                        "FROM trip_collaborators WHERE trip_id = %s;",
+                        (trip_id,),
+                    )
+                    rows = await cur.fetchall()
+                    return [
+                        {
+                            "trip_id": r[0],
+                            "user_id": r[1],
+                            "tenant_id": r[2],
+                            "role": r[3],
+                            "invited_by": r[4],
+                            "created_at": str(r[5]) if r[5] else None,
+                        }
+                        for r in rows
+                    ]
+    return [
+        c for c in _in_memory_db["trip_collaborators"] if c.get("trip_id") == trip_id
+    ]
+
+
+async def db_remove_trip_collaborator(
+    trip_id: str, user_id: str, tenant_id: str = "default"
+) -> None:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "DELETE FROM trip_collaborators WHERE trip_id = %s AND user_id = %s;",
+                        (trip_id, user_id),
+                    )
+                return
+    _in_memory_db["trip_collaborators"] = [
+        c
+        for c in _in_memory_db["trip_collaborators"]
+        if not (c.get("trip_id") == trip_id and c.get("user_id") == user_id)
+    ]
+
+
+async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
+    item_id = item_dict.get("item_id") or f"item_{uuid.uuid4().hex[:12]}"
+    trip_id = item_dict["trip_id"]
+    tenant_id = item_dict.get("tenant_id", "default")
+    day_number = item_dict["day_number"]
+    sort_order = item_dict.get("sort_order", 1)
+    title = item_dict["title"]
+    description = item_dict.get("description")
+    category = item_dict.get("category", "activity")
+    start_time = item_dict.get("start_time")
+    end_time = item_dict.get("end_time")
+    location_name = item_dict.get("location_name")
+    latitude = item_dict.get("latitude")
+    longitude = item_dict.get("longitude")
+    estimated_cost = item_dict.get("estimated_cost", 0.0)
+    currency = item_dict.get("currency", "USD")
+    booking_ref = item_dict.get("booking_reference")
+    metadata = json.dumps(item_dict.get("metadata", {}))
+
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO itinerary_items (item_id, trip_id, tenant_id, day_number, sort_order, title, description, "
+                        "category, start_time, end_time, location_name, latitude, longitude, estimated_cost, currency, booking_reference, metadata) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb);",
+                        (
+                            item_id,
+                            trip_id,
+                            tenant_id,
+                            day_number,
+                            sort_order,
+                            title,
+                            description,
+                            category,
+                            start_time,
+                            end_time,
+                            location_name,
+                            latitude,
+                            longitude,
+                            estimated_cost,
+                            currency,
+                            booking_ref,
+                            metadata,
+                        ),
+                    )
+                return item_id
+    item_dict["item_id"] = item_id
+    _in_memory_db["itinerary_items"].append(item_dict)
+    return item_id
+
+
+async def db_get_itinerary_items(
+    trip_id: str, tenant_id: str = "default"
+) -> list[dict[str, Any]]:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT item_id, trip_id, tenant_id, day_number, sort_order, title, description, category, "
+                        "start_time, end_time, location_name, latitude, longitude, estimated_cost, currency, booking_reference, metadata, created_at, updated_at "
+                        "FROM itinerary_items WHERE trip_id = %s ORDER BY day_number ASC, sort_order ASC;",
+                        (trip_id,),
+                    )
+                    rows = await cur.fetchall()
+                    return [
+                        {
+                            "item_id": r[0],
+                            "trip_id": r[1],
+                            "tenant_id": r[2],
+                            "day_number": r[3],
+                            "sort_order": r[4],
+                            "title": r[5],
+                            "description": r[6],
+                            "category": r[7],
+                            "start_time": str(r[8]) if r[8] else None,
+                            "end_time": str(r[9]) if r[9] else None,
+                            "location_name": r[10],
+                            "latitude": r[11],
+                            "longitude": r[12],
+                            "estimated_cost": float(r[13])
+                            if r[13] is not None
+                            else 0.0,
+                            "currency": r[14],
+                            "booking_reference": r[15],
+                            "metadata": json.loads(r[16])
+                            if isinstance(r[16], str)
+                            else r[16],
+                            "created_at": str(r[17]) if r[17] else None,
+                            "updated_at": str(r[18]) if r[18] else None,
+                        }
+                        for r in rows
+                    ]
+    return [i for i in _in_memory_db["itinerary_items"] if i.get("trip_id") == trip_id]
+
+
+async def db_add_budget_entry(entry_dict: dict[str, Any]) -> str:
+    entry_id = entry_dict.get("entry_id") or f"bud_{uuid.uuid4().hex[:12]}"
+    trip_id = entry_dict["trip_id"]
+    tenant_id = entry_dict.get("tenant_id", "default")
+    category = entry_dict.get("category", "misc")
+    allocated = entry_dict.get("allocated_amount", 0.0)
+    actual = entry_dict.get("actual_amount", 0.0)
+    currency = entry_dict.get("currency", "USD")
+    notes = entry_dict.get("notes")
+
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO budget_entries (entry_id, trip_id, tenant_id, category, allocated_amount, actual_amount, currency, notes) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s);",
+                        (
+                            entry_id,
+                            trip_id,
+                            tenant_id,
+                            category,
+                            allocated,
+                            actual,
+                            currency,
+                            notes,
+                        ),
+                    )
+                return entry_id
+    entry_dict["entry_id"] = entry_id
+    _in_memory_db["budget_entries"].append(entry_dict)
+    return entry_id
+
+
+async def db_get_budget_entries(
+    trip_id: str, tenant_id: str = "default"
+) -> list[dict[str, Any]]:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT entry_id, trip_id, tenant_id, category, allocated_amount, actual_amount, currency, notes, created_at, updated_at "
+                        "FROM budget_entries WHERE trip_id = %s;",
+                        (trip_id,),
+                    )
+                    rows = await cur.fetchall()
+                    return [
+                        {
+                            "entry_id": r[0],
+                            "trip_id": r[1],
+                            "tenant_id": r[2],
+                            "category": r[3],
+                            "allocated_amount": float(r[4])
+                            if r[4] is not None
+                            else 0.0,
+                            "actual_amount": float(r[5]) if r[5] is not None else 0.0,
+                            "currency": r[6],
+                            "notes": r[7],
+                            "created_at": str(r[8]) if r[8] else None,
+                            "updated_at": str(r[9]) if r[9] else None,
+                        }
+                        for r in rows
+                    ]
+    return [b for b in _in_memory_db["budget_entries"] if b.get("trip_id") == trip_id]
+
+
+async def db_create_saved_item(item_dict: dict[str, Any]) -> str:
+    saved_id = item_dict.get("saved_id") or f"saved_{uuid.uuid4().hex[:12]}"
+    user_id = item_dict["user_id"]
+    tenant_id = item_dict.get("tenant_id", "default")
+    item_type = item_dict["item_type"]
+    title = item_dict["title"]
+    payload = json.dumps(item_dict["payload"])
+    tags = json.dumps(item_dict.get("tags", []))
+
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO saved_items (saved_id, user_id, tenant_id, item_type, title, payload, tags) "
+                        "VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb);",
+                        (saved_id, user_id, tenant_id, item_type, title, payload, tags),
+                    )
+                return saved_id
+    item_dict["saved_id"] = saved_id
+    _in_memory_db["saved_items"].append(item_dict)
+    return saved_id
+
+
+async def db_get_saved_items(
+    user_id: str, tenant_id: str = "default"
+) -> list[dict[str, Any]]:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT saved_id, user_id, tenant_id, item_type, title, payload, tags, created_at "
+                        "FROM saved_items WHERE user_id = %s;",
+                        (user_id,),
+                    )
+                    rows = await cur.fetchall()
+                    return [
+                        {
+                            "saved_id": r[0],
+                            "user_id": r[1],
+                            "tenant_id": r[2],
+                            "item_type": r[3],
+                            "title": r[4],
+                            "payload": json.loads(r[5])
+                            if isinstance(r[5], str)
+                            else r[5],
+                            "tags": json.loads(r[6]) if isinstance(r[6], str) else r[6],
+                            "created_at": str(r[7]) if r[7] else None,
+                        }
+                        for r in rows
+                    ]
+    return [s for s in _in_memory_db["saved_items"] if s.get("user_id") == user_id]
+
+
+async def db_create_travel_document(doc_dict: dict[str, Any]) -> str:
+    doc_id = doc_dict.get("doc_id") or f"doc_{uuid.uuid4().hex[:12]}"
+    user_id = doc_dict["user_id"]
+    trip_id = doc_dict.get("trip_id")
+    tenant_id = doc_dict.get("tenant_id", "default")
+    doc_type = doc_dict["doc_type"]
+    title = doc_dict["title"]
+    file_path = doc_dict.get("file_path")
+    exp_date = doc_dict.get("expiration_date")
+    metadata = json.dumps(doc_dict.get("metadata", {}))
+
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO travel_documents (doc_id, user_id, trip_id, tenant_id, doc_type, title, file_path, expiration_date, metadata) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb);",
+                        (
+                            doc_id,
+                            user_id,
+                            trip_id,
+                            tenant_id,
+                            doc_type,
+                            title,
+                            file_path,
+                            exp_date,
+                            metadata,
+                        ),
+                    )
+                return doc_id
+    doc_dict["doc_id"] = doc_id
+    _in_memory_db["travel_documents"].append(doc_dict)
+    return doc_id
+
+
+async def db_create_notification(notif_dict: dict[str, Any]) -> str:
+    nid = notif_dict.get("notification_id") or f"notif_{uuid.uuid4().hex[:12]}"
+    user_id = notif_dict["user_id"]
+    tenant_id = notif_dict.get("tenant_id", "default")
+    ntype = notif_dict.get("type", "info")
+    title = notif_dict["title"]
+    body = notif_dict["body"]
+    is_read = notif_dict.get("is_read", False)
+    payload = json.dumps(notif_dict.get("payload", {}))
+
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO notifications (notification_id, user_id, tenant_id, type, title, body, is_read, payload) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb);",
+                        (nid, user_id, tenant_id, ntype, title, body, is_read, payload),
+                    )
+                return nid
+    notif_dict["notification_id"] = nid
+    _in_memory_db["notifications"].append(notif_dict)
+    return nid
+
+
+async def db_create_user_feedback(fb_dict: dict[str, Any]) -> str:
+    fid = fb_dict.get("feedback_id") or f"fb_{uuid.uuid4().hex[:12]}"
+    user_id = fb_dict["user_id"]
+    trip_id = fb_dict.get("trip_id")
+    tenant_id = fb_dict.get("tenant_id", "default")
+    rating = fb_dict["rating"]
+    comments = fb_dict.get("comments")
+    score = fb_dict.get("generation_quality_score")
+
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO user_feedback (feedback_id, user_id, trip_id, tenant_id, rating, comments, generation_quality_score) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s);",
+                        (fid, user_id, trip_id, tenant_id, rating, comments, score),
+                    )
+                return fid
+    fb_dict["feedback_id"] = fid
+    _in_memory_db["user_feedback"].append(fb_dict)
+    return fid
+
+
+async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
+    pid = prov_dict.get("provenance_id") or f"prov_{uuid.uuid4().hex[:12]}"
+    trip_id = prov_dict["trip_id"]
+    tenant_id = prov_dict.get("tenant_id", "default")
+    pname = prov_dict["provider_name"]
+    domain = prov_dict["domain"]
+    status = prov_dict.get("fetch_status", "live")
+    latency = prov_dict.get("latency_ms")
+    payload_hash = prov_dict.get("raw_payload_hash")
+
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO provider_provenance (provenance_id, trip_id, tenant_id, provider_name, domain, fetch_status, latency_ms, raw_payload_hash) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s);",
+                        (
+                            pid,
+                            trip_id,
+                            tenant_id,
+                            pname,
+                            domain,
+                            status,
+                            latency,
+                            payload_hash,
+                        ),
+                    )
+                return pid
+    prov_dict["provenance_id"] = pid
+    _in_memory_db["provider_provenance"].append(prov_dict)
+    return pid

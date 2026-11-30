@@ -12,7 +12,6 @@
     "useGitignore": true,
     "useDefaultPatterns": true,
     "customPatterns": [
-      "**/migrations/*",
       "**/migrations/__init__.py",
       "**/*lock*",
       "poetry.lock",
@@ -48,7 +47,6 @@
       "**/service-account*.json",
       "**/*.tfstate*",
       "**/*.tfvars",
-      "**/*.sql",
       "**/*.dump",
       "**/*roadmap.md"
     ]
