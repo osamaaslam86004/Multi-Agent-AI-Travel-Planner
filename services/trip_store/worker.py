@@ -66,7 +66,10 @@ async def handle_synthesis_completed(event: CloudEvent) -> None:
     data = event.data if isinstance(event.data, dict) else event.data.model_dump()
     cid = data["correlation_id"]
     user_id = data.get("user_id", "guest")
-    tenant_id = data.get("tenant_id", "default")
+    raw_tenant = data.get("tenant_id")
+    tenant_id = (
+        raw_tenant if raw_tenant and str(raw_tenant).strip() else "default"
+    ).strip()
     user_query = data.get("user_query", "")
     flight_results = data.get("flight_results", "")
     hotel_results = data.get("hotel_results", "")

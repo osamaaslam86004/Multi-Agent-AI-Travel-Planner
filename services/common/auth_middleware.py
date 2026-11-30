@@ -140,6 +140,19 @@ async def get_current_user(
                         detail="Session invalidated by recent security event.",
                         headers={"WWW-Authenticate": "Bearer error='invalid_token'"},
                     )
+        client_tenant_hdr = request.headers.get("X-Tenant-ID")
+        user_tenant = payload.get("tenant_id", "default")
+        if (
+            client_tenant_hdr
+            and client_tenant_hdr.strip()
+            and client_tenant_hdr.strip() != user_tenant
+        ):
+            logger.warning(
+                "Client attempted untrusted X-Tenant-ID header override '%s' for user '%s' bound to tenant '%s'. Ignoring header.",
+                client_tenant_hdr.strip(),
+                payload.get("sub"),
+                user_tenant,
+            )
         return AuthenticatedUser(payload)
     except jwt.ExpiredSignatureError:
         raise HTTPException(

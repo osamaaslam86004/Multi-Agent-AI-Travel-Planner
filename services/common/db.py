@@ -420,6 +420,9 @@ async def get_tenant_conn(
     replica: bool = False,
     service_name: str | None = None,
 ) -> AsyncGenerator[Any, None]:
+    if not tenant_id or not str(tenant_id).strip():
+        raise ValueError("Tenant context cannot be null or empty")
+    clean_tenant_id = str(tenant_id).strip()
     try:
         pool = await init_db_pool(service_name=service_name, replica=replica)
     except (*_DB_ERRORS, TimeoutError) as exc:
@@ -437,7 +440,14 @@ async def get_tenant_conn(
                 stmt_ms = int(pool_cfg["statement_timeout_ms"])
                 if stmt_ms > 0:
                     await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
-                await cur.execute("SET LOCAL app.current_tenant_id = %s;", (tenant_id,))
+                try:
+                    await cur.execute(
+                        "SELECT set_tenant_context(%s);", (clean_tenant_id,)
+                    )
+                except Exception:
+                    await cur.execute(
+                        "SET LOCAL app.current_tenant_id = %s;", (clean_tenant_id,)
+                    )
                 if isolation_level:
                     iso_clean = isolation_level.upper().strip()
                     if iso_clean in (
@@ -1492,7 +1502,7 @@ async def db_can_access_trip(
     trip = await get_trip_by_id(trip_id, tenant_id=tenant_id)
     if not trip:
         return False
-    if trip.get("tenant_id") != tenant_id and tenant_id != "default":
+    if trip.get("tenant_id") != tenant_id:
         return False
     if trip.get("user_id") == user_id:
         return True
@@ -2439,7 +2449,10 @@ async def db_get_user_preferences(
                             "updated_at": str(row[11]) if row[11] else None,
                         }
                     return None
-    return _in_memory_db["user_preferences"].get(user_id)
+    pref = _in_memory_db["user_preferences"].get(user_id)
+    if pref and pref.get("tenant_id", "default") == tenant_id:
+        return pref
+    return None
 
 
 async def db_create_trip_version(version_dict: dict[str, Any]) -> str:
@@ -2928,8 +2941,6 @@ async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
 
 
 # --- Phase 3.3 Domain Model Extended CRUD & Query Helpers ---
-
-
 async def db_get_trip_version(
     trip_id: str, version_number: int, tenant_id: str = "default"
 ) -> dict[str, Any] | None:
