@@ -135,7 +135,14 @@ class SMTPMailer(MailerInterface):
                 server.sendmail(self.sender_email, [recipient], msg.as_string())
             logger.info(f"[SMTPMailer] Email successfully dispatched to '{recipient}'")
             return True
-        except Exception as exc:
+        except (
+            smtplib.SMTPException,
+            OSError,
+            ConnectionError,
+            RuntimeError,
+            ValueError,
+            AttributeError,
+        ) as exc:
             logger.error(f"[SMTPMailer] Failed to send email to '{recipient}': {exc}")
             return False
 

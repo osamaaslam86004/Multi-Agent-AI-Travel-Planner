@@ -10,6 +10,7 @@ import secrets
 import time
 from typing import Any
 
+import redis.asyncio as aioredis
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 
@@ -35,7 +36,14 @@ async def _redis():
     try:
         await client.ping()
         return client
-    except Exception:
+    except (
+        aioredis.RedisError,
+        ConnectionError,
+        OSError,
+        RuntimeError,
+        AttributeError,
+        ValueError,
+    ):
         if is_prod:
             raise SecurityStateUnavailable("Distributed security state unavailable")
         return None

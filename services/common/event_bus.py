@@ -128,8 +128,12 @@ class EventBus:
             await self.client.xgroup_create(
                 stream_name, group_name, id="0", mkstream=True
             )
-        except Exception:
-            pass  # Group already exists
+        except (aioredis.RedisError, RuntimeError, ValueError, AttributeError) as exc:
+            logger.debug(
+                "Redis consumer group '%s' creation skipped or already exists: %s",
+                group_name,
+                exc,
+            )
         logger.info(
             f"Consumer '{consumer_name}' started listening on '{stream_name}' (group: '{group_name}')"
         )
@@ -169,7 +173,14 @@ class EventBus:
                                     )
                                 await handler(ce)
                             await self.client.xack(stream_name, group_name, msg_id)
-                        except Exception as exc:
+                        except (
+                            RuntimeError,
+                            ValueError,
+                            KeyError,
+                            TypeError,
+                            AttributeError,
+                            OSError,
+                        ) as exc:
                             logger.error(
                                 f"Error handling message {msg_id} on {stream_name}: {exc}"
                             )
@@ -184,7 +195,14 @@ class EventBus:
                                 },
                             )
                             await self.client.xack(stream_name, group_name, msg_id)
-            except Exception as exc:
+            except (
+                aioredis.RedisError,
+                ConnectionError,
+                RuntimeError,
+                ValueError,
+                OSError,
+                AttributeError,
+            ) as exc:
                 if stop_event and stop_event.is_set():
                     break
                 logger.error(f"Error in EventBus.consume loop for {stream_name}: {exc}")

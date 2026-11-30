@@ -160,14 +160,14 @@ async def lifespan(app: FastAPI):
 
             configure_structured_logging()
             setup_telemetry(service_name="auth-service")
-        except Exception as exc:
+        except (RuntimeError, ValueError, OSError, AttributeError) as exc:
             logger.warning(f"Telemetry initialization warning: {exc}")
         try:
             pool = await init_db_pool()
             if pool is not None:
                 async with pool.connection() as conn:
                     await init_identity_schema(conn)
-        except Exception as exc:
+        except (RuntimeError, ValueError, OSError, AttributeError) as exc:
             logger.warning(f"Database initialization warning: {exc}")
             if ENVIRONMENT in ("production", "staging"):
                 raise
@@ -967,7 +967,7 @@ async def saml_acs(
 async def refresh_tokens(req: TokenRefreshRequest):
     try:
         claims = decode_refresh_token(req.refresh_token)
-    except Exception:
+    except (jwt.PyJWTError, ValueError, KeyError, TypeError, AttributeError):
         raise HTTPException(status_code=401, detail="Invalid refresh token.")
     if claims.get("token_use") != "refresh":
         raise HTTPException(status_code=401, detail="Refresh token required.")
@@ -1161,7 +1161,7 @@ async def get_security_events(user: CurrentUserDep):
 async def revoke_token(req: TokenRevokeRequest, user: CurrentUserDep):
     try:
         claims = decode_signed_token(req.token)
-    except Exception:
+    except (jwt.PyJWTError, ValueError, KeyError, TypeError, AttributeError):
         raise HTTPException(status_code=401, detail="Invalid token for revocation.")
     if claims.get("sub") != user.user_id:
         raise HTTPException(
@@ -1195,7 +1195,7 @@ async def revoke_bff_session(req: SessionRevokeRequest, user: CurrentUserDep):
     if token:
         try:
             claims = decode_signed_token_allow_expired(token)
-        except Exception as exc:
+        except (jwt.PyJWTError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise HTTPException(
                 status_code=401, detail="Stored session token invalid"
             ) from exc

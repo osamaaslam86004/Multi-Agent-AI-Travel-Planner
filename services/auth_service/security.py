@@ -158,7 +158,7 @@ def _initialize_rsa_keys() -> None:
                 _previous_private_key = serialization.load_pem_private_key(
                     prev_pem.encode("utf-8"), password=None, backend=default_backend()
                 )
-            except Exception:
+            except (ValueError, TypeError, OSError, AttributeError, RuntimeError):
                 _previous_private_key = None
         elif prev_path and os.path.exists(prev_path):
             try:
@@ -166,7 +166,7 @@ def _initialize_rsa_keys() -> None:
                     _previous_private_key = serialization.load_pem_private_key(
                         f.read(), password=None, backend=default_backend()
                     )
-            except Exception:
+            except (ValueError, TypeError, OSError, AttributeError, RuntimeError):
                 _previous_private_key = None
 
 
@@ -311,7 +311,7 @@ def verify_sudo_token(token: str, expected_user_id: str | None = None) -> bool:
         return False
     try:
         claims = decode_signed_token(token, allowed_uses=("sudo",))
-    except Exception:
+    except (jwt.PyJWTError, ValueError, KeyError, TypeError, AttributeError):
         return False
     return not (expected_user_id is not None and claims.get("sub") != expected_user_id)
 
@@ -480,7 +480,7 @@ def verify_magic_link_token(token: str) -> str | None:
             _SECRET_HMAC_KEY, payload.encode("utf-8"), hashlib.sha256
         ).hexdigest()
         return email.lower().strip() if hmac.compare_digest(expected_sig, sig) else None
-    except Exception:
+    except (jwt.PyJWTError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 

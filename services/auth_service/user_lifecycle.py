@@ -13,6 +13,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
+
 from services.auth_service.models import (
     AccountStatus,
     ActiveSessionResponse,
@@ -418,7 +420,14 @@ class UserLifecycleService:
             from services.common.mailer import send_invitation_email
 
             await send_invitation_email(email, token, org_id, role)
-        except Exception as e:
+        except (
+            RuntimeError,
+            ValueError,
+            OSError,
+            ConnectionError,
+            AttributeError,
+            TypeError,
+        ) as e:
             logger.warning(f"Could not send invitation email to {email}: {e}")
         return InvitationResponse(
             token=None,
@@ -574,7 +583,14 @@ class UserLifecycleService:
                         await r.delete(f"session:{tenant}:{sid}")
                         count += 1
                     await r.delete(idx_key)
-            except Exception as exc:
+            except (
+                httpx.HTTPError,
+                RuntimeError,
+                ValueError,
+                OSError,
+                AttributeError,
+                TypeError,
+            ) as exc:
                 logger.warning(f"Failed deleting BFF sessions for {user_id}: {exc}")
         logger.info(f"User '{user_id}' logged out from all {count} devices.")
         return count

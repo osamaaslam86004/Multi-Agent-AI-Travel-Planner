@@ -48,7 +48,14 @@ class WeatherProvider:
         if self._redis is not None:
             try:
                 await self._redis.close()
-            except Exception as exc:
+            except (
+                aioredis.RedisError,
+                ConnectionError,
+                OSError,
+                RuntimeError,
+                AttributeError,
+                ValueError,
+            ) as exc:
                 logger.debug(f"Ignoring Redis close error during shutdown: {exc}")
             self._redis = None
 

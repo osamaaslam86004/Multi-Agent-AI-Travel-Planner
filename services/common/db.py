@@ -366,10 +366,9 @@ async def get_tenant_conn(tenant_id: str = "default") -> AsyncGenerator[Any, Non
     if pool is None:
         yield None
         return
-    async with pool.connection() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute("SET LOCAL app.current_tenant_id = %s;", (tenant_id,))
-        yield conn
+    async with pool.connection() as conn, conn.cursor() as cur:
+        await cur.execute("SET LOCAL app.current_tenant_id = %s;", (tenant_id,))
+    yield conn
 
 
 # --- User Profile & Credential Repository ---
@@ -1715,33 +1714,32 @@ async def relay_outbox(event_bus: Any) -> int:
     relayed_count = 0
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT id, tenant_id, correlation_id, stream_name, event_type, payload "
-                    "FROM outbox WHERE processed = FALSE ORDER BY created_at ASC LIMIT 50 FOR UPDATE SKIP LOCKED;"
-                )
-                rows = await cur.fetchall()
-                for row in rows:
-                    outbox_id, _tenant_id, cid, stream, event_type, payload = row
-                    if isinstance(payload, str):
-                        payload = json.loads(payload)
-                    from services.common.schemas import CloudEvent
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT id, tenant_id, correlation_id, stream_name, event_type, payload "
+                "FROM outbox WHERE processed = FALSE ORDER BY created_at ASC LIMIT 50 FOR UPDATE SKIP LOCKED;"
+            )
+            rows = await cur.fetchall()
+            for row in rows:
+                outbox_id, _tenant_id, cid, stream, event_type, payload = row
+                if isinstance(payload, str):
+                    payload = json.loads(payload)
+                from services.common.schemas import CloudEvent
 
-                    ce = CloudEvent[Any](
-                        source="/services/outbox-relay",
-                        type=event_type,
-                        subject=cid,
-                        data=payload,
-                    )
-                    await event_bus.publish(stream, ce)
-                    await cur.execute(
-                        "UPDATE outbox SET processed = TRUE, processed_at = NOW() WHERE id = %s;",
-                        (outbox_id,),
-                    )
-                    relayed_count += 1
-            await conn.commit()
-            return relayed_count
+                ce = CloudEvent[Any](
+                    source="/services/outbox-relay",
+                    type=event_type,
+                    subject=cid,
+                    data=payload,
+                )
+                await event_bus.publish(stream, ce)
+                await cur.execute(
+                    "UPDATE outbox SET processed = TRUE, processed_at = NOW() WHERE id = %s;",
+                    (outbox_id,),
+                )
+                relayed_count += 1
+        await conn.commit()
+        return relayed_count
     for item in _in_memory_db["outbox"]:
         if not item["processed"]:
             from services.common.schemas import CloudEvent
@@ -1929,45 +1927,44 @@ async def db_get_user_roles_for_org(
     roles = set()
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT role FROM org_memberships WHERE user_id = %s AND org_id = %s;",
-                    (user_id, org_id),
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT role FROM org_memberships WHERE user_id = %s AND org_id = %s;",
+                (user_id, org_id),
+            )
+            r = await cur.fetchone()
+            if r and r[0]:
+                roles.add(r[0])
+            await cur.execute(
+                "SELECT role, scope_type, scope_id FROM role_assignments WHERE user_id = %s;",
+                (user_id,),
+            )
+            rows = await cur.fetchall()
+            for role_name, scope_type, scope_id in rows:
+                if (
+                    scope_type == "platform"
+                    or scope_type == "organization"
+                    and scope_id == org_id
+                    or scope_type == "tenant"
+                    and (scope_id == tenant_id or not scope_id)
+                ):
+                    roles.add(role_name)
+            await cur.execute(
+                "SELECT roles FROM user_profiles WHERE user_id = %s;",
+                (user_id,),
+            )
+            prof = await cur.fetchone()
+            if prof and prof[0]:
+                prof_roles = (
+                    prof[0] if isinstance(prof[0], list) else json.loads(prof[0])
                 )
-                r = await cur.fetchone()
-                if r and r[0]:
-                    roles.add(r[0])
-                await cur.execute(
-                    "SELECT role, scope_type, scope_id FROM role_assignments WHERE user_id = %s;",
-                    (user_id,),
-                )
-                rows = await cur.fetchall()
-                for role_name, scope_type, scope_id in rows:
-                    if (
-                        scope_type == "platform"
-                        or scope_type == "organization"
-                        and scope_id == org_id
-                        or scope_type == "tenant"
-                        and (scope_id == tenant_id or not scope_id)
+                for pr in prof_roles:
+                    if pr.lower() in (
+                        "platform_owner",
+                        "platform_administrator",
+                        "admin",
                     ):
-                        roles.add(role_name)
-                await cur.execute(
-                    "SELECT roles FROM user_profiles WHERE user_id = %s;",
-                    (user_id,),
-                )
-                prof = await cur.fetchone()
-                if prof and prof[0]:
-                    prof_roles = (
-                        prof[0] if isinstance(prof[0], list) else json.loads(prof[0])
-                    )
-                    for pr in prof_roles:
-                        if pr.lower() in (
-                            "platform_owner",
-                            "platform_administrator",
-                            "admin",
-                        ):
-                            roles.add(pr)
+                        roles.add(pr)
     else:
         for om in _in_memory_db.get("org_memberships", []):
             if om.get("user_id") == user_id and om.get("org_id") == org_id:
@@ -1996,15 +1993,14 @@ async def db_create_domain_challenge(domain: str, org_id: str) -> str:
     token = f"txt-verify-{secrets.token_hex(16)}"
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "INSERT INTO verified_domains (domain, org_id, verification_token, verified) "
-                    "VALUES (%s, %s, %s, FALSE) "
-                    "ON CONFLICT (domain) DO UPDATE SET verification_token = EXCLUDED.verification_token, verified = FALSE;",
-                    (domain_clean, org_id, token),
-                )
-            await conn.commit()
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "INSERT INTO verified_domains (domain, org_id, verification_token, verified) "
+                "VALUES (%s, %s, %s, FALSE) "
+                "ON CONFLICT (domain) DO UPDATE SET verification_token = EXCLUDED.verification_token, verified = FALSE;",
+                (domain_clean, org_id, token),
+            )
+        await conn.commit()
     else:
         _in_memory_db.setdefault("verified_domains", {})[domain_clean] = {
             "domain": domain_clean,
@@ -2021,25 +2017,24 @@ async def db_verify_domain(
     domain_clean = domain.lower().strip()
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                if verification_token:
-                    await cur.execute(
-                        "SELECT verification_token FROM verified_domains WHERE domain = %s AND org_id = %s;",
-                        (domain_clean, org_id),
-                    )
-                    row = await cur.fetchone()
-                    if not row or (
-                        row[0] != verification_token
-                        and row[0] != f"travelbrain-verification={verification_token}"
-                    ):
-                        return False
+        async with pool.connection() as conn, conn.cursor() as cur:
+            if verification_token:
                 await cur.execute(
-                    "UPDATE verified_domains SET verified = TRUE, verified_at = NOW() WHERE domain = %s AND org_id = %s;",
+                    "SELECT verification_token FROM verified_domains WHERE domain = %s AND org_id = %s;",
                     (domain_clean, org_id),
                 )
-            await conn.commit()
-            return True
+                row = await cur.fetchone()
+                if not row or (
+                    row[0] != verification_token
+                    and row[0] != f"travelbrain-verification={verification_token}"
+                ):
+                    return False
+            await cur.execute(
+                "UPDATE verified_domains SET verified = TRUE, verified_at = NOW() WHERE domain = %s AND org_id = %s;",
+                (domain_clean, org_id),
+            )
+        await conn.commit()
+        return True
     else:
         vd = _in_memory_db.setdefault("verified_domains", {}).get(domain_clean)
         if vd and vd.get("org_id") == org_id:
@@ -2057,14 +2052,13 @@ async def db_is_domain_verified(domain: str, org_id: str) -> bool:
     domain_clean = domain.lower().strip()
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT verified FROM verified_domains WHERE domain = %s AND org_id = %s;",
-                    (domain_clean, org_id),
-                )
-                row = await cur.fetchone()
-                return bool(row and row[0])
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT verified FROM verified_domains WHERE domain = %s AND org_id = %s;",
+                (domain_clean, org_id),
+            )
+            row = await cur.fetchone()
+            return bool(row and row[0])
     vd = _in_memory_db.get("verified_domains", {}).get(domain_clean)
     return bool(vd and vd.get("org_id") == org_id and vd.get("verified"))
 
@@ -2078,17 +2072,16 @@ async def db_save_mfa_factor(
 ) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "INSERT INTO user_mfa_factors (user_id, secret_encrypted, backup_codes_encrypted, mfa_type, enabled, updated_at) "
-                    "VALUES (%s, %s, %s, %s, %s, NOW()) "
-                    "ON CONFLICT (user_id) DO UPDATE SET secret_encrypted = EXCLUDED.secret_encrypted, "
-                    "backup_codes_encrypted = EXCLUDED.backup_codes_encrypted, mfa_type = EXCLUDED.mfa_type, "
-                    "enabled = EXCLUDED.enabled, updated_at = NOW();",
-                    (user_id, secret_enc, backup_codes_enc, mfa_type, enabled),
-                )
-            await conn.commit()
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "INSERT INTO user_mfa_factors (user_id, secret_encrypted, backup_codes_encrypted, mfa_type, enabled, updated_at) "
+                "VALUES (%s, %s, %s, %s, %s, NOW()) "
+                "ON CONFLICT (user_id) DO UPDATE SET secret_encrypted = EXCLUDED.secret_encrypted, "
+                "backup_codes_encrypted = EXCLUDED.backup_codes_encrypted, mfa_type = EXCLUDED.mfa_type, "
+                "enabled = EXCLUDED.enabled, updated_at = NOW();",
+                (user_id, secret_enc, backup_codes_enc, mfa_type, enabled),
+            )
+        await conn.commit()
     else:
         _in_memory_db.setdefault("mfa_factors", {})[user_id] = {
             "secret_encrypted": secret_enc,
@@ -2101,35 +2094,33 @@ async def db_save_mfa_factor(
 async def db_get_mfa_factor(user_id: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT user_id, secret_encrypted, backup_codes_encrypted, mfa_type, enabled "
-                    "FROM user_mfa_factors WHERE user_id = %s;",
-                    (user_id,),
-                )
-                r = await cur.fetchone()
-                if r:
-                    return {
-                        "user_id": r[0],
-                        "secret_encrypted": r[1],
-                        "backup_codes_encrypted": r[2],
-                        "mfa_type": r[3],
-                        "enabled": r[4],
-                    }
-                return None
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT user_id, secret_encrypted, backup_codes_encrypted, mfa_type, enabled "
+                "FROM user_mfa_factors WHERE user_id = %s;",
+                (user_id,),
+            )
+            r = await cur.fetchone()
+            if r:
+                return {
+                    "user_id": r[0],
+                    "secret_encrypted": r[1],
+                    "backup_codes_encrypted": r[2],
+                    "mfa_type": r[3],
+                    "enabled": r[4],
+                }
+            return None
     return _in_memory_db.get("mfa_factors", {}).get(user_id)
 
 
 async def db_delete_mfa_factor(user_id: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "DELETE FROM user_mfa_factors WHERE user_id = %s;", (user_id,)
-                )
-            await conn.commit()
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "DELETE FROM user_mfa_factors WHERE user_id = %s;", (user_id,)
+            )
+        await conn.commit()
     else:
         _in_memory_db.get("mfa_factors", {}).pop(user_id, None)
 
@@ -2139,14 +2130,13 @@ async def db_save_cancellation_token(
 ) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "INSERT INTO deletion_cancellation_tokens (token_hash, user_id, expires_at) "
-                    "VALUES (%s, %s, %s) ON CONFLICT (token_hash) DO NOTHING;",
-                    (token_hash, user_id, expires_at),
-                )
-            await conn.commit()
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "INSERT INTO deletion_cancellation_tokens (token_hash, user_id, expires_at) "
+                "VALUES (%s, %s, %s) ON CONFLICT (token_hash) DO NOTHING;",
+                (token_hash, user_id, expires_at),
+            )
+        await conn.commit()
     else:
         _in_memory_db.setdefault("cancellation_tokens", {})[token_hash] = {
             "user_id": user_id,
@@ -2157,29 +2147,27 @@ async def db_save_cancellation_token(
 async def db_get_cancellation_token(token_hash: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT token_hash, user_id, expires_at FROM deletion_cancellation_tokens WHERE token_hash = %s;",
-                    (token_hash,),
-                )
-                r = await cur.fetchone()
-                if r:
-                    return {"token_hash": r[0], "user_id": r[1], "expires_at": r[2]}
-                return None
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT token_hash, user_id, expires_at FROM deletion_cancellation_tokens WHERE token_hash = %s;",
+                (token_hash,),
+            )
+            r = await cur.fetchone()
+            if r:
+                return {"token_hash": r[0], "user_id": r[1], "expires_at": r[2]}
+            return None
     return _in_memory_db.get("cancellation_tokens", {}).get(token_hash)
 
 
 async def db_delete_cancellation_token(token_hash: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "DELETE FROM deletion_cancellation_tokens WHERE token_hash = %s;",
-                    (token_hash,),
-                )
-            await conn.commit()
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "DELETE FROM deletion_cancellation_tokens WHERE token_hash = %s;",
+                (token_hash,),
+            )
+        await conn.commit()
     else:
         _in_memory_db.get("cancellation_tokens", {}).pop(token_hash, None)
 
@@ -2187,17 +2175,16 @@ async def db_delete_cancellation_token(token_hash: str) -> None:
 async def db_list_scim_tokens(org_id: str) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT token_id, org_id, created_at FROM scim_tokens WHERE org_id = %s ORDER BY created_at DESC;",
-                    (org_id,),
-                )
-                rows = await cur.fetchall()
-                return [
-                    {"token_id": r[0], "org_id": r[1], "created_at": str(r[2])}
-                    for r in rows
-                ]
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "SELECT token_id, org_id, created_at FROM scim_tokens WHERE org_id = %s ORDER BY created_at DESC;",
+                (org_id,),
+            )
+            rows = await cur.fetchall()
+            return [
+                {"token_id": r[0], "org_id": r[1], "created_at": str(r[2])}
+                for r in rows
+            ]
     return [
         t
         for t in _in_memory_db.get("scim_tokens", {}).values()

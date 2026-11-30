@@ -133,7 +133,15 @@ async def handle_planning_initiated(
                 },
             )
             logger.info(f"Published weather results for trip {correlation_id}")
-        except Exception as exc:
+        except (
+            aiohttp.ClientError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            OSError,
+        ) as exc:
             logger.error(f"Weather search failed for trip {correlation_id}: {exc}")
             out_event = CloudEvent[WeatherResultPayload](
                 source="/services/weather-agent",
@@ -152,5 +160,12 @@ async def handle_planning_initiated(
                 ),
             )
             await event_bus.publish(STREAM_OUT, out_event)
-    except Exception as outer_exc:
+    except (
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,
+    ) as outer_exc:
         logger.error(f"Error handling weather event: {outer_exc}")

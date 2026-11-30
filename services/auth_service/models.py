@@ -137,7 +137,7 @@ class ProfileUpdateRequest(BaseModel):
             import zoneinfo
 
             zoneinfo.ZoneInfo(v_clean)
-        except Exception:
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError, KeyError, AttributeError):
             raise ValueError(f"Invalid IANA timezone '{v_clean}'")
         return v_clean
 

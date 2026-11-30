@@ -165,7 +165,6 @@ class SessionManager:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Session has expired or is invalid.",
             )
-
         # Authoritative upstream revocation check (B-12)
         r = await self.get_redis()
         if r is not None:
@@ -177,7 +176,6 @@ class SessionManager:
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Session has been revoked.",
                 )
-
             user_id = session_data["user_id"]
             tokens_valid_after = await r.get(f"user_tokens_valid_after:{user_id}")
             if tokens_valid_after:
@@ -187,7 +185,6 @@ class SessionManager:
                         status_code=status.HTTP_401_UNAUTHORIZED,
                         detail="Session invalidated due to user logout-all.",
                     )
-
             u_status = await r.get(f"user_status:{user_id}")
             if u_status in ("suspended", "deactivated", "deleted"):
                 raise HTTPException(

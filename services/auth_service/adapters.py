@@ -757,8 +757,11 @@ class SAML2Adapter(BaseAuthProviderAdapter):
                 )
                 try:
                     xmlsec.tree.add_ids(root, ["ID"])
-                except Exception:
-                    pass
+                except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+                    logger.debug(
+                        "Failed adding XML ID attributes during SAML verification: %s",
+                        exc,
+                    )
                 verify_ctx = xmlsec.SignatureContext()
                 verify_ctx.key = trusted_key
                 verify_ctx.verify(signature)

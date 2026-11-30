@@ -47,7 +47,14 @@ async def close_redis_client() -> None:
         try:
             await _redis_client.aclose()
             logger.info("Closed unified Redis client connection.")
-        except Exception as exc:
+        except (
+            aioredis.RedisError,
+            ConnectionError,
+            OSError,
+            RuntimeError,
+            AttributeError,
+            ValueError,
+        ) as exc:
             logger.error(f"Error closing Redis client: {exc}")
         finally:
             _redis_client = None

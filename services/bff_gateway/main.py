@@ -93,7 +93,14 @@ async def periodic_outbox_relay():
     while True:
         try:
             await relay_outbox(event_bus)
-        except Exception as exc:
+        except (
+            asyncio.CancelledError,
+            RuntimeError,
+            ValueError,
+            OSError,
+            ConnectionError,
+            AttributeError,
+        ) as exc:
             logger.debug(f"Outbox relay background loop iteration trace: {exc}")
         await asyncio.sleep(1.0)
 
@@ -105,7 +112,13 @@ async def bff_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             await event_bus.connect()
             logger.info("BFF Gateway connected to Redis Event Bus.")
-        except Exception as exc:
+        except (
+            RuntimeError,
+            ValueError,
+            OSError,
+            ConnectionError,
+            AttributeError,
+        ) as exc:
             logger.warning(f"BFF Gateway startup event bus connect fallback: {exc}")
         relay_task = asyncio.create_task(periodic_outbox_relay())
         try:
@@ -484,9 +497,15 @@ async def bff_logout(request: Request, response: Response):
                     headers={"Authorization": f"Bearer {session.get('jwt')}"},
                     timeout=3.0,
                 )
-        except Exception as exc:
+        except (
+            httpx.HTTPError,
+            RuntimeError,
+            ValueError,
+            OSError,
+            ConnectionError,
+            AttributeError,
+        ) as exc:
             logger.warning(f"Upstream auth service session revoke warning: {exc}")
-
         await session_manager.destroy_session(
             sid, tenant_id=session.get("tenant_id", "default")
         )
@@ -750,7 +769,14 @@ async def stream_planning_events(correlation_id: str, request: Request):
                             break
                     except Exception:
                         pass
-        except Exception as exc:
+        except (
+            asyncio.CancelledError,
+            RuntimeError,
+            ValueError,
+            OSError,
+            ConnectionError,
+            AttributeError,
+        ) as exc:
             logger.error(f"SSE stream error for trip {correlation_id}: {exc}")
             yield f"data: {json.dumps({'stage': 'error', 'message': str(exc)})}\n\n"
         finally:

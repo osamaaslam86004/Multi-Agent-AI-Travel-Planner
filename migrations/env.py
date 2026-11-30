@@ -17,7 +17,7 @@ def get_url():
         from services.core.config import get_settings
 
         return get_settings().db.url
-    except Exception:
+    except (AttributeError, RuntimeError, KeyError, ValueError):
         return os.getenv(
             "DATABASE_URL",
             "postgresql+psycopg://postgres:postgres@localhost:5432/travelbrain",
