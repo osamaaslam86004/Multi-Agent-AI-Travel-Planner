@@ -1,3 +1,13 @@
+import os
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+os.environ.setdefault("ENVIRONMENT", "development")
+os.environ.setdefault("APP_ENVIRONMENT", "development")
+os.environ.setdefault("ALLOW_DEV_DB_FALLBACK", "true")
 """
 Comprehensive Unit & Integration Test Suite for Phase 3.6 HA Database Operations.
 Validates Primary & Read-Replica Pool Initialization, Dual-Pool Routing, Replica Fallback,
@@ -5,7 +15,6 @@ Fail-Closed Behavior, DatabasePoolExhaustedError Handling, Tenant Context RLS Pr
 PgBouncer Compatibility, Pydantic DatabaseSettings HA Attributes, WAL Archiving / PITR Tooling,
 and Alembic Migration 007 Performance Indexing.
 """
-
 import os
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -34,6 +43,7 @@ def build_mock_pool():
     mock_conn_cm = AsyncMock()
     mock_conn = MagicMock()
     mock_conn.commit = AsyncMock()
+    mock_conn.transaction.return_value = AsyncMock()
     mock_conn.rollback = AsyncMock()
     mock_cursor_cm = AsyncMock()
     mock_cursor = AsyncMock()

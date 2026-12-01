@@ -20,6 +20,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 os.environ.setdefault("ENVIRONMENT", "development")
+os.environ.setdefault("APP_ENVIRONMENT", "development")
 os.environ.setdefault("ALLOW_DEV_DB_FALLBACK", "true")
 # Redis optional in test environment
 from services.common.auth_middleware import AuthenticatedUser, get_current_user

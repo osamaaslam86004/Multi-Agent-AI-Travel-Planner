@@ -1,3 +1,13 @@
+import os
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+os.environ.setdefault("ENVIRONMENT", "development")
+os.environ.setdefault("APP_ENVIRONMENT", "development")
+os.environ.setdefault("ALLOW_DEV_DB_FALLBACK", "true")
 """
 Comprehensive Unit & Integration Test Suite for Phase 3.5 Data Lifecycle & Retention Engineering.
 Validates:
@@ -8,7 +18,6 @@ Validates:
 - Transient Redis key TTL audit and enforcement.
 - Automated cleanup maintenance CLI integration.
 """
-
 import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
@@ -38,7 +47,6 @@ async def test_pii_redactor_and_anonymization():
     assert "[REDACTED_SSN]" in cleaned
     assert "[REDACTED_PHONE]" in cleaned
     assert "[REDACTED_CARD]" in cleaned
-
     user_dict = {
         "user_id": "usr_pii_999",
         "email": "john.doe@example.com",
@@ -52,7 +60,6 @@ async def test_pii_redactor_and_anonymization():
     assert anon["avatar_url"] is None
     assert anon["bio"] is None
     assert anon["status"] == "deleted"
-
     trip_payload = {
         "user_query": "Fly to Tokyo for john.doe@example.com",
         "itinerary": "Flight confirmed for SSN 123-45-6789",
@@ -73,7 +80,6 @@ async def test_schedule_account_deletion_and_cancellation():
         auth_provider="direct",
     )
     uid = profile.user_id
-
     # 1. Schedule account deletion
     p_scheduled, cancel_token = await service.schedule_account_deletion(
         uid, grace_period_days=30
@@ -82,7 +88,6 @@ async def test_schedule_account_deletion_and_cancellation():
     assert p_scheduled.deletion_requested_at is not None
     assert p_scheduled.deletion_scheduled_at is not None
     assert cancel_token is not None and len(cancel_token) > 0
-
     # 2. Cancel account deletion using cancellation token
     p_cancelled = await service.cancel_account_deletion(cancellation_token=cancel_token)
     assert p_cancelled.status == AccountStatus.ACTIVE
@@ -96,7 +101,6 @@ async def test_database_retention_purges_and_trip_archival():
     old_date = (now - timedelta(days=10)).isoformat()
     very_old_date = (now - timedelta(days=100)).isoformat()
     old_trip_date = (now - timedelta(days=800)).isoformat()
-
     # 1. Outbox test data
     _in_memory_db["outbox"].append(
         {
@@ -108,7 +112,6 @@ async def test_database_retention_purges_and_trip_archival():
     )
     purged_outbox = await db_purge_expired_outbox(days=7)
     assert purged_outbox >= 1
-
     # 2. Trip events test data
     _in_memory_db["trip_events"].append(
         {
@@ -120,7 +123,6 @@ async def test_database_retention_purges_and_trip_archival():
     )
     purged_events = await db_purge_expired_trip_events(days=90)
     assert purged_events >= 1
-
     # 3. Trip archival test data
     _in_memory_db["trips"]["trip_old_101"] = {
         "trip_id": "trip_old_101",
@@ -134,7 +136,6 @@ async def test_database_retention_purges_and_trip_archival():
     archived_count = await db_archive_expired_trips(active_years=2)
     assert archived_count >= 1
     assert _in_memory_db["trips"]["trip_old_101"]["status"] == "ARCHIVED"
-
     # 4. Hard deletion scavenging past grace period
     past_date = (now - timedelta(days=1)).isoformat()
     _in_memory_db["user_profiles"]["usr_pending_1"] = {
@@ -166,7 +167,6 @@ async def test_redis_ttl_enforcement_audit():
         (0, []),
     ]
     mock_redis.ttl.return_value = -1
-
     res = await audit_and_enforce_redis_ttls(mock_redis, dry_run=False)
     assert res["keys_scanned"] > 0
     assert res["keys_updated"] > 0
@@ -180,7 +180,6 @@ async def test_cleanup_expired_data_cli_run():
     )
     assert metrics_dry["dry_run"] is True
     assert "timestamp" in metrics_dry
-
     metrics_live = await run_data_cleanup(
         outbox_days=7, event_days=90, trip_years=2, dry_run=False
     )

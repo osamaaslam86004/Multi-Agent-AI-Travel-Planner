@@ -870,7 +870,7 @@ async def db_upsert_user_profile(user_dict: dict[str, Any]) -> None:
 async def db_save_user_password(user_id: str, password_hash: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -885,7 +885,7 @@ async def db_save_user_password(user_id: str, password_hash: str) -> None:
 async def db_get_user_password(user_id: str) -> str | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -911,7 +911,7 @@ async def db_link_federated_identity(
     fed_id = f"fed_{uuid.uuid4().hex[:12]}"
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -938,7 +938,7 @@ async def db_link_federated_identity(
 async def db_unlink_federated_identity(user_id: str, provider: str) -> int:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -960,7 +960,7 @@ async def db_get_federated_identity(
 ) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -989,7 +989,7 @@ async def db_get_federated_identity(
 async def db_get_user_linked_providers(user_id: str) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -1025,7 +1025,7 @@ async def db_assign_role(
     assignment_id = f"role_{uuid.uuid4().hex[:16]}"
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1058,7 +1058,7 @@ async def db_revoke_role(
 ) -> int:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1083,7 +1083,7 @@ async def db_revoke_role(
 async def db_get_user_org_memberships(user_id: str) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -1103,7 +1103,7 @@ async def db_add_org_membership(
 ) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1129,7 +1129,7 @@ async def db_add_org_membership(
 async def db_remove_org_membership(user_id: str, org_id: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1150,7 +1150,7 @@ async def db_save_invitation(
 ) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1180,7 +1180,7 @@ async def db_save_invitation(
 async def db_get_invitation(token: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -1206,7 +1206,7 @@ async def db_get_invitation(token: str) -> dict[str, Any] | None:
 async def db_accept_invitation(token: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1223,7 +1223,7 @@ async def db_save_scim_token(org_id: str, token_hash: str) -> str:
     token_id = f"scim_tok_{uuid.uuid4().hex[:12]}"
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1242,7 +1242,7 @@ async def db_save_scim_token(org_id: str, token_hash: str) -> str:
 async def db_get_scim_token_by_hash(token_hash: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -1267,7 +1267,7 @@ async def db_get_scim_token_by_hash(token_hash: str) -> dict[str, Any] | None:
 async def db_get_idp_config(org_id: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -1301,7 +1301,7 @@ async def db_save_idp_config(cfg_dict: dict[str, Any]) -> None:
     org_id = cfg_dict["org_id"]
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1342,7 +1342,7 @@ async def db_list_all_idp_configs() -> list[dict[str, Any]]:
     configs = []
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -1385,7 +1385,7 @@ async def db_save_scim_user(
     raw_payload = json.dumps(user_data)
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1412,7 +1412,7 @@ async def db_get_scim_user(
 ) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     if org_id:
@@ -1435,7 +1435,7 @@ async def db_get_scim_user(
 async def db_delete_scim_user(scim_id: str, org_id: str | None = None) -> bool:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     if org_id:
@@ -1458,7 +1458,7 @@ async def db_list_scim_users(org_id: str | None = None) -> list[dict[str, Any]]:
     users = []
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     if org_id:
@@ -1485,7 +1485,7 @@ async def db_save_scim_group(
     members = json.dumps(group_data.get("members", []))
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1502,7 +1502,7 @@ async def db_get_scim_group(
 ) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     if org_id:
@@ -1531,7 +1531,7 @@ async def db_get_scim_group(
 async def db_delete_scim_group(group_id: str, org_id: str | None = None) -> bool:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     if org_id:
@@ -1554,7 +1554,7 @@ async def db_list_scim_groups(org_id: str | None = None) -> list[dict[str, Any]]
     groups = []
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     if org_id:
@@ -1587,7 +1587,7 @@ async def db_save_delegated_permission(delegation_dict: dict[str, Any]) -> str:
     delegation_dict["id"] = del_id
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -1613,7 +1613,7 @@ async def db_save_trip_share(share_dict: dict[str, Any]) -> str:
     share_dict["id"] = share_id
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -2108,7 +2108,7 @@ async def db_record_login_history(entry_dict: dict[str, Any]) -> str:
     entry_dict["id"] = log_id
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -2134,7 +2134,7 @@ async def db_get_login_history(user_id: str, limit: int = 20) -> list[dict[str, 
     logs = []
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -2167,7 +2167,7 @@ async def db_save_active_session(session_dict: dict[str, Any]) -> str:
     sid = session_dict["session_id"]
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -2193,7 +2193,7 @@ async def db_get_active_sessions(user_id: str) -> list[dict[str, Any]]:
     sessions = []
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -2227,7 +2227,7 @@ async def db_get_active_sessions(user_id: str) -> list[dict[str, Any]]:
 async def db_delete_active_session(user_id: str, session_id: str) -> bool:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
@@ -2244,7 +2244,7 @@ async def db_delete_active_session(user_id: str, session_id: str) -> bool:
 async def db_delete_all_sessions(user_id: str) -> int:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(

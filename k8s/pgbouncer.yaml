@@ -9,7 +9,7 @@ metadata:
 type: Opaque
 stringData:
   userlist.txt: |
-    "travelbrain" "travelbrain_pg_pass_2026"
+    # Credentials populated dynamically via secret mount at /etc/pgbouncer/userlist.txt
 ---
 apiVersion: v1
 kind: ConfigMap

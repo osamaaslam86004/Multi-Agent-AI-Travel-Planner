@@ -4,7 +4,6 @@
 -- All database schema migrations and Row-Level Security policies MUST be managed
 -- exclusively via linear Alembic migrations (`alembic upgrade head`).
 -- This file is retained solely as a baseline reference for local rapid prototyping.
-
 CREATE TABLE IF NOT EXISTS orgs (
     org_id VARCHAR(64) PRIMARY KEY,
     org_name VARCHAR(255) NOT NULL,
@@ -13,7 +12,6 @@ CREATE TABLE IF NOT EXISTS orgs (
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS user_profiles (
     user_id VARCHAR(64) PRIMARY KEY,
     tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
@@ -31,7 +29,6 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS federated_identities (
     id VARCHAR(64) PRIMARY KEY,
     user_id VARCHAR(64) NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
@@ -43,7 +40,6 @@ CREATE TABLE IF NOT EXISTS federated_identities (
     created_at TIMESTAMPTZ DEFAULT NOW(),
     UNIQUE(provider, issuer, sub)
 );
-
 CREATE TABLE IF NOT EXISTS login_history (
     id VARCHAR(64) PRIMARY KEY,
     user_id VARCHAR(64) NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
@@ -55,7 +51,6 @@ CREATE TABLE IF NOT EXISTS login_history (
     details TEXT,
     timestamp TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS org_memberships (
     user_id VARCHAR(64) REFERENCES user_profiles(user_id) ON DELETE CASCADE,
     org_id VARCHAR(64) REFERENCES orgs(org_id) ON DELETE CASCADE,
@@ -63,7 +58,6 @@ CREATE TABLE IF NOT EXISTS org_memberships (
     created_at TIMESTAMPTZ DEFAULT NOW(),
     PRIMARY KEY (user_id, org_id)
 );
-
 CREATE TABLE IF NOT EXISTS role_assignments (
     id VARCHAR(64) PRIMARY KEY,
     user_id VARCHAR(64) REFERENCES user_profiles(user_id) ON DELETE CASCADE,
@@ -73,7 +67,6 @@ CREATE TABLE IF NOT EXISTS role_assignments (
     assigned_by VARCHAR(64),
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS idp_configs (
     org_id VARCHAR(64) PRIMARY KEY REFERENCES orgs(org_id) ON DELETE CASCADE,
     idp_name VARCHAR(100) NOT NULL,
@@ -87,14 +80,12 @@ CREATE TABLE IF NOT EXISTS idp_configs (
     group_role_mappings JSONB DEFAULT '{}'::jsonb,
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS scim_tokens (
     token_id VARCHAR(64) PRIMARY KEY,
     org_id VARCHAR(64) REFERENCES orgs(org_id) ON DELETE CASCADE,
     token_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS scim_groups (
     group_id VARCHAR(64) PRIMARY KEY,
     org_id VARCHAR(64) REFERENCES orgs(org_id) ON DELETE CASCADE,
@@ -102,7 +93,6 @@ CREATE TABLE IF NOT EXISTS scim_groups (
     members JSONB DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS scim_users (
     scim_id VARCHAR(64) PRIMARY KEY,
     user_name VARCHAR(255) NOT NULL UNIQUE,
@@ -113,18 +103,15 @@ CREATE TABLE IF NOT EXISTS scim_users (
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 -- Enable and FORCE Row-Level Security (RLS) policies for tenant scoping
 ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_profiles FORCE ROW LEVEL SECURITY;
 ALTER TABLE login_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE login_history FORCE ROW LEVEL SECURITY;
-
 DROP POLICY IF EXISTS user_profiles_tenant_isolation ON user_profiles;
 CREATE POLICY user_profiles_tenant_isolation ON user_profiles
     USING (tenant_id = current_setting('app.current_tenant_id', false))
     WITH CHECK (tenant_id = current_setting('app.current_tenant_id', false));
-
 DROP POLICY IF EXISTS login_history_tenant_isolation ON login_history;
 CREATE POLICY login_history_tenant_isolation ON login_history
     USING (tenant_id = current_setting('app.current_tenant_id', false))

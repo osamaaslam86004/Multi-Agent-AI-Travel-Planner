@@ -74,7 +74,6 @@ def run_migrations_online() -> None:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             loop = None
-
         if loop and loop.is_running():
             from sqlalchemy import engine_from_config
 
