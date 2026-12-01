@@ -33,6 +33,7 @@ def upgrade() -> None:
         updated_at TIMESTAMPTZ DEFAULT NOW(),
         UNIQUE(user_id)
     );
+
     -- Trip Versions
     CREATE TABLE IF NOT EXISTS trip_versions (
         version_id VARCHAR(64) PRIMARY KEY,
@@ -45,6 +46,7 @@ def upgrade() -> None:
         created_at TIMESTAMPTZ DEFAULT NOW(),
         UNIQUE(trip_id, version_number)
     );
+
     -- Trip Collaborators
     CREATE TABLE IF NOT EXISTS trip_collaborators (
         trip_id VARCHAR(64) NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
@@ -55,6 +57,7 @@ def upgrade() -> None:
         created_at TIMESTAMPTZ DEFAULT NOW(),
         PRIMARY KEY (trip_id, user_id)
     );
+
     -- Itinerary Items
     CREATE TABLE IF NOT EXISTS itinerary_items (
         item_id VARCHAR(64) PRIMARY KEY,
@@ -77,6 +80,7 @@ def upgrade() -> None:
         created_at TIMESTAMPTZ DEFAULT NOW(),
         updated_at TIMESTAMPTZ DEFAULT NOW()
     );
+
     -- Budget Entries
     CREATE TABLE IF NOT EXISTS budget_entries (
         entry_id VARCHAR(64) PRIMARY KEY,
@@ -90,6 +94,7 @@ def upgrade() -> None:
         created_at TIMESTAMPTZ DEFAULT NOW(),
         updated_at TIMESTAMPTZ DEFAULT NOW()
     );
+
     -- Saved Items
     CREATE TABLE IF NOT EXISTS saved_items (
         saved_id VARCHAR(64) PRIMARY KEY,
@@ -101,6 +106,7 @@ def upgrade() -> None:
         tags JSONB DEFAULT '[]'::jsonb,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
+
     -- Travel Documents
     CREATE TABLE IF NOT EXISTS travel_documents (
         doc_id VARCHAR(64) PRIMARY KEY,
@@ -114,6 +120,7 @@ def upgrade() -> None:
         metadata JSONB DEFAULT '{}'::jsonb,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
+
     -- Notifications
     CREATE TABLE IF NOT EXISTS notifications (
         notification_id VARCHAR(64) PRIMARY KEY,
@@ -126,6 +133,7 @@ def upgrade() -> None:
         payload JSONB DEFAULT '{}'::jsonb,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
+
     -- User Feedback
     CREATE TABLE IF NOT EXISTS user_feedback (
         feedback_id VARCHAR(64) PRIMARY KEY,
@@ -137,6 +145,7 @@ def upgrade() -> None:
         generation_quality_score DOUBLE PRECISION,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
+
     -- Provider Data Provenance
     CREATE TABLE IF NOT EXISTS provider_provenance (
         provenance_id VARCHAR(64) PRIMARY KEY,
@@ -149,23 +158,12 @@ def upgrade() -> None:
         raw_payload_hash VARCHAR(64),
         fetched_at TIMESTAMPTZ DEFAULT NOW()
     );
-    -- High-frequency performance indexes
-    CREATE INDEX IF NOT EXISTS idx_trips_tenant_user_status ON trips(tenant_id, user_id, status);
-    CREATE INDEX IF NOT EXISTS idx_itinerary_items_trip_day ON itinerary_items(trip_id, day_number, sort_order);
-    CREATE INDEX IF NOT EXISTS idx_budget_entries_trip ON budget_entries(trip_id, category);
-    CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id, is_read) WHERE is_read = FALSE;
-    CREATE INDEX IF NOT EXISTS idx_provider_provenance_trip ON provider_provenance(trip_id, domain);
     """)
 
 
 def downgrade() -> None:
     op.execute("SET lock_timeout = '5s';")
     op.execute("""
-    DROP INDEX IF EXISTS idx_provider_provenance_trip;
-    DROP INDEX IF EXISTS idx_notifications_user_unread;
-    DROP INDEX IF EXISTS idx_budget_entries_trip;
-    DROP INDEX IF EXISTS idx_itinerary_items_trip_day;
-    DROP INDEX IF EXISTS idx_trips_tenant_user_status;
     DROP TABLE IF EXISTS provider_provenance CASCADE;
     DROP TABLE IF EXISTS user_feedback CASCADE;
     DROP TABLE IF EXISTS notifications CASCADE;

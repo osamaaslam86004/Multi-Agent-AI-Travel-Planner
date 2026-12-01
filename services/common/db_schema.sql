@@ -1,5 +1,9 @@
--- Phase 3 Postgres Schema with Row-Level Security (RLS)
--- Tables: tenants, users, trips, trip_events (append-only audit), llm_usage, outbox
+-- [DEPRECATED / REFERENCE ONLY]
+-- Legacy Static SQL DDL Schema Script
+-- WARNING: Do NOT execute this file directly in Staging or Production environments.
+-- All database schema migrations and Row-Level Security policies MUST be managed
+-- exclusively via linear Alembic migrations (`alembic upgrade head`).
+-- This file is retained solely as a baseline reference for local rapid prototyping.
 
 CREATE TABLE IF NOT EXISTS tenants (
     tenant_id VARCHAR(64) PRIMARY KEY,

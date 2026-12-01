@@ -84,7 +84,13 @@ _in_memory_db: dict[str, Any] = {
 
 
 async def init_identity_schema(conn: Any) -> None:
-    """Initializing Phase 2 Identity tables if not present."""
+    """Initializing Phase 2 Identity tables if not present (Development only)."""
+    env = get_settings().app.environment.lower()
+    if env in ("production", "staging"):
+        logger.info(
+            "Production/staging environment detected: Schema management governed strictly via Alembic ('alembic upgrade head'). Skipping runtime DDL execution."
+        )
+        return
     ddl = """
     CREATE TABLE IF NOT EXISTS orgs (
         org_id VARCHAR(64) PRIMARY KEY,
@@ -335,7 +341,6 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
     env = app_cfg.environment.lower()
     pool_cfg = db_cfg.get_service_pool_config(service_name)
     allow_fallback = env == "development" and db_cfg.allow_dev_fallback
-
     if replica:
         if _read_pool is not None:
             return _read_pool
@@ -355,14 +360,12 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
     else:
         if _write_pool is not None:
             return _write_pool
-
     if psycopg is None or AsyncConnectionPool is None:
         if not allow_fallback:
             raise RuntimeError(
                 "PostgreSQL driver unavailable; fail-closed persistence required in staging/production."
             )
         return None
-
     try:
         conn_str = db_cfg.effective_read_dsn if replica else db_cfg.effective_write_dsn
         pool_inst = AsyncConnectionPool(
@@ -378,7 +381,6 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
             raise DatabasePoolExhaustedError(
                 f"PostgreSQL connection pool acquisition timeout ({'read-replica' if replica else 'primary'})"
             ) from exc
-
         if replica:
             _read_pool = pool_inst
             logger.info(
@@ -456,29 +458,30 @@ async def get_tenant_conn(
     conn_timeout = float(pool_cfg["pool_timeout_seconds"])
     try:
         async with pool.connection(timeout=conn_timeout) as conn:
-            async with conn.cursor() as cur:
-                stmt_ms = int(pool_cfg["statement_timeout_ms"])
-                if stmt_ms > 0:
-                    await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
-                try:
-                    await cur.execute(
-                        "SELECT set_tenant_context(%s);", (clean_tenant_id,)
-                    )
-                except Exception:
-                    await cur.execute(
-                        "SET LOCAL app.current_tenant_id = %s;", (clean_tenant_id,)
-                    )
-                if isolation_level:
-                    iso_clean = isolation_level.upper().strip()
-                    if iso_clean in (
-                        "READ COMMITTED",
-                        "REPEATABLE READ",
-                        "SERIALIZABLE",
-                    ):
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    stmt_ms = int(pool_cfg["statement_timeout_ms"])
+                    if stmt_ms > 0:
+                        await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
+                    try:
                         await cur.execute(
-                            f"SET TRANSACTION ISOLATION LEVEL {iso_clean};"
+                            "SELECT set_tenant_context(%s);", (clean_tenant_id,)
                         )
-            yield conn
+                    except Exception:
+                        await cur.execute(
+                            "SET LOCAL app.current_tenant_id = %s;", (clean_tenant_id,)
+                        )
+                    if isolation_level:
+                        iso_clean = isolation_level.upper().strip()
+                        if iso_clean in (
+                            "READ COMMITTED",
+                            "REPEATABLE READ",
+                            "SERIALIZABLE",
+                        ):
+                            await cur.execute(
+                                f"SET TRANSACTION ISOLATION LEVEL {iso_clean};"
+                            )
+                yield conn
     except Exception as exc:
         if (
             (PoolTimeout is not Exception and isinstance(exc, PoolTimeout))
@@ -627,7 +630,6 @@ def get_db_metrics() -> dict[str, Any]:
                 "pool_min": db_cfg.pool_min_size,
                 "pool_max": db_cfg.pool_max_size,
             }
-
     replica_stats = {}
     if _read_pool is not None:
         try:
@@ -644,7 +646,6 @@ def get_db_metrics() -> dict[str, Any]:
                 "pool_min": db_cfg.pool_min_size,
                 "pool_max": db_cfg.pool_max_size,
             }
-
     return {
         "primary": {
             "status": primary_status,

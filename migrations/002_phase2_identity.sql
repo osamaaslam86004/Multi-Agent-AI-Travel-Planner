@@ -1,6 +1,9 @@
--- Phase 2 Enterprise Identity, Access & Account Management Migration
--- DDL Schema for Orgs, User Profiles, Federated Identities, Login History,
--- Org Memberships, Role Assignments, IdP Configurations, SCIM Tokens, and SCIM Groups.
+-- [DEPRECATED / REFERENCE ONLY]
+-- Legacy Raw SQL Migration File
+-- WARNING: Do NOT execute this file directly in Staging or Production environments.
+-- All database schema migrations and Row-Level Security policies MUST be managed
+-- exclusively via linear Alembic migrations (`alembic upgrade head`).
+-- This file is retained solely as a baseline reference for local rapid prototyping.
 
 CREATE TABLE IF NOT EXISTS orgs (
     org_id VARCHAR(64) PRIMARY KEY,
@@ -111,17 +114,6 @@ CREATE TABLE IF NOT EXISTS scim_users (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Secure Tenant Context Helper Function
-CREATE OR REPLACE FUNCTION set_tenant_context(p_tenant_id VARCHAR(64))
-RETURNS void AS $$
-BEGIN
-    IF p_tenant_id IS NULL OR trim(p_tenant_id) = '' THEN
-        RAISE EXCEPTION 'Tenant context cannot be null or empty';
-    END IF;
-    PERFORM set_config('app.current_tenant_id', trim(p_tenant_id), true);
-END;
-$$ LANGUAGE plpgsql;
-
 -- Enable and FORCE Row-Level Security (RLS) policies for tenant scoping
 ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_profiles FORCE ROW LEVEL SECURITY;
@@ -130,5 +122,10 @@ ALTER TABLE login_history FORCE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS user_profiles_tenant_isolation ON user_profiles;
 CREATE POLICY user_profiles_tenant_isolation ON user_profiles
+    USING (tenant_id = current_setting('app.current_tenant_id', false))
+    WITH CHECK (tenant_id = current_setting('app.current_tenant_id', false));
+
+DROP POLICY IF EXISTS login_history_tenant_isolation ON login_history;
+CREATE POLICY login_history_tenant_isolation ON login_history
     USING (tenant_id = current_setting('app.current_tenant_id', false))
     WITH CHECK (tenant_id = current_setting('app.current_tenant_id', false));
