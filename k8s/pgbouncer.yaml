@@ -1,4 +1,17 @@
 apiVersion: v1
+kind: Secret
+metadata:
+  name: pgbouncer-auth
+  namespace: travelbrain
+  labels:
+    app.kubernetes.io/name: pgbouncer
+    app.kubernetes.io/component: connection-pooler
+type: Opaque
+stringData:
+  userlist.txt: |
+    "travelbrain" "travelbrain_pg_pass_2026"
+---
+apiVersion: v1
 kind: ConfigMap
 metadata:
   name: pgbouncer-config
@@ -11,15 +24,13 @@ data:
     [databases]
     travelbrain = host=postgres-primary port=5432 dbname=travelbrain
     travelbrain_read = host=postgres-replica port=5432 dbname=travelbrain
-
     [pgbouncer]
     logfile = /tmp/pgbouncer.log
     pidfile = /tmp/pgbouncer.pid
     listen_addr = *
     listen_port = 6432
-    auth_type = trust
+    auth_type = scram-sha-256
     auth_file = /etc/pgbouncer/userlist.txt
-    
     # Transaction Pooling Mode for Psycopg 3 Microservices
     pool_mode = transaction
     max_client_conn = 1000
@@ -29,7 +40,6 @@ data:
     reserve_pool_timeout = 5
     max_db_connections = 150
     max_user_connections = 150
-    
     # Connection Lifecycle & Timeouts
     server_lifetime = 3600
     server_idle_timeout = 600
@@ -39,14 +49,9 @@ data:
     query_wait_timeout = 10
     client_idle_timeout = 0
     client_login_timeout = 10
-
     # Stat Settings
     stats_period = 60
     admin_users = travelbrain
-
-  userlist.txt: |
-    "travelbrain" "travelbrain_pg_pass_2026"
-
 ---
 apiVersion: v1
 kind: Service
@@ -63,7 +68,6 @@ spec:
     - name: pgbouncer
       port: 6432
       targetPort: 6432
-
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -130,7 +134,7 @@ spec:
             - name: config
               mountPath: /etc/pgbouncer/pgbouncer.ini
               subPath: pgbouncer.ini
-            - name: config
+            - name: auth-secret
               mountPath: /etc/pgbouncer/userlist.txt
               subPath: userlist.txt
           livenessProbe:
@@ -147,3 +151,6 @@ spec:
         - name: config
           configMap:
             name: pgbouncer-config
+        - name: auth-secret
+          secret:
+            secretName: pgbouncer-auth

@@ -11,7 +11,10 @@ import secrets
 import time
 from typing import Any
 
-import redis.asyncio as aioredis
+try:
+    import redis.asyncio as aioredis
+except ImportError:
+    aioredis = None
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 

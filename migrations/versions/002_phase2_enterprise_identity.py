@@ -14,26 +14,7 @@ depends_on = None
 
 def upgrade() -> None:
     op.execute("SET lock_timeout = '5s';")
-    op.execute("""
-    CREATE TABLE IF NOT EXISTS org_invitations (
-        token VARCHAR(128) PRIMARY KEY,
-        email VARCHAR(255) NOT NULL,
-        org_id VARCHAR(64) NOT NULL REFERENCES orgs(org_id) ON DELETE CASCADE,
-        role VARCHAR(64) NOT NULL DEFAULT 'member',
-        created_by VARCHAR(64) NOT NULL,
-        created_at TIMESTAMPTZ DEFAULT NOW(),
-        expires_at TIMESTAMPTZ NOT NULL,
-        accepted BOOLEAN DEFAULT FALSE
-    );
-    ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS deletion_requested_at TIMESTAMPTZ;
-    ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS deletion_scheduled_at TIMESTAMPTZ;
-    """)
 
 
 def downgrade() -> None:
     op.execute("SET lock_timeout = '5s';")
-    op.execute("""
-    ALTER TABLE user_profiles DROP COLUMN IF EXISTS deletion_scheduled_at;
-    ALTER TABLE user_profiles DROP COLUMN IF EXISTS deletion_requested_at;
-    DROP TABLE IF EXISTS org_invitations CASCADE;
-    """)

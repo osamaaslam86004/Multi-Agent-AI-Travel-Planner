@@ -40,7 +40,8 @@ def build_mock_pool():
     mock_cursor_cm.__aenter__.return_value = mock_cursor
     mock_cursor_cm.__aexit__.return_value = None
     mock_conn.cursor.return_value = mock_cursor_cm
-    mock_conn.transaction.return_value = AsyncMock()
+    mock_trans = AsyncMock()
+    mock_conn.transaction.return_value = mock_trans
     mock_conn_cm.__aenter__.return_value = mock_conn
     mock_conn_cm.__aexit__.return_value = None
     mock_pool.connection.return_value = mock_conn_cm

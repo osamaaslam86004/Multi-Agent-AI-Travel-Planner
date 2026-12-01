@@ -1,4 +1,7 @@
 {
+  "input": {
+    "maxFileSize": 100000000
+  },
   "output": {
     "filePath": "repomix-output.txt",
     "style": "plain",
@@ -6,7 +9,8 @@
     "topFilesFirst": true,
     "showLineNumbers": false,
     "removeComments": false,
-    "removeEmptyLines": true
+    "removeEmptyLines": true,
+    "compress": false
   },
   "ignore": {
     "useGitignore": true,
@@ -48,7 +52,7 @@
       "**/*.tfstate*",
       "**/*.tfvars",
       "**/*.dump",
-      "**/*roadmap.md"
+      "**/local**"
     ]
   }
 }

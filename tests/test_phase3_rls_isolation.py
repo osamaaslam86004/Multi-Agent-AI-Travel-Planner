@@ -19,16 +19,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
-
 os.environ.setdefault("ENVIRONMENT", "development")
 os.environ.setdefault("ALLOW_DEV_DB_FALLBACK", "true")
-
-# Mock redis if not present in test environment
-if "redis" not in sys.modules:
-    mock_redis = MagicMock()
-    sys.modules["redis"] = mock_redis
-    sys.modules["redis.asyncio"] = mock_redis
-
+# Redis optional in test environment
 from services.common.auth_middleware import AuthenticatedUser, get_current_user
 from services.common.db import (
     db_can_access_trip,
@@ -159,7 +152,6 @@ async def test_pgbouncer_transaction_scoped_tenant_context():
     mock_pool_cm = AsyncMock()
     mock_pool_cm.__aenter__.return_value = mock_conn
     mock_pool.connection.return_value = mock_pool_cm
-
     with patch("services.common.db.init_db_pool", AsyncMock(return_value=mock_pool)):
         async with get_tenant_conn(tenant_id="tenant_pgb_123") as conn:
             assert conn == mock_conn

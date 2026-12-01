@@ -1,0 +1,45 @@
+PS E:\Backend\FastAPI\Programs\TravelPlanner> ruff check --fix .; ruff format .
+F811 Redefinition of unused `get_admin_conn` from line 505
+    --> services\common\db.py:2406:11
+     |
+2404 | #
+2405 | @contextlib.asynccontextmanager
+2406 | async def get_admin_conn(
+     |           ^^^^^^^^^^^^^^ `get_admin_conn` redefined here
+2407 |     service_name: str | None = None
+2408 | ) -> AsyncGenerator[Any, None]:
+     |
+    ::: services\common\db.py:505:11
+     |
+ 504 | @contextlib.asynccontextmanager
+ 505 | async def get_admin_conn(
+     |           -------------- previous definition of `get_admin_conn` here
+ 506 |     service_name: str | None = None
+ 507 | ) -> AsyncGenerator[Any, None]:
+     |
+help: Remove definition: `get_admin_conn`
+
+F811 Redefinition of unused `db_health_check` from line 541
+    --> services\common\db.py:2442:11
+     |
+2440 |         raise
+2441 |
+2442 | async def db_health_check(
+     |           ^^^^^^^^^^^^^^^ `db_health_check` redefined here
+2443 |     timeout_seconds: float = 2.0, service_name: str | None = None
+2444 | ) -> bool:
+     |
+    ::: services\common\db.py:541:11
+     |
+ 539 |         raise
+ 540 |
+ 541 | async def db_health_check(
+     |           --------------- previous definition of `db_health_check` here
+ 542 |     timeout_seconds: float = 2.0, service_name: str | None = None
+ 543 | ) -> bool:
+     |
+help: Remove definition: `db_health_check`
+
+Found 18 errors (16 fixed, 2 remaining).
+11 files reformatted, 98 files left unchanged
+PS E:\Backend\FastAPI\Programs\TravelPlanner>

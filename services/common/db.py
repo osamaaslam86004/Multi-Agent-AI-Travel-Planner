@@ -466,7 +466,9 @@ async def get_tenant_conn(
             if stmt_ms > 0:
                 await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
             try:
+                await cur.execute("SAVEPOINT tenant_ctx_sp;")
                 await cur.execute("SELECT set_tenant_context(%s);", (clean_tenant_id,))
+                await cur.execute("RELEASE SAVEPOINT tenant_ctx_sp;")
             except (
                 *_DB_ERRORS,
                 RuntimeError,
@@ -476,6 +478,7 @@ async def get_tenant_conn(
                 AttributeError,
                 TimeoutError,
             ):
+                await cur.execute("ROLLBACK TO SAVEPOINT tenant_ctx_sp;")
                 await cur.execute(
                     "SET LOCAL app.current_tenant_id = %s;", (clean_tenant_id,)
                 )
@@ -515,6 +518,42 @@ async def get_db_connection(
         service_name=service_name,
     ) as conn:
         yield conn
+
+
+@contextlib.asynccontextmanager
+async def get_admin_conn(service_name: str | None = None) -> AsyncGenerator[Any, None]:
+    """Context manager for administrative operations requiring cross-tenant database access."""
+    try:
+        pool = await init_db_pool(service_name=service_name)
+    except (*_DB_ERRORS, TimeoutError) as exc:
+        logger.warning(f"Database Unavailable for Admin Context: {exc}")
+        raise
+    if pool is None:
+        yield None
+        return
+    db_cfg = _get_db_settings()
+    pool_cfg = db_cfg.get_service_pool_config(service_name)
+    conn_timeout = float(pool_cfg["pool_timeout_seconds"])
+    try:
+        async with (
+            pool.connection(timeout=conn_timeout) as conn,
+            conn.transaction(),
+            conn.cursor() as cur,
+        ):
+            stmt_ms = int(pool_cfg["statement_timeout_ms"])
+            if stmt_ms > 0:
+                await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
+            yield conn
+    except Exception as exc:
+        if (
+            (PoolTimeout is not Exception and isinstance(exc, PoolTimeout))
+            or "timeout" in str(exc).lower()
+            or "exhausted" in str(exc).lower()
+        ):
+            raise DatabasePoolExhaustedError(
+                "Database connection pool exhausted"
+            ) from exc
+        raise
 
 
 async def db_health_check(
@@ -2517,22 +2556,6 @@ async def db_delete_scim_token(token_id: str, org_id: str) -> bool:
     return False
 
 
-# Commented: Look Like a Re-definition of exisitng db_health_check
-#
-# async def db_health_check(replica: bool = False) -> bool:
-#     import asyncio
-#     try:
-#         async with asyncio.timeout(2.0):
-#             pool = await init_db_pool(replica=replica)
-#             if pool is None:
-#                 return False
-#             async with pool.connection() as conn, conn.cursor() as cur:
-#                 await cur.execute("SELECT 1;")
-#                 row = await cur.fetchone()
-#                 return row is not None and row[0] == 1
-#     except (*_DB_ERRORS, TimeoutError) as exc:
-#         logger.warning("Database health check failed (replica=%s): %s", replica, exc)
-#         return False
 # ==============================================================================
 # Phase 3.3 — Expanded Domain CRUD Helpers
 # ==============================================================================
@@ -3470,94 +3493,127 @@ async def db_list_trip_provenance(
 
 
 # --- Retention, Archival & Data Lifecycle Repositories ---
-async def db_purge_expired_outbox(days: int = 7) -> int:
-    """Purges processed outbox records older than the retention threshold (default: 7 days)."""
+async def db_purge_expired_outbox(days: int = 7, dry_run: bool = False) -> int:
+    """Purges processed outbox records older than retention threshold across all tenants."""
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
-                async with conn.transaction(), conn.cursor() as cur:
-                    await cur.execute(
-                        "DELETE FROM outbox WHERE processed = TRUE AND processed_at < NOW() - (%s || ' days')::INTERVAL;",
-                        (days,),
-                    )
-                    return cur.rowcount
+                async with conn.cursor() as cur:
+                    if dry_run:
+                        await cur.execute(
+                            "SELECT COUNT(*) FROM outbox WHERE processed = TRUE AND processed_at < NOW() - (%s || ' days')::INTERVAL;",
+                            (days,),
+                        )
+                        row = await cur.fetchone()
+                        return row[0] if row else 0
+                    else:
+                        await cur.execute(
+                            "DELETE FROM outbox WHERE processed = TRUE AND processed_at < NOW() - (%s || ' days')::INTERVAL;",
+                            (days,),
+                        )
+                        return cur.rowcount
     cutoff = datetime.now(UTC) - timedelta(days=days)
-    before = len(_in_memory_db["outbox"])
-    _in_memory_db["outbox"] = [
+    matched = [
         o
         for o in _in_memory_db["outbox"]
-        if not (
+        if (
             o.get("processed")
             and o.get("processed_at")
             and str(o["processed_at"]) < cutoff.isoformat()
         )
     ]
-    return before - len(_in_memory_db["outbox"])
+    if not dry_run:
+        _in_memory_db["outbox"] = [
+            o for o in _in_memory_db["outbox"] if o not in matched
+        ]
+    return len(matched)
 
 
-async def db_purge_expired_trip_events(days: int = 90) -> int:
-    """Purges transient audit trip_events records older than retention threshold (default: 90 days)."""
+async def db_purge_expired_trip_events(days: int = 90, dry_run: bool = False) -> int:
+    """Purges transient audit trip_events records older than retention threshold across all tenants."""
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
-                async with conn.transaction(), conn.cursor() as cur:
-                    await cur.execute(
-                        "DELETE FROM trip_events WHERE created_at < NOW() - (%s || ' days')::INTERVAL;",
-                        (days,),
-                    )
-                    return cur.rowcount
+                async with conn.cursor() as cur:
+                    if dry_run:
+                        await cur.execute(
+                            "SELECT COUNT(*) FROM trip_events WHERE created_at < NOW() - (%s || ' days')::INTERVAL;",
+                            (days,),
+                        )
+                        row = await cur.fetchone()
+                        return row[0] if row else 0
+                    else:
+                        await cur.execute(
+                            "DELETE FROM trip_events WHERE created_at < NOW() - (%s || ' days')::INTERVAL;",
+                            (days,),
+                        )
+                        return cur.rowcount
     cutoff = datetime.now(UTC) - timedelta(days=days)
-    before = len(_in_memory_db["trip_events"])
-    _in_memory_db["trip_events"] = [
+    matched = [
         e
         for e in _in_memory_db["trip_events"]
-        if not (e.get("created_at") and str(e["created_at"]) < cutoff.isoformat())
+        if (e.get("created_at") and str(e["created_at"]) < cutoff.isoformat())
     ]
-    return before - len(_in_memory_db["trip_events"])
+    if not dry_run:
+        _in_memory_db["trip_events"] = [
+            e for e in _in_memory_db["trip_events"] if e not in matched
+        ]
+    return len(matched)
 
 
-async def db_archive_expired_trips(active_years: int = 2) -> int:
-    """Transitions completed trips older than active threshold (default: 2 years) to ARCHIVED status."""
+async def db_archive_expired_trips(active_years: int = 2, dry_run: bool = False) -> int:
+    """Transitions completed trips older than active threshold to ARCHIVED status across all tenants."""
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
-                async with conn.transaction(), conn.cursor() as cur:
-                    await cur.execute(
-                        "UPDATE trips SET status = 'ARCHIVED', archived_at = NOW(), updated_at = NOW() "
-                        "WHERE status = 'DONE' AND updated_at < NOW() - (%s || ' years')::INTERVAL;",
-                        (active_years,),
-                    )
-                    return cur.rowcount
+                async with conn.cursor() as cur:
+                    if dry_run:
+                        await cur.execute(
+                            "SELECT COUNT(*) FROM trips WHERE status = 'DONE' AND updated_at < NOW() - (%s || ' years')::INTERVAL;",
+                            (active_years,),
+                        )
+                        row = await cur.fetchone()
+                        return row[0] if row else 0
+                    else:
+                        await cur.execute(
+                            "UPDATE trips SET status = 'ARCHIVED', archived_at = NOW(), updated_at = NOW() "
+                            "WHERE status = 'DONE' AND updated_at < NOW() - (%s || ' years')::INTERVAL;",
+                            (active_years,),
+                        )
+                        return cur.rowcount
     cutoff = datetime.now(UTC) - timedelta(days=active_years * 365)
     archived_count = 0
     for trip in _in_memory_db["trips"].values():
         if trip.get("status") == "DONE":
             upd = trip.get("updated_at") or trip.get("created_at")
             if upd and str(upd) < cutoff.isoformat():
-                trip["status"] = "ARCHIVED"
-                trip["archived_at"] = datetime.now(UTC).isoformat()
+                if not dry_run:
+                    trip["status"] = "ARCHIVED"
+                    trip["archived_at"] = datetime.now(UTC).isoformat()
                 archived_count += 1
     return archived_count
 
 
-async def db_purge_hard_deleted_accounts() -> int:
+async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
     """Hard deletes credentials/tokens and anonymizes user profiles past their 30-day grace period."""
     from services.common.pii_redactor import anonymize_user_profile_data
 
     pool = await init_db_pool()
     cleaned_count = 0
     if pool is not None:
-        async with get_tenant_conn() as conn:
+        async with get_admin_conn() as conn:
             if conn:
-                async with conn.transaction(), conn.cursor() as cur:
+                async with conn.cursor() as cur:
                     await cur.execute(
                         "SELECT user_id, tenant_id, email FROM user_profiles "
                         "WHERE status = 'pending_deletion' AND deletion_scheduled_at <= NOW();"
                     )
                     rows = await cur.fetchall()
+                    if dry_run:
+                        return len(rows)
                     for r in rows:
                         uid, _tid, _email = r[0], r[1], r[2]
                         anon_dict = anonymize_user_profile_data({"user_id": uid})
@@ -3601,16 +3657,17 @@ async def db_purge_hard_deleted_accounts() -> int:
             else getattr(profile, "deletion_scheduled_at", None)
         )
         if status_val == "pending_deletion" and sched and str(sched) <= now_iso:
-            anon = anonymize_user_profile_data({"user_id": uid})
-            if isinstance(profile, dict):
-                profile.update(anon)
-            else:
-                profile.email = anon["email"]
-                profile.display_name = anon["display_name"]
-                profile.avatar_url = None
-                profile.bio = None
-                profile.status = "deleted"
-            _in_memory_db["user_credentials"].pop(uid, None)
-            _in_memory_db["user_preferences"].pop(uid, None)
+            if not dry_run:
+                anon = anonymize_user_profile_data({"user_id": uid})
+                if isinstance(profile, dict):
+                    profile.update(anon)
+                else:
+                    profile.email = anon["email"]
+                    profile.display_name = anon["display_name"]
+                    profile.avatar_url = None
+                    profile.bio = None
+                    profile.status = "deleted"
+                _in_memory_db["user_credentials"].pop(uid, None)
+                _in_memory_db["user_preferences"].pop(uid, None)
             cleaned_count += 1
     return cleaned_count

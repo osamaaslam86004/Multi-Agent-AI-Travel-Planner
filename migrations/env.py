@@ -70,7 +70,25 @@ async def run_async_migrations() -> None:
 
 def run_migrations_online() -> None:
     try:
-        asyncio.run(run_async_migrations())
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            from sqlalchemy import engine_from_config
+
+            configuration = config.get_section(config.config_ini_section) or {}
+            configuration["sqlalchemy.url"] = get_url()
+            connectable = engine_from_config(
+                configuration,
+                prefix="sqlalchemy.",
+                poolclass=pool.NullPool,
+            )
+            with connectable.connect() as connection:
+                do_run_migrations(connection)
+        else:
+            asyncio.run(run_async_migrations())
     except (
         ImportError,
         AttributeError,

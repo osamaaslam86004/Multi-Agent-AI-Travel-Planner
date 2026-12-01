@@ -105,6 +105,22 @@ async def run_data_cleanup(
     }
     if dry_run:
         logger.info("[DRY-RUN] Simulating data retention and cleanup policies...")
+        await init_db_pool()
+        try:
+            metrics["outbox_purged"] = await db_purge_expired_outbox(
+                days=outbox_days, dry_run=True
+            )
+            metrics["events_purged"] = await db_purge_expired_trip_events(
+                days=event_days, dry_run=True
+            )
+            metrics["trips_archived"] = await db_archive_expired_trips(
+                active_years=trip_years, dry_run=True
+            )
+            metrics["accounts_scavenged"] = await db_purge_hard_deleted_accounts(
+                dry_run=True
+            )
+        except (OSError, RuntimeError, TimeoutError, ValueError, AttributeError) as exc:
+            logger.error(f"[DRY-RUN] Database retention count estimation error: {exc}")
         r_client = await get_redis_client()
         metrics["redis_metrics"] = await audit_and_enforce_redis_ttls(
             r_client, dry_run=True

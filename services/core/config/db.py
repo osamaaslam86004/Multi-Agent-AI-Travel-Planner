@@ -35,7 +35,6 @@ class DatabaseSettings(BaseDomainSettings):
     password: str = Field(
         default="travelbrain_pg_pass_2026", description="PostgreSQL password"
     )
-
     # Connection Pool Settings
     pool_min_size: int = Field(default=2, description="Minimum pool size")
     pool_max_size: int = Field(default=10, description="Maximum pool size")
@@ -49,13 +48,11 @@ class DatabaseSettings(BaseDomainSettings):
         default=10000, description="Statement timeout in milliseconds"
     )
     ssl_mode: str = Field(default="prefer", description="SSL mode")
-
     # Fail-Closed / Dev Fallback Settings
     allow_dev_fallback: bool = Field(
         default=False,
         description="Allow controlled in-memory fallback in development profile only",
     )
-
     # Read Replica Routing Settings
     read_replica_host: str | None = Field(
         default=None, description="PostgreSQL read replica host"
@@ -73,7 +70,6 @@ class DatabaseSettings(BaseDomainSettings):
     replica_max_lag_seconds: float = Field(
         default=10.0, description="Maximum acceptable replication lag in seconds"
     )
-
     # PgBouncer Transaction Pooler Settings
     pgbouncer_host: str | None = Field(
         default=None, description="PgBouncer connection pooler host"
@@ -111,6 +107,8 @@ class DatabaseSettings(BaseDomainSettings):
     def effective_read_dsn(self) -> str:
         if self.replica_enabled and self.read_replica_host:
             return self.read_replica_dsn
+        if self.use_pgbouncer and self.pgbouncer_host:
+            return f"postgresql://{self.user}:{self.password}@{self.pgbouncer_host}:{self.pgbouncer_port}/{self.db_name}_read"
         return self.effective_write_dsn
 
     def get_service_pool_config(
@@ -119,7 +117,6 @@ class DatabaseSettings(BaseDomainSettings):
         svc = service_name or os.getenv("SERVICE_NAME") or os.getenv("APP_NAME") or ""
         svc_key = svc.lower().strip()
         profile = SERVICE_POOL_PROFILES.get(svc_key)
-
         if profile:
             default_min, default_max, default_conn_timeout, default_stmt_timeout = (
                 profile
@@ -129,12 +126,10 @@ class DatabaseSettings(BaseDomainSettings):
             default_max = self.pool_max_size
             default_conn_timeout = self.pool_timeout_seconds
             default_stmt_timeout = self.statement_timeout_seconds
-
         min_s = int(os.getenv("POSTGRES_POOL_MIN", default_min))
         max_s = int(os.getenv("POSTGRES_POOL_MAX", default_max))
         conn_t = float(os.getenv("POSTGRES_POOL_TIMEOUT", default_conn_timeout))
         stmt_t = float(os.getenv("POSTGRES_STATEMENT_TIMEOUT", default_stmt_timeout))
-
         return {
             "pool_min_size": min_s,
             "pool_max_size": max_s,

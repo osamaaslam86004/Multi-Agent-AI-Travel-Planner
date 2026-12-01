@@ -40,7 +40,7 @@ def run_full_backup(backup_dir: str, host: str, port: int, user: str) -> bool:
         user,
         "-D",
         target_path,
-        "-Fp",
+        "-Ft",
         "-Xs",
         "-z",
         "-P",

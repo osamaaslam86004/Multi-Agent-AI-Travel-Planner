@@ -16,7 +16,6 @@ data:
     work_mem = 16MB
     maintenance_work_mem = 64MB
     dynamic_shared_memory_type = posix
-    
     # Write-Ahead Logging (WAL) & Continuous Archiving
     wal_level = replica
     archive_mode = on
@@ -26,19 +25,16 @@ data:
     min_wal_size = 80MB
     checkpoint_completion_target = 0.9
     checkpoint_timeout = 5min
-
     # Streaming Replication Settings
     max_wal_senders = 10
     max_replication_slots = 10
     wal_keep_size = 512MB
     hot_standby = on
     hot_standby_feedback = on
-
     # Query Performance & Statement Guardrails
     statement_timeout = 30000
     lock_timeout = 5000
     idle_in_transaction_session_timeout = 60000
-
   pg_hba.conf: |
     # TYPE  DATABASE        USER            ADDRESS                 METHOD
     local   all             all                                     trust
@@ -47,7 +43,6 @@ data:
     host    all             travelbrain     all                     md5
     host    replication     repl_user       all                     md5
     host    all             all             all                     md5
-
 ---
 apiVersion: v1
 kind: Service
@@ -65,7 +60,6 @@ spec:
     - name: postgres
       port: 5432
       targetPort: 5432
-
 ---
 apiVersion: v1
 kind: Service
@@ -83,7 +77,6 @@ spec:
     - name: postgres
       port: 5432
       targetPort: 5432
-
 ---
 apiVersion: v1
 kind: Service
@@ -101,7 +94,6 @@ spec:
     - name: postgres
       port: 5432
       targetPort: 5432
-
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -207,7 +199,7 @@ spec:
               command:
                 - sh
                 - -c
-                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1
+                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1 && [ "$(psql -U travelbrain -d travelbrain -h 127.0.0.1 -tA -c 'SELECT pg_is_in_recovery();')" = "f" ]
             initialDelaySeconds: 15
             periodSeconds: 5
       volumes:
@@ -225,7 +217,6 @@ spec:
         resources:
           requests:
             storage: 20Gi
-
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -343,7 +334,7 @@ spec:
               command:
                 - sh
                 - -c
-                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1
+                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1 && [ "$(psql -U travelbrain -d travelbrain -h 127.0.0.1 -tA -c 'SELECT pg_is_in_recovery();')" = "f" ]
             initialDelaySeconds: 15
             periodSeconds: 5
       volumes:
@@ -358,7 +349,6 @@ spec:
         resources:
           requests:
             storage: 20Gi
-
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

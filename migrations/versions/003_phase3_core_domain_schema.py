@@ -22,20 +22,9 @@ def upgrade() -> None:
         name VARCHAR(255) NOT NULL,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
-
     INSERT INTO tenants (tenant_id, name)
     VALUES ('default', 'Default Organization Tenant')
     ON CONFLICT (tenant_id) DO NOTHING;
-
-    CREATE TABLE IF NOT EXISTS users (
-        user_id VARCHAR(64) PRIMARY KEY,
-        tenant_id VARCHAR(64) NOT NULL REFERENCES tenants(tenant_id) ON DELETE CASCADE,
-        email VARCHAR(255) UNIQUE NOT NULL,
-        password_hash TEXT,
-        roles TEXT[] DEFAULT '{traveler}',
-        created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-
     CREATE TABLE IF NOT EXISTS trips (
         trip_id VARCHAR(64) PRIMARY KEY,
         tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
@@ -54,7 +43,6 @@ def upgrade() -> None:
         created_at TIMESTAMPTZ DEFAULT NOW(),
         updated_at TIMESTAMPTZ DEFAULT NOW()
     );
-
     CREATE TABLE IF NOT EXISTS trip_events (
         id VARCHAR(64) PRIMARY KEY,
         tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
@@ -63,7 +51,6 @@ def upgrade() -> None:
         payload JSONB NOT NULL,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
-
     CREATE TABLE IF NOT EXISTS llm_usage (
         id VARCHAR(64) PRIMARY KEY,
         tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
@@ -78,7 +65,6 @@ def upgrade() -> None:
         cost_estimate REAL DEFAULT 0.0,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
-
     CREATE TABLE IF NOT EXISTS outbox (
         id SERIAL PRIMARY KEY,
         tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
@@ -90,7 +76,6 @@ def upgrade() -> None:
         created_at TIMESTAMPTZ DEFAULT NOW(),
         processed_at TIMESTAMPTZ
     );
-
     CREATE INDEX IF NOT EXISTS idx_trips_correlation ON trips(correlation_id);
     CREATE INDEX IF NOT EXISTS idx_trips_tenant_user ON trips(tenant_id, user_id);
     CREATE INDEX IF NOT EXISTS idx_trip_events_correlation ON trip_events(correlation_id);
@@ -106,6 +91,5 @@ def downgrade() -> None:
     DROP TABLE IF EXISTS llm_usage CASCADE;
     DROP TABLE IF EXISTS trip_events CASCADE;
     DROP TABLE IF EXISTS trips CASCADE;
-    DROP TABLE IF EXISTS users CASCADE;
     DROP TABLE IF EXISTS tenants CASCADE;
     """)
