@@ -1,26 +1,297 @@
-apiVersion: apps/v1
-kind: StatefulSet
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-ha-config
+  namespace: travelbrain
+  labels:
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/component: database-ha
+data:
+  postgresql.conf: |
+    # PostgreSQL 16 High-Availability & Replication Configuration
+    listen_addresses = '*'
+    port = 5432
+    max_connections = 200
+    shared_buffers = 256MB
+    work_mem = 16MB
+    maintenance_work_mem = 64MB
+    dynamic_shared_memory_type = posix
+    
+    # Write-Ahead Logging (WAL) & Continuous Archiving
+    wal_level = replica
+    archive_mode = on
+    archive_timeout = 60
+    archive_command = 'test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f'
+    max_wal_size = 2GB
+    min_wal_size = 80MB
+    checkpoint_completion_target = 0.9
+    checkpoint_timeout = 5min
+
+    # Streaming Replication Settings
+    max_wal_senders = 10
+    max_replication_slots = 10
+    wal_keep_size = 512MB
+    hot_standby = on
+    hot_standby_feedback = on
+
+    # Query Performance & Statement Guardrails
+    statement_timeout = 30000
+    lock_timeout = 5000
+    idle_in_transaction_session_timeout = 60000
+
+  pg_hba.conf: |
+    # TYPE  DATABASE        USER            ADDRESS                 METHOD
+    local   all             all                                     trust
+    host    all             all             127.0.0.1/32            trust
+    host    all             all             ::1/128                 trust
+    host    all             travelbrain     all                     md5
+    host    replication     repl_user       all                     md5
+    host    all             all             all                     md5
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-primary
+  namespace: travelbrain
+  labels:
+    app: postgres-primary
+    role: primary
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres-primary
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+
+---
+apiVersion: v1
+kind: Service
 metadata:
   name: postgres-service
   namespace: travelbrain
   labels:
     app: postgres-service
+    role: primary
 spec:
-  serviceName: postgres-service
+  type: ClusterIP
+  selector:
+    app: postgres-primary
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-replica
+  namespace: travelbrain
+  labels:
+    app: postgres-replica
+    role: replica
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres-replica
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres-primary
+  namespace: travelbrain
+  labels:
+    app: postgres-primary
+    role: primary
+spec:
+  serviceName: postgres-primary
   replicas: 1
   selector:
     matchLabels:
-      app: postgres-service
+      app: postgres-primary
   template:
     metadata:
       labels:
-        app: postgres-service
+        app: postgres-primary
+        role: primary
     spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 70
         runAsGroup: 70
         fsGroup: 70
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: role
+                      operator: In
+                      values:
+                        - replica
+                topologyKey: kubernetes.io/hostname
+      initContainers:
+        - name: init_replication_user
+          image: postgres:16-alpine@sha256:d81a967f6edec0b8e05085e6a9f4c396c0d64cf771d9f4851179781b0ff42c75
+          command:
+            - sh
+            - -c
+            - |
+              mkdir -p /var/lib/postgresql/wal_archive
+              chown -R 70:70 /var/lib/postgresql/wal_archive
+          volumeMounts:
+            - name: wal-archive
+              mountPath: /var/lib/postgresql/wal_archive
+      containers:
+        - name: postgres
+          image: postgres:16-alpine@sha256:d81a967f6edec0b8e05085e6a9f4c396c0d64cf771d9f4851179781b0ff42c75
+          env:
+            - name: POSTGRES_USER
+              value: "travelbrain"
+            - name: POSTGRES_DB
+              value: "travelbrain"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_INITDB_ARGS
+              value: "--auth-host=md5"
+          ports:
+            - containerPort: 5432
+              name: postgres
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: postgres-primary-data
+              mountPath: /var/lib/postgresql/data
+            - name: postgres-config
+              mountPath: /etc/postgresql/postgresql.conf
+              subPath: postgresql.conf
+            - name: postgres-config
+              mountPath: /etc/postgresql/pg_hba.conf
+              subPath: pg_hba.conf
+            - name: wal-archive
+              mountPath: /var/lib/postgresql/wal_archive
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1
+            initialDelaySeconds: 15
+            periodSeconds: 5
+      volumes:
+        - name: postgres-config
+          configMap:
+            name: postgres-ha-config
+        - name: wal-archive
+          persistentVolumeClaim:
+            claimName: postgres-wal-archive-pvc
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-primary-data
+      spec:
+        accessModes: [ "ReadWriteOnce" ]
+        resources:
+          requests:
+            storage: 20Gi
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres-replica
+  namespace: travelbrain
+  labels:
+    app: postgres-replica
+    role: replica
+spec:
+  serviceName: postgres-replica
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres-replica
+  template:
+    metadata:
+      labels:
+        app: postgres-replica
+        role: replica
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: role
+                      operator: In
+                      values:
+                        - primary
+                topologyKey: kubernetes.io/hostname
+      initContainers:
+        - name: init_replica_basebackup
+          image: postgres:16-alpine@sha256:d81a967f6edec0b8e05085e6a9f4c396c0d64cf771d9f4851179781b0ff42c75
+          env:
+            - name: PGMASTER_HOST
+              value: "postgres-primary"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: POSTGRES_PASSWORD
+          command:
+            - sh
+            - -c
+            - |
+              if [ ! -s /var/lib/postgresql/data/PG_VERSION ]; then
+                echo "Initializing read-replica basebackup from $PGMASTER_HOST..."
+                until pg_isready -h $PGMASTER_HOST -p 5432 -U travelbrain; do
+                  echo "Waiting for master database $PGMASTER_HOST..."
+                  sleep 2
+                done
+                pg_basebackup -h $PGMASTER_HOST -p 5432 -U travelbrain -D /var/lib/postgresql/data -Fp -Xs -R
+                touch /var/lib/postgresql/data/standby.signal
+                echo "Basebackup completed successfully."
+              fi
+          volumeMounts:
+            - name: postgres-replica-data
+              mountPath: /var/lib/postgresql/data
       containers:
         - name: postgres
           image: postgres:16-alpine@sha256:d81a967f6edec0b8e05085e6a9f4c396c0d64cf771d9f4851179781b0ff42c75
@@ -39,7 +310,7 @@ spec:
               name: postgres
           resources:
             requests:
-              cpu: 200m
+              cpu: 250m
               memory: 512Mi
             limits:
               cpu: 1000m
@@ -50,33 +321,53 @@ spec:
             capabilities:
               drop:
                 - ALL
+          volumeMounts:
+            - name: postgres-replica-data
+              mountPath: /var/lib/postgresql/data
+            - name: postgres-config
+              mountPath: /etc/postgresql/postgresql.conf
+              subPath: postgresql.conf
+            - name: postgres-config
+              mountPath: /etc/postgresql/pg_hba.conf
+              subPath: pg_hba.conf
           livenessProbe:
             exec:
               command:
                 - sh
                 - -c
-                - pg_isready -U travelbrain -d travelbrain
-            initialDelaySeconds: 20
+                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1
+            initialDelaySeconds: 30
             periodSeconds: 10
           readinessProbe:
             exec:
               command:
                 - sh
                 - -c
-                - pg_isready -U travelbrain -d travelbrain
-            initialDelaySeconds: 10
+                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1
+            initialDelaySeconds: 15
             periodSeconds: 5
+      volumes:
+        - name: postgres-config
+          configMap:
+            name: postgres-ha-config
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-replica-data
+      spec:
+        accessModes: [ "ReadWriteOnce" ]
+        resources:
+          requests:
+            storage: 20Gi
+
 ---
 apiVersion: v1
-kind: Service
+kind: PersistentVolumeClaim
 metadata:
-  name: postgres-service
+  name: postgres-wal-archive-pvc
   namespace: travelbrain
 spec:
-  type: ClusterIP
-  selector:
-    app: postgres-service
-  ports:
-    - name: postgres
-      port: 5432
-      targetPort: 5432
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 50Gi

@@ -27,6 +27,7 @@ SERVICE_POOL_PROFILES: dict[str, tuple[int, int, float, float]] = {
 
 
 class DatabaseSettings(BaseDomainSettings):
+    # Primary PostgreSQL Settings
     host: str = Field(default="localhost", description="PostgreSQL host")
     port: int = Field(default=5432, description="PostgreSQL port")
     db_name: str = Field(default="travelbrain", description="PostgreSQL database name")
@@ -34,6 +35,8 @@ class DatabaseSettings(BaseDomainSettings):
     password: str = Field(
         default="travelbrain_pg_pass_2026", description="PostgreSQL password"
     )
+
+    # Connection Pool Settings
     pool_min_size: int = Field(default=2, description="Minimum pool size")
     pool_max_size: int = Field(default=10, description="Maximum pool size")
     pool_timeout_seconds: float = Field(
@@ -46,15 +49,40 @@ class DatabaseSettings(BaseDomainSettings):
         default=10000, description="Statement timeout in milliseconds"
     )
     ssl_mode: str = Field(default="prefer", description="SSL mode")
+
+    # Fail-Closed / Dev Fallback Settings
     allow_dev_fallback: bool = Field(
         default=False,
         description="Allow controlled in-memory fallback in development profile only",
     )
+
+    # Read Replica Routing Settings
     read_replica_host: str | None = Field(
         default=None, description="PostgreSQL read replica host"
     )
     read_replica_port: int = Field(
         default=5432, description="PostgreSQL read replica port"
+    )
+    replica_enabled: bool = Field(
+        default=True, description="Enable read replica query routing"
+    )
+    replica_fallback_to_primary: bool = Field(
+        default=True,
+        description="Explicitly fall back to primary pool if read replica is unavailable",
+    )
+    replica_max_lag_seconds: float = Field(
+        default=10.0, description="Maximum acceptable replication lag in seconds"
+    )
+
+    # PgBouncer Transaction Pooler Settings
+    pgbouncer_host: str | None = Field(
+        default=None, description="PgBouncer connection pooler host"
+    )
+    pgbouncer_port: int = Field(
+        default=6432, description="PgBouncer connection pooler port"
+    )
+    use_pgbouncer: bool = Field(
+        default=False, description="Enable routing through PgBouncer connection pooler"
     )
 
     @property
@@ -66,6 +94,24 @@ class DatabaseSettings(BaseDomainSettings):
         if self.read_replica_host:
             return f"postgresql://{self.user}:{self.password}@{self.read_replica_host}:{self.read_replica_port}/{self.db_name}"
         return self.dsn
+
+    @property
+    def pgbouncer_dsn(self) -> str:
+        if self.pgbouncer_host:
+            return f"postgresql://{self.user}:{self.password}@{self.pgbouncer_host}:{self.pgbouncer_port}/{self.db_name}"
+        return self.dsn
+
+    @property
+    def effective_write_dsn(self) -> str:
+        if self.use_pgbouncer and self.pgbouncer_host:
+            return self.pgbouncer_dsn
+        return self.dsn
+
+    @property
+    def effective_read_dsn(self) -> str:
+        if self.replica_enabled and self.read_replica_host:
+            return self.read_replica_dsn
+        return self.effective_write_dsn
 
     def get_service_pool_config(
         self, service_name: str | None = None
@@ -113,5 +159,11 @@ class DatabaseSettings(BaseDomainSettings):
             "allow_dev_fallback": "ALLOW_DEV_DB_FALLBACK",
             "read_replica_host": "POSTGRES_READ_REPLICA_HOST",
             "read_replica_port": "POSTGRES_READ_REPLICA_PORT",
+            "replica_enabled": "POSTGRES_REPLICA_ENABLED",
+            "replica_fallback_to_primary": "POSTGRES_REPLICA_FALLBACK",
+            "replica_max_lag_seconds": "POSTGRES_REPLICA_MAX_LAG",
+            "pgbouncer_host": "PGBOUNCER_HOST",
+            "pgbouncer_port": "PGBOUNCER_PORT",
+            "use_pgbouncer": "USE_PGBOUNCER",
         }
         return cls.load_from_env(prefix="POSTGRES", aliases=aliases)

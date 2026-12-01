@@ -1,0 +1,149 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pgbouncer-config
+  namespace: travelbrain
+  labels:
+    app.kubernetes.io/name: pgbouncer
+    app.kubernetes.io/component: connection-pooler
+data:
+  pgbouncer.ini: |
+    [databases]
+    travelbrain = host=postgres-primary port=5432 dbname=travelbrain
+    travelbrain_read = host=postgres-replica port=5432 dbname=travelbrain
+
+    [pgbouncer]
+    logfile = /tmp/pgbouncer.log
+    pidfile = /tmp/pgbouncer.pid
+    listen_addr = *
+    listen_port = 6432
+    auth_type = trust
+    auth_file = /etc/pgbouncer/userlist.txt
+    
+    # Transaction Pooling Mode for Psycopg 3 Microservices
+    pool_mode = transaction
+    max_client_conn = 1000
+    default_pool_size = 20
+    min_pool_size = 5
+    reserve_pool_size = 5
+    reserve_pool_timeout = 5
+    max_db_connections = 150
+    max_user_connections = 150
+    
+    # Connection Lifecycle & Timeouts
+    server_lifetime = 3600
+    server_idle_timeout = 600
+    server_connect_timeout = 15
+    server_login_retry = 5
+    query_timeout = 30
+    query_wait_timeout = 10
+    client_idle_timeout = 0
+    client_login_timeout = 10
+
+    # Stat Settings
+    stats_period = 60
+    admin_users = travelbrain
+
+  userlist.txt: |
+    "travelbrain" "travelbrain_pg_pass_2026"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgbouncer-service
+  namespace: travelbrain
+  labels:
+    app: pgbouncer-service
+spec:
+  type: ClusterIP
+  selector:
+    app: pgbouncer-service
+  ports:
+    - name: pgbouncer
+      port: 6432
+      targetPort: 6432
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgbouncer-deployment
+  namespace: travelbrain
+  labels:
+    app: pgbouncer-service
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: pgbouncer-service
+  template:
+    metadata:
+      labels:
+        app: pgbouncer-service
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - pgbouncer-service
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: pgbouncer
+          image: edoburu/pgbouncer:1.22.1@sha256:568853b47fbfadfb4d5fa3efbe4ec0b88c7f2122bc13d5483f2bc8a6198f7e7e
+          env:
+            - name: DB_USER
+              value: "travelbrain"
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: POSTGRES_PASSWORD
+          ports:
+            - containerPort: 6432
+              name: pgbouncer
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /etc/pgbouncer/pgbouncer.ini
+              subPath: pgbouncer.ini
+            - name: config
+              mountPath: /etc/pgbouncer/userlist.txt
+              subPath: userlist.txt
+          livenessProbe:
+            tcpSocket:
+              port: 6432
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            tcpSocket:
+              port: 6432
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: config
+          configMap:
+            name: pgbouncer-config

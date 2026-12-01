@@ -335,22 +335,36 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
     env = app_cfg.environment.lower()
     pool_cfg = db_cfg.get_service_pool_config(service_name)
     allow_fallback = env == "development" and db_cfg.allow_dev_fallback
+
     if replica:
         if _read_pool is not None:
             return _read_pool
-        if db_cfg.read_replica_host is None:
-            return await init_db_pool(service_name=service_name, replica=False)
+        if not db_cfg.replica_enabled or db_cfg.read_replica_host is None:
+            if db_cfg.replica_fallback_to_primary:
+                logger.info(
+                    f"Read replica not configured or disabled for service '{service_name or 'default'}'. "
+                    f"Falling back to primary write pool."
+                )
+                return await init_db_pool(service_name=service_name, replica=False)
+            else:
+                if not allow_fallback:
+                    raise RuntimeError(
+                        "Read replica required but not configured and fallback to primary disabled."
+                    )
+                return None
     else:
         if _write_pool is not None:
             return _write_pool
+
     if psycopg is None or AsyncConnectionPool is None:
         if not allow_fallback:
             raise RuntimeError(
                 "PostgreSQL driver unavailable; fail-closed persistence required in staging/production."
             )
         return None
+
     try:
-        conn_str = db_cfg.read_replica_dsn if replica else db_cfg.dsn
+        conn_str = db_cfg.effective_read_dsn if replica else db_cfg.effective_write_dsn
         pool_inst = AsyncConnectionPool(
             conninfo=conn_str,
             min_size=int(pool_cfg["pool_min_size"]),
@@ -362,8 +376,9 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
             await pool_inst.open()
         except PoolTimeout as exc:
             raise DatabasePoolExhaustedError(
-                "PostgreSQL connection pool acquisition timeout"
+                f"PostgreSQL connection pool acquisition timeout ({'read-replica' if replica else 'primary'})"
             ) from exc
+
         if replica:
             _read_pool = pool_inst
             logger.info(
@@ -385,6 +400,11 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
     except DatabasePoolExhaustedError:
         raise
     except Exception as exc:
+        if replica and db_cfg.replica_fallback_to_primary:
+            logger.warning(
+                f"Read replica pool initialization failed: {exc}. Explicitly falling back to primary write pool."
+            )
+            return await init_db_pool(service_name=service_name, replica=False)
         if not allow_fallback:
             logger.exception(
                 "PostgreSQL pool initialization failed; refusing fallback in environment '%s'",
@@ -491,11 +511,11 @@ async def get_db_connection(
 async def db_health_check(
     timeout_seconds: float = 2.0, service_name: str | None = None
 ) -> bool:
-    """Async database health check executing 'SELECT 1' with 2s timeout."""
+    """Async database health check executing 'SELECT 1' against primary pool with timeout."""
     import asyncio
 
     try:
-        pool = await init_db_pool(service_name=service_name)
+        pool = await init_db_pool(service_name=service_name, replica=False)
         if pool is None:
             return False
 
@@ -507,8 +527,140 @@ async def db_health_check(
 
         return await asyncio.wait_for(_ping(), timeout=timeout_seconds)
     except (*_DB_ERRORS, TimeoutError) as exc:
-        logger.warning(f"Database health check failed: {exc}")
+        logger.warning(f"Primary database health check failed: {exc}")
         return False
+
+
+async def db_replica_health_check(
+    timeout_seconds: float = 2.0, service_name: str | None = None
+) -> bool:
+    """Async database health check executing 'SELECT 1' against read-replica pool with timeout."""
+    import asyncio
+
+    try:
+        pool = await init_db_pool(service_name=service_name, replica=True)
+        if pool is None:
+            return False
+
+        async def _ping():
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute("SELECT 1;")
+                row = await cur.fetchone()
+                return row is not None and row[0] == 1
+
+        return await asyncio.wait_for(_ping(), timeout=timeout_seconds)
+    except (*_DB_ERRORS, TimeoutError) as exc:
+        logger.warning(f"Read-replica database health check failed: {exc}")
+        return False
+
+
+async def db_replication_lag_check(service_name: str | None = None) -> dict[str, Any]:
+    """Check PostgreSQL replication lag in seconds if connected to replica."""
+    import asyncio
+
+    db_cfg = _get_db_settings()
+    if not db_cfg.read_replica_host or not db_cfg.replica_enabled:
+        return {"replica_active": False, "lag_seconds": 0.0, "status": "single_node"}
+    try:
+        pool = await init_db_pool(service_name=service_name, replica=True)
+        if pool is None:
+            return {
+                "replica_active": False,
+                "lag_seconds": None,
+                "status": "replica_unavailable",
+            }
+
+        async def _check():
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT pg_is_in_recovery(), EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()));"
+                )
+                row = await cur.fetchone()
+                if row:
+                    is_recovery, lag = row[0], row[1]
+                    lag_sec = float(lag) if lag is not None else 0.0
+                    return {
+                        "replica_active": bool(is_recovery),
+                        "lag_seconds": lag_sec,
+                        "status": "healthy"
+                        if lag_sec <= db_cfg.replica_max_lag_seconds
+                        else "lagging",
+                    }
+                return {
+                    "replica_active": False,
+                    "lag_seconds": None,
+                    "status": "unknown",
+                }
+
+        return await asyncio.wait_for(_check(), timeout=3.0)
+    except Exception as exc:
+        logger.warning(f"Replication lag check failed: {exc}")
+        return {"replica_active": False, "lag_seconds": None, "status": "check_failed"}
+
+
+def get_db_metrics() -> dict[str, Any]:
+    """Return observational database pool and connection metrics without leaking secrets."""
+    db_cfg = _get_db_settings()
+    primary_status = "connected" if _write_pool is not None else "disconnected"
+    replica_status = (
+        "connected"
+        if _read_pool is not None
+        else (
+            "fallback_to_primary"
+            if db_cfg.replica_fallback_to_primary
+            else "disconnected"
+        )
+    )
+    primary_stats = {}
+    if _write_pool is not None:
+        try:
+            stats = _write_pool.get_stats()
+            primary_stats = {
+                "pool_min": _write_pool.min_size,
+                "pool_max": _write_pool.max_size,
+                "requests_waiting": stats.get("requests_waiting", 0)
+                if isinstance(stats, dict)
+                else 0,
+            }
+        except Exception:
+            primary_stats = {
+                "pool_min": db_cfg.pool_min_size,
+                "pool_max": db_cfg.pool_max_size,
+            }
+
+    replica_stats = {}
+    if _read_pool is not None:
+        try:
+            stats = _read_pool.get_stats()
+            replica_stats = {
+                "pool_min": _read_pool.min_size,
+                "pool_max": _read_pool.max_size,
+                "requests_waiting": stats.get("requests_waiting", 0)
+                if isinstance(stats, dict)
+                else 0,
+            }
+        except Exception:
+            replica_stats = {
+                "pool_min": db_cfg.pool_min_size,
+                "pool_max": db_cfg.pool_max_size,
+            }
+
+    return {
+        "primary": {
+            "status": primary_status,
+            "host": db_cfg.host,
+            "port": db_cfg.port,
+            "pgbouncer": db_cfg.use_pgbouncer,
+            "stats": primary_stats,
+        },
+        "read_replica": {
+            "status": replica_status,
+            "enabled": db_cfg.replica_enabled,
+            "host": db_cfg.read_replica_host or db_cfg.host,
+            "port": db_cfg.read_replica_port,
+            "stats": replica_stats,
+        },
+    }
 
 
 # --- User Profile & Credential Repository ---
@@ -3419,7 +3571,6 @@ async def db_purge_hard_deleted_accounts() -> int:
                         )
                         cleaned_count += 1
                 return cleaned_count
-
     now_iso = datetime.now(UTC).isoformat()
     for uid, profile in list(_in_memory_db["user_profiles"].items()):
         status = (

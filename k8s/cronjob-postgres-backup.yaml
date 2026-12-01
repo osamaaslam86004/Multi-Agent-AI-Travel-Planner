@@ -1,0 +1,84 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cronjob-postgres-backup
+  namespace: travelbrain
+  labels:
+    app.kubernetes.io/name: postgres-backup
+    app.kubernetes.io/component: pitr-maintenance
+spec:
+  schedule: "0 1 * * *" # Daily at 01:00 UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: postgres-backup
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            fsGroup: 70
+          containers:
+            - name: postgres-backup
+              image: python:3.11-slim@sha256:4a8b79218206d203531b75b1115b81cf2652a2307efc87e9ebfcf08a46f254e4
+              command:
+                - python3
+                - /workspace/tools/postgres_pitr_backup.py
+                - --action
+                - all
+                - --host
+                - postgres-primary
+                - --retention-days
+                - "30"
+              env:
+                - name: POSTGRES_HOST
+                  value: "postgres-primary"
+                - name: POSTGRES_PORT
+                  value: "5432"
+                - name: POSTGRES_USER
+                  value: "travelbrain"
+                - name: POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: travelbrain-secrets
+                      key: POSTGRES_PASSWORD
+                - name: WAL_ARCHIVE_DIR
+                  value: "/var/lib/postgresql/wal_archive"
+                - name: BASE_BACKUP_DIR
+                  value: "/var/lib/postgresql/base_backups"
+              volumeMounts:
+                - name: wal-archive
+                  mountPath: /var/lib/postgresql/wal_archive
+                - name: base-backup
+                  mountPath: /var/lib/postgresql/base_backups
+                - name: tools
+                  mountPath: /workspace/tools
+          volumes:
+            - name: wal-archive
+              persistentVolumeClaim:
+                claimName: postgres-wal-archive-pvc
+            - name: base-backup
+              persistentVolumeClaim:
+                claimName: postgres-base-backup-pvc
+            - name: tools
+              configMap:
+                name: travelbrain-tools-configmap
+                optional: true
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-base-backup-pvc
+  namespace: travelbrain
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Gi
