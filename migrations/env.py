@@ -7,10 +7,8 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 config = context.config
-
 if config.config_file_name:
     fileConfig(config.config_file_name)
-
 target_metadata = None
 
 
@@ -25,7 +23,7 @@ def get_url() -> str:
         port = getattr(db_cfg, "port", 5432)
         db_name = getattr(db_cfg, "db_name", "travelbrain")
         return f"postgresql+psycopg://{user}:{password}@{host}:{port}/{db_name}"
-    except Exception:
+    except (ImportError, AttributeError, RuntimeError, ValueError, OSError):
         url = os.getenv("DATABASE_URL")
         if url:
             if url.startswith("postgresql://"):
@@ -47,7 +45,6 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
-
     with context.begin_transaction():
         context.run_migrations()
 
@@ -61,23 +58,27 @@ def do_run_migrations(connection) -> None:
 async def run_async_migrations() -> None:
     configuration = config.get_section(config.config_ini_section) or {}
     configuration["sqlalchemy.url"] = get_url()
-
     connectable = async_engine_from_config(
         configuration,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
-
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
-
     await connectable.dispose()
 
 
 def run_migrations_online() -> None:
     try:
         asyncio.run(run_async_migrations())
-    except Exception:
+    except (
+        ImportError,
+        AttributeError,
+        RuntimeError,
+        ValueError,
+        OSError,
+        TimeoutError,
+    ):
         from sqlalchemy import engine_from_config
 
         configuration = config.get_section(config.config_ini_section) or {}

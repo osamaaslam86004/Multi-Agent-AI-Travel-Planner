@@ -457,31 +457,37 @@ async def get_tenant_conn(
     pool_cfg = db_cfg.get_service_pool_config(service_name)
     conn_timeout = float(pool_cfg["pool_timeout_seconds"])
     try:
-        async with pool.connection(timeout=conn_timeout) as conn:
-            async with conn.transaction():
-                async with conn.cursor() as cur:
-                    stmt_ms = int(pool_cfg["statement_timeout_ms"])
-                    if stmt_ms > 0:
-                        await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
-                    try:
-                        await cur.execute(
-                            "SELECT set_tenant_context(%s);", (clean_tenant_id,)
-                        )
-                    except Exception:
-                        await cur.execute(
-                            "SET LOCAL app.current_tenant_id = %s;", (clean_tenant_id,)
-                        )
-                    if isolation_level:
-                        iso_clean = isolation_level.upper().strip()
-                        if iso_clean in (
-                            "READ COMMITTED",
-                            "REPEATABLE READ",
-                            "SERIALIZABLE",
-                        ):
-                            await cur.execute(
-                                f"SET TRANSACTION ISOLATION LEVEL {iso_clean};"
-                            )
-                yield conn
+        async with (
+            pool.connection(timeout=conn_timeout) as conn,
+            conn.transaction(),
+            conn.cursor() as cur,
+        ):
+            stmt_ms = int(pool_cfg["statement_timeout_ms"])
+            if stmt_ms > 0:
+                await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
+            try:
+                await cur.execute("SELECT set_tenant_context(%s);", (clean_tenant_id,))
+            except (
+                *_DB_ERRORS,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                OSError,
+                AttributeError,
+                TimeoutError,
+            ):
+                await cur.execute(
+                    "SET LOCAL app.current_tenant_id = %s;", (clean_tenant_id,)
+                )
+            if isolation_level:
+                iso_clean = isolation_level.upper().strip()
+                if iso_clean in (
+                    "READ COMMITTED",
+                    "REPEATABLE READ",
+                    "SERIALIZABLE",
+                ):
+                    await cur.execute(f"SET TRANSACTION ISOLATION LEVEL {iso_clean};")
+            yield conn
     except Exception as exc:
         if (
             (PoolTimeout is not Exception and isinstance(exc, PoolTimeout))
@@ -596,7 +602,16 @@ async def db_replication_lag_check(service_name: str | None = None) -> dict[str,
                 }
 
         return await asyncio.wait_for(_check(), timeout=3.0)
-    except Exception as exc:
+    except (
+        *_DB_ERRORS,
+        TimeoutError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+        OSError,
+        AttributeError,
+        KeyError,
+    ) as exc:
         logger.warning(f"Replication lag check failed: {exc}")
         return {"replica_active": False, "lag_seconds": None, "status": "check_failed"}
 
@@ -625,7 +640,7 @@ def get_db_metrics() -> dict[str, Any]:
                 if isinstance(stats, dict)
                 else 0,
             }
-        except Exception:
+        except (AttributeError, RuntimeError, ValueError, TypeError, KeyError):
             primary_stats = {
                 "pool_min": db_cfg.pool_min_size,
                 "pool_max": db_cfg.pool_max_size,
@@ -641,7 +656,7 @@ def get_db_metrics() -> dict[str, Any]:
                 if isinstance(stats, dict)
                 else 0,
             }
-        except Exception:
+        except (AttributeError, RuntimeError, ValueError, TypeError, KeyError):
             replica_stats = {
                 "pool_min": db_cfg.pool_min_size,
                 "pool_max": db_cfg.pool_max_size,
@@ -3544,7 +3559,7 @@ async def db_purge_hard_deleted_accounts() -> int:
                     )
                     rows = await cur.fetchall()
                     for r in rows:
-                        uid, tid, _email = r[0], r[1], r[2]
+                        uid, _tid, _email = r[0], r[1], r[2]
                         anon_dict = anonymize_user_profile_data({"user_id": uid})
                         await cur.execute(
                             "UPDATE user_profiles SET email = %s, display_name = %s, avatar_url = %s, "

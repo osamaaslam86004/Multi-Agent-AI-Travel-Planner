@@ -16,7 +16,6 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("tools.postgres_pitr_backup")
-
 DEFAULT_WAL_ARCHIVE_DIR = os.getenv(
     "WAL_ARCHIVE_DIR", "/var/lib/postgresql/wal_archive"
 )
@@ -31,7 +30,6 @@ def run_full_backup(backup_dir: str, host: str, port: int, user: str) -> bool:
     timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d_%H%M%S")
     target_path = os.path.join(backup_dir, f"basebackup_{timestamp}")
     os.makedirs(target_path, exist_ok=True)
-
     cmd = [
         "pg_basebackup",
         "-h",
@@ -49,7 +47,7 @@ def run_full_backup(backup_dir: str, host: str, port: int, user: str) -> bool:
     ]
     logger.info(f"Starting full base backup to '{target_path}'...")
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        subprocess.run(cmd, capture_output=True, text=True, check=True)
         logger.info(f"Full base backup completed successfully: {target_path}")
         return True
     except (subprocess.SubprocessError, FileNotFoundError) as exc:
@@ -66,7 +64,6 @@ def prune_old_backups_and_wal(
     )
     pruned_backups = 0
     pruned_wals = 0
-
     # Prune old base backup directories
     if os.path.exists(backup_dir):
         for entry in os.listdir(backup_dir):
@@ -82,7 +79,6 @@ def prune_old_backups_and_wal(
                     if not dry_run:
                         shutil.rmtree(epath, ignore_errors=True)
                     pruned_backups += 1
-
     # Prune old WAL segments
     if os.path.exists(wal_dir):
         for entry in os.listdir(wal_dir):
@@ -95,7 +91,6 @@ def prune_old_backups_and_wal(
                     if not dry_run:
                         os.remove(epath)
                     pruned_wals += 1
-
     logger.info(
         f"Pruned {pruned_backups} base backups and {pruned_wals} WAL archive files older than {retention_days} days."
     )
@@ -110,38 +105,30 @@ def print_restore_instructions(target_timestamp: str | None = None) -> None:
                TRAVELBRAIN AI — POINT-IN-TIME RECOVERY (PITR)
 ==============================================================================
 To restore the PostgreSQL database to a specific point in time ({ts}):
-
 1. STOP DATABASE WORKLOADS & GATEWAY:
    kubectl scale deployment -n travelbrain --all --replicas=0
-
 2. IDENTIFY RECOVERY TARGET & BASE BACKUP:
    Locate the newest base backup prior to target timestamp: {DEFAULT_BASE_BACKUP_DIR}/
    Locate continuous WAL archives: {DEFAULT_WAL_ARCHIVE_DIR}/
-
 3. RESTORE BASE BACKUP TO PRIMARY DATA DIRECTORY:
    rm -rf /var/lib/postgresql/data/*
    cp -r {DEFAULT_BASE_BACKUP_DIR}/basebackup_<timestamp>/* /var/lib/postgresql/data/
    chown -R 70:70 /var/lib/postgresql/data
    chmod 700 /var/lib/postgresql/data
-
 4. CREATE RECOVERY SIGNAL FILE & CONFIGURATION:
    touch /var/lib/postgresql/data/recovery.signal
-
    Add to /var/lib/postgresql/data/postgresql.auto.conf:
    --------------------------------------------------
    restore_command = 'cp {DEFAULT_WAL_ARCHIVE_DIR}/%f %p'
    recovery_target_time = '{ts}'
    recovery_target_action = 'promote'
    --------------------------------------------------
-
 5. START PRIMARY POSTGRES & MONITOR RECOVERY REPLAY:
    kubectl scale statefulset -n travelbrain postgres-primary --replicas=1
    kubectl logs -n travelbrain statefulset/postgres-primary -f
-
 6. VERIFY CONSISTENCY & RESYNC READ REPLICAS:
    Once recovery completes and primary is promoted, re-seed replica node:
    kubectl exec -it -n travelbrain postgres-replica-0 -- pg_basebackup -h postgres-primary -p 5432 -U travelbrain -D /var/lib/postgresql/data -Fp -Xs -R
-
 7. RESUME APPLICATION WORKLOADS:
    kubectl scale deployment -n travelbrain --all --replicas=1
 ==============================================================================
@@ -193,17 +180,13 @@ def main():
     parser.add_argument(
         "--dry-run", action="store_true", help="Simulate pruning without deleting files"
     )
-
     args = parser.parse_args()
-
     if args.action in ("full-backup", "all"):
         run_full_backup(args.backup_dir, args.host, args.port, args.user)
-
     if args.action in ("prune-archives", "all"):
         prune_old_backups_and_wal(
             args.wal_dir, args.backup_dir, args.retention_days, dry_run=args.dry_run
         )
-
     if args.action in ("restore-instructions",):
         print_restore_instructions(args.target_time)
 

@@ -24,62 +24,51 @@ async def backfill_tenant_ids(
 ) -> dict[str, int]:
     tables = ["user_profiles", "trips", "trip_events", "llm_usage", "outbox"]
     stats = {}
-
     async with pool.connection() as conn, conn.cursor() as cur:
         # Ensure default tenant exists
         await cur.execute(
             "INSERT INTO tenants (tenant_id, name) VALUES (%s, %s) ON CONFLICT (tenant_id) DO NOTHING;",
             (default_tenant, "Default Organization Tenant"),
         )
-
         for table in tables:
             query = f"SELECT COUNT(*) FROM {table} WHERE tenant_id IS NULL OR tenant_id = '';"
             await cur.execute(query)
             count = (await cur.fetchone())[0]
             stats[table] = count
             logger.info(f"Table '{table}': {count} records require tenant_id backfill.")
-
             if not dry_run and count > 0:
                 update_sql = f"UPDATE {table} SET tenant_id = %s WHERE tenant_id IS NULL OR tenant_id = '';"
                 await cur.execute(update_sql, (default_tenant,))
                 logger.info(
                     f"Updated {count} records in '{table}' with tenant_id='{default_tenant}'."
                 )
-
         if not dry_run:
             await conn.commit()
-
     return stats
 
 
 def parse_itinerary_text(raw_text: str) -> list[dict[str, Any]]:
     if not raw_text or not raw_text.strip():
         return []
-
     items = []
     current_day = 1
     sort_order = 1
-
     lines = raw_text.splitlines()
     day_regex = re.compile(r"^(?:#+\s*)?Day\s+(\d+)", re.IGNORECASE)
-
     for line in lines:
         line_str = line.strip()
         if not line_str:
             continue
-
         day_match = day_regex.match(line_str)
         if day_match:
             current_day = int(day_match.group(1))
             sort_order = 1
             continue
-
         # Check for activity bullet point or title
         if line_str.startswith(("-", "*", "•", "1.", "2.", "3.", "4.", "5.")):
             clean_title = re.sub(r"^[-*•\d\.\s]+", "", line_str).strip()
             if not clean_title:
                 continue
-
             category = "activity"
             title_lower = clean_title.lower()
             if (
@@ -109,7 +98,6 @@ def parse_itinerary_text(raw_text: str) -> list[dict[str, Any]]:
                 or "drive" in title_lower
             ):
                 category = "transit"
-
             items.append(
                 {
                     "item_id": f"item_{uuid.uuid4().hex[:12]}",
@@ -121,7 +109,6 @@ def parse_itinerary_text(raw_text: str) -> list[dict[str, Any]]:
                 }
             )
             sort_order += 1
-
     return items
 
 
@@ -129,7 +116,6 @@ async def transform_itineraries_to_structured_items(
     pool: Any, dry_run: bool = False
 ) -> int:
     created_count = 0
-
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(
             "SELECT trip_id, tenant_id, itinerary, final_response FROM trips WHERE itinerary IS NOT NULL OR final_response IS NOT NULL;"
@@ -138,7 +124,6 @@ async def transform_itineraries_to_structured_items(
         logger.info(
             f"Found {len(rows)} trips to evaluate for itinerary item transformation."
         )
-
         for row in rows:
             trip_id, tenant_id, itinerary_text, final_resp = (
                 row[0],
@@ -147,11 +132,9 @@ async def transform_itineraries_to_structured_items(
                 row[3],
             )
             raw = itinerary_text or final_resp or ""
-
             parsed_items = parse_itinerary_text(raw)
             if not parsed_items:
                 continue
-
             for item in parsed_items:
                 if not dry_run:
                     await cur.execute(
@@ -172,10 +155,8 @@ async def transform_itineraries_to_structured_items(
                         ),
                     )
                 created_count += 1
-
         if not dry_run:
             await conn.commit()
-
     logger.info(
         f"Parsed and created {created_count} structured itinerary items (dry_run={dry_run})."
     )
@@ -190,13 +171,12 @@ async def run_data_migration(default_tenant: str = "default", dry_run: bool = Fa
             "Postgres pool unavailable. Development/memory mode active - skipping DB transformations."
         )
         return
-
     try:
         await backfill_tenant_ids(pool, default_tenant=default_tenant, dry_run=dry_run)
         await transform_itineraries_to_structured_items(pool, dry_run=dry_run)
         logger.info("Phase 3.2 data migration completed successfully.")
-    except Exception as exc:
-        logger.exception(f"Data migration failed: {exc}")
+    except Exception:
+        logger.exception("Data migration failed")
         raise
 
 
@@ -215,7 +195,6 @@ def main():
         help="Perform a dry run without committing changes",
     )
     args = parser.parse_args()
-
     asyncio.run(
         run_data_migration(default_tenant=args.default_tenant, dry_run=args.dry_run)
     )

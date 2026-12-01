@@ -256,14 +256,12 @@ class UserLifecycleService:
         profile.deletion_requested_at = now.isoformat()
         profile.deletion_scheduled_at = sched.isoformat()
         profile.updated_at = now.isoformat()
-
         # Generate cancellation token and save hash
         cancellation_token = secrets.token_urlsafe(32)
         c_hash = hashlib.sha256(cancellation_token.encode("utf-8")).hexdigest()
         from services.common.db import db_save_cancellation_token
 
         await db_save_cancellation_token(c_hash, user_id, sched.isoformat())
-
         await db_upsert_user_profile(profile.model_dump())
         await self.logout_all_devices(user_id)
         _in_memory_profiles[user_id] = profile
@@ -310,13 +308,13 @@ class UserLifecycleService:
 
     async def cleanup_expired_deleted_accounts(self) -> int:
         """Background worker step: hard-deletes & anonymizes accounts past their grace period."""
+        now_iso = datetime.now(UTC).isoformat()
         from services.common.db import db_purge_hard_deleted_accounts
 
         cleaned_count = await db_purge_hard_deleted_accounts()
         logger.info(
             f"Scavenged and anonymized {cleaned_count} expired deleted accounts."
         )
-        return cleaned_count
         for uid, p in list(_in_memory_profiles.items()):
             if p.status == AccountStatus.PENDING_DELETION and (
                 not p.deletion_scheduled_at or p.deletion_scheduled_at <= now_iso

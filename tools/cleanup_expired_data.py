@@ -27,8 +27,6 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("tools.cleanup_expired_data")
-
-
 # Recommended TTL policies (in seconds) for transient Redis keys
 REDIS_TTL_RULES = [
     ("session:*", 86400),  # 24 hours
@@ -53,7 +51,6 @@ async def audit_and_enforce_redis_ttls(
     if not redis_client:
         logger.warning("Redis client unavailable; skipping Redis TTL audit.")
         return results
-
     try:
         for pattern, default_ttl in REDIS_TTL_RULES:
             cursor = 0
@@ -78,9 +75,8 @@ async def audit_and_enforce_redis_ttls(
                             )
                 if cursor == 0:
                     break
-    except Exception as exc:
+    except (OSError, RuntimeError, TimeoutError, ValueError, AttributeError) as exc:
         logger.warning(f"Error during Redis TTL audit scan: {exc}")
-
     return results
 
 
@@ -98,7 +94,6 @@ async def run_data_cleanup(
         f"Starting data cleanup run at {timestamp} "
         f"(outbox_days={outbox_days}, event_days={event_days}, trip_years={trip_years}, dry_run={dry_run})..."
     )
-
     metrics = {
         "timestamp": timestamp,
         "dry_run": dry_run,
@@ -108,7 +103,6 @@ async def run_data_cleanup(
         "accounts_scavenged": 0,
         "redis_metrics": {"keys_scanned": 0, "keys_updated": 0},
     }
-
     if dry_run:
         logger.info("[DRY-RUN] Simulating data retention and cleanup policies...")
         r_client = await get_redis_client()
@@ -116,42 +110,35 @@ async def run_data_cleanup(
             r_client, dry_run=True
         )
         return metrics
-
     # 1. Initialize DB pool
-    pool = await init_db_pool()
-
+    await init_db_pool()
     # 2. Execute DB purge & archival policies
     try:
         metrics["outbox_purged"] = await db_purge_expired_outbox(days=outbox_days)
         logger.info(
             f"Purged {metrics['outbox_purged']} processed outbox records older than {outbox_days} days."
         )
-
         metrics["events_purged"] = await db_purge_expired_trip_events(days=event_days)
         logger.info(
             f"Purged {metrics['events_purged']} transient trip events older than {event_days} days."
         )
-
         metrics["trips_archived"] = await db_archive_expired_trips(
             active_years=trip_years
         )
         logger.info(
             f"Archived {metrics['trips_archived']} completed trips older than {trip_years} years."
         )
-
         metrics["accounts_scavenged"] = await db_purge_hard_deleted_accounts()
         logger.info(
             f"Scavenged & anonymized {metrics['accounts_scavenged']} soft-deleted accounts past grace period."
         )
-    except Exception as exc:
+    except (OSError, RuntimeError, TimeoutError, ValueError, AttributeError) as exc:
         logger.error(f"Database retention cleanup error: {exc}")
-
     # 3. Redis TTL audit & enforcement
     r_client = await get_redis_client()
     metrics["redis_metrics"] = await audit_and_enforce_redis_ttls(
         r_client, dry_run=False
     )
-
     logger.info("Data cleanup and retention run completed successfully.")
     return metrics
 
@@ -183,9 +170,7 @@ def main():
         action="store_true",
         help="Simulate cleanup operations without executing destructive writes",
     )
-
     args = parser.parse_args()
-
     metrics = asyncio.run(
         run_data_cleanup(
             outbox_days=args.outbox_days,
@@ -194,7 +179,6 @@ def main():
             dry_run=args.dry_run,
         )
     )
-
     print(json.dumps(metrics, indent=2))
 
 
