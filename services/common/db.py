@@ -440,22 +440,22 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
                 from services.core.lifecycle.teardown import get_teardown_registry
 
                 get_teardown_registry().register("db_pool", close_db_pool)
-            except Exception:
-                pass
+            except (RuntimeError, ValueError, AttributeError, TypeError) as exc:
+                logger.debug(f"Failed registering db_pool: {exc}")
             return pool_inst
         except DatabasePoolExhaustedError:
             if pool_inst is not None:
                 try:
                     await pool_inst.close()
-                except Exception:
-                    pass
+                except (RuntimeError, ValueError, OSError, AttributeError) as exc:
+                    logger.debug(f"Error closing pool instance: {exc}")
             raise
         except Exception as exc:
             if pool_inst is not None:
                 try:
                     await pool_inst.close()
-                except Exception:
-                    pass
+                except (RuntimeError, ValueError, OSError, AttributeError) as exc:
+                    logger.debug(f"Error closing pool instance on fallback: {exc}")
             if replica and db_cfg.replica_fallback_to_primary:
                 logger.warning(
                     f"Read replica pool initialization failed: {exc}. Explicitly falling back to primary write pool."
@@ -512,8 +512,8 @@ async def _init_primary_pool_unlocked(
         if pool_inst is not None:
             try:
                 await pool_inst.close()
-            except Exception:
-                pass
+            except (RuntimeError, ValueError, OSError, AttributeError) as exc:
+                logger.debug(f"Error closing primary pool instance: {exc}")
         if not allow_fallback:
             raise ServiceUnavailableError(
                 f"PostgreSQL unavailable; fail-closed persistence required in environment '{env}'."
@@ -565,7 +565,15 @@ async def _is_replica_lag_acceptable(service_name: str | None = None) -> bool:
         res = await db_replication_lag_check(service_name=service_name)
         lag = res.get("lag_seconds")
         healthy = lag is None or float(lag) <= float(db_cfg.replica_max_lag_seconds)
-    except Exception:
+    except (
+        RuntimeError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        OSError,
+    ) as exc:
+        logger.debug(f"Replication lag check exception: {exc}")
         healthy = False
     _replica_lag_cache["ts"] = now
     _replica_lag_cache["healthy"] = healthy
@@ -584,9 +592,13 @@ async def get_tenant_conn(
     clean_tenant_id = str(tenant_id).strip()
     db_cfg = _get_db_settings()
     use_replica = replica
-    if use_replica and db_cfg.replica_enabled and db_cfg.read_replica_host:
-        if not await _is_replica_lag_acceptable(service_name):
-            use_replica = False
+    if (
+        use_replica
+        and db_cfg.replica_enabled
+        and db_cfg.read_replica_host
+        and not await _is_replica_lag_acceptable(service_name)
+    ):
+        use_replica = False
     try:
         pool = await init_db_pool(service_name=service_name, replica=use_replica)
     except (*_DB_ERRORS, TimeoutError) as exc:

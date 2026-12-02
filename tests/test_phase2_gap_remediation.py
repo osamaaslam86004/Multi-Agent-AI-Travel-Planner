@@ -113,9 +113,10 @@ class TestPhase2GapRemediation(unittest.IsolatedAsyncioTestCase):
         p_created = await lifecycle_service.get_or_create_profile(
             "usr_soft_del@example.com"
         )
-        del_profile = await lifecycle_service.schedule_account_deletion(
+        del_res = await lifecycle_service.schedule_account_deletion(
             p_created.user_id, grace_period_days=30
         )
+        del_profile = del_res[0] if isinstance(del_res, tuple) else del_res
         self.assertEqual(del_profile.status, AccountStatus.PENDING_DELETION)
         recovered = await lifecycle_service.cancel_account_deletion(p_created.user_id)
         self.assertEqual(recovered.status, AccountStatus.ACTIVE)

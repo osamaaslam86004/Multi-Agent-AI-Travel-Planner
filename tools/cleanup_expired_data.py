@@ -131,7 +131,14 @@ async def run_data_cleanup(
         for key, coro in steps:
             try:
                 metrics[key] = await coro
-            except Exception as exc:
+            except (
+                OSError,
+                RuntimeError,
+                TimeoutError,
+                ValueError,
+                AttributeError,
+                TypeError,
+            ) as exc:
                 logger.error(f"Database retention step '{key}' failed: {exc}")
                 metrics["errors"].append(f"{key}: {exc}")
         r_client = await get_redis_client()
@@ -152,7 +159,14 @@ async def run_data_cleanup(
                         mk, 0
                     ) + c_metrics.get(mk, 0)
                 await c_client.aclose()
-            except Exception as exc:
+            except (
+                OSError,
+                RuntimeError,
+                TimeoutError,
+                ValueError,
+                AttributeError,
+                TypeError,
+            ) as exc:
                 logger.warning(f"Cache Redis TTL audit skipped: {exc}")
     finally:
         await close_db_pool()

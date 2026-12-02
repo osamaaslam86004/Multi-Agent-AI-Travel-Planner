@@ -1092,7 +1092,14 @@ async def delete_my_account(user: CurrentUserDep, reauth: ReauthDep):
         await get_mailer().send_account_recovery(
             profile.email, f"/auth/cancel-deletion?token={cancel_token}"
         )
-    except Exception as exc:
+    except (
+        RuntimeError,
+        ValueError,
+        OSError,
+        ConnectionError,
+        AttributeError,
+        TypeError,
+    ) as exc:
         logger.warning(f"Failed sending deletion cancellation email: {exc}")
     return {
         "status": "pending_deletion",

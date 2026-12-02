@@ -14,3 +14,25 @@ if str(ROOT_DIR) not in sys.path:
 # Default test environment settings
 os.environ.setdefault("ENVIRONMENT", "development")
 os.environ.setdefault("ALLOW_DEV_DB_FALLBACK", "true")
+if "pytest" not in sys.modules:
+
+    class _MockPytestMark:
+        def asyncio(self, func):
+            return func
+
+        def parametrize(self, *args, **kwargs):
+            def decorator(func):
+                return func
+
+            return decorator
+
+    class _MockPytest:
+        mark = _MockPytestMark()
+
+        def fixture(self, *args, **kwargs):
+            def decorator(func):
+                return func
+
+            return decorator
+
+    sys.modules["pytest"] = _MockPytest()
