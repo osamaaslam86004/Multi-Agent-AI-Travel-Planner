@@ -229,7 +229,9 @@ class UserLifecycleService:
             await self.logout_all_devices(user_id)
         if new_status == AccountStatus.PENDING_DELETION:
             now = datetime.now(UTC)
-            profile.deletion_requested_at = profile.deletion_requested_at or now.isoformat()
+            profile.deletion_requested_at = (
+                profile.deletion_requested_at or now.isoformat()
+            )
             profile.deletion_scheduled_at = (
                 profile.deletion_scheduled_at or (now + timedelta(days=30)).isoformat()
             )

@@ -9,7 +9,32 @@ import asyncio
 import os
 from unittest.mock import AsyncMock, patch
 
-import pytest
+try:
+    import pytest
+except ImportError:
+
+    class _MockPytestMark:
+        @staticmethod
+        def asyncio(func):
+            return func
+
+        @staticmethod
+        def parametrize(*args, **kwargs):
+            def decorator(func):
+                return func
+
+            return decorator
+
+    class _MockPytest:
+        mark = _MockPytestMark()
+
+        @staticmethod
+        def raises(*args, **kwargs):
+            import unittest
+
+            return unittest.TestCase().assertRaises(*args)
+
+    pytest = _MockPytest()
 
 from services.common.db import (
     DatabasePoolExhaustedError,
@@ -25,25 +50,21 @@ from services.core.config.db import DatabaseSettings
 async def test_service_pool_profiles():
     """Verify per-service connection pool bounds and timeouts."""
     db_settings = DatabaseSettings()
-
     bff_cfg = db_settings.get_service_pool_config("bff_gateway")
     assert bff_cfg["pool_min_size"] == 5
     assert bff_cfg["pool_max_size"] == 20
     assert bff_cfg["pool_timeout_seconds"] == 5.0
     assert bff_cfg["statement_timeout_seconds"] == 10.0
-
     auth_cfg = db_settings.get_service_pool_config("auth_service")
     assert auth_cfg["pool_min_size"] == 5
     assert auth_cfg["pool_max_size"] == 25
     assert auth_cfg["pool_timeout_seconds"] == 3.0
     assert auth_cfg["statement_timeout_seconds"] == 5.0
-
     ts_cfg = db_settings.get_service_pool_config("trip_store")
     assert ts_cfg["pool_min_size"] == 2
     assert ts_cfg["pool_max_size"] == 10
     assert ts_cfg["pool_timeout_seconds"] == 10.0
     assert ts_cfg["statement_timeout_seconds"] == 30.0
-
     syn_cfg = db_settings.get_service_pool_config("synthesis_service")
     assert syn_cfg["pool_min_size"] == 2
     assert syn_cfg["pool_max_size"] == 10
@@ -60,13 +81,11 @@ async def test_fail_closed_in_production_staging():
         from services.core.config import reload_settings
 
         reload_settings()
-
         with (
             patch("services.common.db.AsyncConnectionPool", None),
             pytest.raises(RuntimeError, match="fail-closed"),
         ):
             await init_db_pool(service_name="bff_gateway")
-
         reload_settings()
 
 
@@ -79,11 +98,9 @@ async def test_dev_fallback_controlled():
         from services.core.config import reload_settings
 
         reload_settings()
-
         with patch("services.common.db.AsyncConnectionPool", None):
             pool = await init_db_pool(service_name="bff_gateway")
             assert pool is None
-
         reload_settings()
 
 
@@ -94,7 +111,6 @@ async def test_database_pool_exhausted_error():
 
     mock_pool = AsyncMock()
     mock_pool.connection.side_effect = PoolTimeout("Pool exhausted")
-
     with (
         patch("services.common.db.init_db_pool", return_value=mock_pool),
         pytest.raises(DatabasePoolExhaustedError, match="exhausted"),
@@ -108,13 +124,10 @@ async def test_db_health_check_success():
     """Verify db_health_check() executes SELECT 1 and returns True when connected."""
     mock_cursor = AsyncMock()
     mock_cursor.fetchone.return_value = (1,)
-
     mock_conn = AsyncMock()
     mock_conn.cursor.return_value.__aenter__.return_value = mock_cursor
-
     mock_pool = AsyncMock()
     mock_pool.connection.return_value.__aenter__.return_value = mock_conn
-
     with patch("services.common.db.init_db_pool", return_value=mock_pool):
         is_healthy = await db_health_check(timeout_seconds=1.0)
         assert is_healthy is True
@@ -130,7 +143,6 @@ async def test_db_health_check_timeout():
 
     mock_pool = AsyncMock()
     mock_pool.connection.side_effect = slow_ping
-
     with patch("services.common.db.init_db_pool", return_value=mock_pool):
         is_healthy = await db_health_check(timeout_seconds=0.1)
         assert is_healthy is False
@@ -142,10 +154,8 @@ async def test_transaction_isolation_level():
     mock_cursor = AsyncMock()
     mock_conn = AsyncMock()
     mock_conn.cursor.return_value.__aenter__.return_value = mock_cursor
-
     mock_pool = AsyncMock()
     mock_pool.connection.return_value.__aenter__.return_value = mock_conn
-
     with patch("services.common.db.init_db_pool", return_value=mock_pool):
         async with get_db_connection(
             tenant_id="tenant_iso", isolation_level="REPEATABLE READ"

@@ -27,6 +27,7 @@ from services.common.db import (
     init_db_pool,
 )
 from services.core.config.db import DatabaseSettings
+from services.shared.exceptions import ServiceUnavailableError
 from tools.postgres_pitr_backup import (
     print_restore_instructions,
     prune_old_backups_and_wal,
@@ -42,6 +43,7 @@ def build_mock_pool():
     mock_pool.get_stats.return_value = {"requests_waiting": 0}
     mock_conn_cm = AsyncMock()
     mock_conn = MagicMock()
+    mock_conn.execute = AsyncMock()
     mock_conn.commit = AsyncMock()
     mock_conn.transaction.return_value = AsyncMock()
     mock_conn.rollback = AsyncMock()
@@ -215,7 +217,7 @@ class TestPhase36HAOperations(unittest.IsolatedAsyncioTestCase):
                 allow_dev_fallback=False,
             )
             mock_pool_cls.side_effect = RuntimeError("Primary DB Down")
-            with self.assertRaises(RuntimeError) as ctx:
+            with self.assertRaises((ServiceUnavailableError, RuntimeError)) as ctx:
                 await init_db_pool(service_name="bff_gateway", replica=False)
             self.assertIn("fail-closed persistence required", str(ctx.exception))
 

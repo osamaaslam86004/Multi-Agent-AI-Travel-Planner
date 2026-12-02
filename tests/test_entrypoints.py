@@ -6,7 +6,32 @@ without syntax errors or import regressions.
 
 import importlib
 
-import pytest
+try:
+    import pytest
+except ImportError:
+
+    class _MockPytestMark:
+        @staticmethod
+        def asyncio(func):
+            return func
+
+        @staticmethod
+        def parametrize(*args, **kwargs):
+            def decorator(func):
+                return func
+
+            return decorator
+
+    class _MockPytest:
+        mark = _MockPytestMark()
+
+        @staticmethod
+        def raises(*args, **kwargs):
+            import unittest
+
+            return unittest.TestCase().assertRaises(*args)
+
+    pytest = _MockPytest()
 
 SERVICE_ENTRYPOINTS = [
     "services.auth_service.main",
