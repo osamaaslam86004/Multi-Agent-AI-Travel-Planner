@@ -107,14 +107,26 @@ class SMTPMailer(MailerInterface):
         sender_email: str | None = None,
     ):
         settings = get_settings()
-        self.host = host or getattr(settings.auth, "smtp_host", "smtp.travelbrain.ai")
-        self.port = port or getattr(settings.auth, "smtp_port", 587)
-        self.username = username or getattr(settings.auth, "smtp_username", "")
-        self.password = password or getattr(settings.auth, "smtp_password", "")
-        self.sender_email = sender_email or getattr(
-            settings.auth,
-            "smtp_from_email",
-            getattr(settings.auth, "smtp_sender_email", "noreply@travelbrain.ai"),
+        self.host: str = str(
+            host
+            or getattr(settings.auth, "smtp_host", "smtp.travelbrain.ai")
+            or "smtp.travelbrain.ai"
+        )
+        self.port: int = int(port or getattr(settings.auth, "smtp_port", 587) or 587)
+        self.username: str | None = (
+            username or getattr(settings.auth, "smtp_username", "") or None
+        )
+        self.password: str | None = (
+            password or getattr(settings.auth, "smtp_password", "") or None
+        )
+        self.sender_email: str = str(
+            sender_email
+            or getattr(
+                settings.auth,
+                "smtp_from_email",
+                getattr(settings.auth, "smtp_sender_email", "noreply@travelbrain.ai"),
+            )
+            or "noreply@travelbrain.ai"
         )
 
     def _send_email_sync(

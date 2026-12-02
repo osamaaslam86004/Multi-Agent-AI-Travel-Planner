@@ -9,7 +9,7 @@ import json
 import logging
 import os
 import re
-from typing import Any
+from typing import Any, cast
 
 import redis.asyncio as aioredis
 from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -77,7 +77,7 @@ class FlightProvider:
                     "env": {"AVIATION_STACK_API_KEY": AVIATIONSTACK_API_KEY},
                 }
             }
-            self._mcp_client = MultiServerMCPClient(server_config)
+            self._mcp_client = MultiServerMCPClient(cast(Any, server_config))
         return self._mcp_client
 
     async def close(self) -> None:

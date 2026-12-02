@@ -75,7 +75,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         logger.warning(
             f"Domain exception [{exc.code}] on {request.url.path}: {exc.message}"
         )
-        envelope = ApiResponse.error_response(
+        envelope: Any = ApiResponse.error_response(
             code=exc.code,
             message=exc.message,
             details=exc.details,
@@ -93,10 +93,10 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         logger.warning(f"Validation error on {request.url.path}: {exc.errors()}")
-        envelope = ApiResponse.error_response(
+        envelope: Any = ApiResponse.error_response(
             code="VALIDATION_ERROR",
             message="Request body or query parameters failed validation",
-            details=exc.errors(),
+            details=list(exc.errors()),
             meta={"path": request.url.path},
         )
         return JSONResponse(
@@ -109,7 +109,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request, exc: Exception
     ) -> JSONResponse:
         logger.exception(f"Unhandled exception on {request.url.path}: {exc}")
-        envelope = ApiResponse.error_response(
+        envelope: Any = ApiResponse.error_response(
             code="INTERNAL_SERVER_ERROR",
             message="An unexpected server error occurred",
             meta={"path": request.url.path},

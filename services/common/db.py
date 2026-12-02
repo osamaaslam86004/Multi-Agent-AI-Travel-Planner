@@ -22,13 +22,13 @@ try:
     from psycopg_pool import AsyncConnectionPool
     from psycopg_pool.errors import PoolTimeout
 
-    _PSYCOPG_ERRORS = (psycopg.Error, PoolTimeout)
+    _PSYCOPG_ERRORS: tuple[type[BaseException], ...] = (psycopg.Error, PoolTimeout)
 except ImportError:
-    psycopg = None
-    psycopg_sql = None
-    psycopg_pool = None
-    AsyncConnectionPool = None
-    PoolTimeout = Exception
+    psycopg = None  # type: ignore[assignment, no-redef]
+    psycopg_sql = None  # type: ignore[assignment, no-redef]
+    psycopg_pool = None  # type: ignore[assignment, no-redef]
+    AsyncConnectionPool = None  # type: ignore[assignment, misc, no-redef]
+    PoolTimeout = Exception  # type: ignore[assignment, misc, no-redef]
     _PSYCOPG_ERRORS = ()
 from services.core.config import get_settings
 from services.shared.exceptions import ServiceUnavailableError
@@ -48,12 +48,22 @@ def _get_db_settings():
     return get_settings().db
 
 
-_DB_ERRORS: tuple[type[Exception], ...] = _PSYCOPG_ERRORS + (
+_DB_ERRORS: tuple[type[BaseException], ...] = _PSYCOPG_ERRORS + (
     ImportError,
     OSError,
     RuntimeError,
     ValueError,
     json.JSONDecodeError,
+)
+_DB_ERRORS_WITH_TIMEOUT: tuple[type[BaseException], ...] = _DB_ERRORS + (TimeoutError,)
+_REPLICATION_LAG_ERRORS: tuple[type[BaseException], ...] = _DB_ERRORS + (
+    TimeoutError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    OSError,
+    AttributeError,
+    KeyError,
 )
 _write_pool: Any = None
 _read_pool: Any = None
@@ -447,14 +457,14 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
             if pool_inst is not None:
                 try:
                     await pool_inst.close()
-                except (RuntimeError, ValueError, OSError, AttributeError) as exc:
-                    logger.debug(f"Error closing pool instance: {exc}")
+                except (RuntimeError, ValueError, OSError, AttributeError):
+                    logger.debug("Error closing pool instance")
             raise
         except Exception as exc:
             if pool_inst is not None:
                 try:
                     await pool_inst.close()
-                except (RuntimeError, ValueError, OSError, AttributeError) as exc:
+                except (RuntimeError, ValueError, OSError, AttributeError):
                     logger.debug(f"Error closing pool instance on fallback: {exc}")
             if replica and db_cfg.replica_fallback_to_primary:
                 logger.warning(
@@ -512,7 +522,7 @@ async def _init_primary_pool_unlocked(
         if pool_inst is not None:
             try:
                 await pool_inst.close()
-            except (RuntimeError, ValueError, OSError, AttributeError) as exc:
+            except (RuntimeError, ValueError, OSError, AttributeError):
                 logger.debug(f"Error closing primary pool instance: {exc}")
         if not allow_fallback:
             raise ServiceUnavailableError(
@@ -601,7 +611,7 @@ async def get_tenant_conn(
         use_replica = False
     try:
         pool = await init_db_pool(service_name=service_name, replica=use_replica)
-    except (*_DB_ERRORS, TimeoutError) as exc:
+    except _DB_ERRORS_WITH_TIMEOUT as exc:
         if use_replica and db_cfg.replica_fallback_to_primary:
             logger.warning(f"Replica pool failed ({exc}); falling back to primary.")
             pool = await init_db_pool(service_name=service_name, replica=False)
@@ -671,7 +681,7 @@ async def get_admin_conn(
     """Context manager for administrative operations requiring cross-tenant database access."""
     try:
         pool = await init_admin_pool(service_name=service_name)
-    except (*_DB_ERRORS, TimeoutError) as exc:
+    except _DB_ERRORS_WITH_TIMEOUT as exc:
         logger.warning(f"Database Unavailable for Admin Context: {exc}")
         raise ServiceUnavailableError(f"Database unavailable: {exc}") from exc
     if pool is None:
@@ -717,7 +727,7 @@ async def db_health_check(
                 return row is not None and row[0] == 1
 
         return await asyncio.wait_for(_ping(), timeout=timeout_seconds)
-    except (*_DB_ERRORS, TimeoutError) as exc:
+    except _DB_ERRORS_WITH_TIMEOUT as exc:
         logger.warning(f"Primary database health check failed: {exc}")
         return False
 
@@ -740,7 +750,7 @@ async def db_replica_health_check(
                 return row is not None and row[0] == 1
 
         return await asyncio.wait_for(_ping(), timeout=timeout_seconds)
-    except (*_DB_ERRORS, TimeoutError) as exc:
+    except _DB_ERRORS_WITH_TIMEOUT as exc:
         logger.warning(f"Read-replica database health check failed: {exc}")
         return False
 
@@ -784,16 +794,7 @@ async def db_replication_lag_check(service_name: str | None = None) -> dict[str,
                 }
 
         return await asyncio.wait_for(_check(), timeout=3.0)
-    except (
-        *_DB_ERRORS,
-        TimeoutError,
-        RuntimeError,
-        ValueError,
-        TypeError,
-        OSError,
-        AttributeError,
-        KeyError,
-    ) as exc:
+    except _REPLICATION_LAG_ERRORS as exc:
         logger.warning(f"Replication lag check failed: {exc}")
         return {"replica_active": False, "lag_seconds": None, "status": "check_failed"}
 
@@ -2165,10 +2166,9 @@ async def write_outbox(
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
-                    data_dict = (
-                        payload.get("data")
-                        if isinstance(payload.get("data"), dict)
-                        else payload
+                    p_data = payload.get("data")
+                    data_dict: dict[str, Any] = (
+                        p_data if isinstance(p_data, dict) else payload
                     )
                     user_id = (
                         data_dict.get("user_id")
@@ -2330,9 +2330,11 @@ async def db_get_login_history(user_id: str, limit: int = 20) -> list[dict[str, 
                             }
                         )
                     return logs
-    return [l for l in _in_memory_db["login_history"] if l.get("user_id") == user_id][
-        :limit
-    ]
+    return [
+        l
+        for l in _in_memory_db["login_history"]
+        if l and isinstance(l, dict) and l.get("user_id") == user_id
+    ][:limit]
 
 
 async def db_save_active_session(session_dict: dict[str, Any]) -> str:
@@ -3377,7 +3379,7 @@ async def db_update_itinerary_item(
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
-                set_clauses = []
+                set_clauses: list[Any] = []
                 params = []
                 for k, v in updates.items():
                     if k not in _ITINERARY_UPDATABLE_COLS:
@@ -3399,6 +3401,7 @@ async def db_update_itinerary_item(
                         params.append(v)
                 if not set_clauses:
                     return False
+                query: Any
                 if psycopg_sql:
                     set_clauses.append(psycopg_sql.SQL("updated_at = NOW()"))
                     query = psycopg_sql.SQL(
@@ -3456,7 +3459,7 @@ async def db_update_budget_entry(
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
-                set_clauses = []
+                set_clauses: list[Any] = []
                 params = []
                 for k, v in updates.items():
                     if k not in _BUDGET_UPDATABLE_COLS:
@@ -3470,6 +3473,7 @@ async def db_update_budget_entry(
                     params.append(v)
                 if not set_clauses:
                     return False
+                query: Any
                 if psycopg_sql:
                     set_clauses.append(psycopg_sql.SQL("updated_at = NOW()"))
                     query = psycopg_sql.SQL(
@@ -3932,15 +3936,18 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
                     )
                     trip_rows = await cur.fetchall()
                     for tr in trip_rows:
-                        scrubbed = scrub_trip_pii(
-                            {
-                                "user_query": tr[2],
-                                "itinerary": tr[3],
-                                "final_response": tr[4],
-                                "flight_results": tr[5],
-                                "hotel_results": tr[6],
-                                "weather_results": tr[7],
-                            }
+                        scrubbed = (
+                            scrub_trip_pii(
+                                {
+                                    "user_query": tr[2],
+                                    "itinerary": tr[3],
+                                    "final_response": tr[4],
+                                    "flight_results": tr[5],
+                                    "hotel_results": tr[6],
+                                    "weather_results": tr[7],
+                                }
+                            )
+                            or {}
                         )
                         await cur.execute(
                             "UPDATE trips SET user_query = %s, itinerary = %s, final_response = %s, "
@@ -4005,7 +4012,11 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
             if isinstance(profile, dict)
             else getattr(profile, "status", None)
         )
-        status_val = status.value if hasattr(status, "value") else str(status or "")
+        status_val = (
+            status.value
+            if (status is not None and hasattr(status, "value"))
+            else str(status or "")
+        )
         sched = (
             profile.get("deletion_scheduled_at")
             if isinstance(profile, dict)

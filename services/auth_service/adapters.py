@@ -27,7 +27,9 @@ try:
     from lxml import etree as lxml_etree
 
     try:
-        import xmlsec
+        import xmlsec as _xmlsec
+
+        xmlsec: Any = _xmlsec
     except ImportError:
         xmlsec = None
 except ImportError:
@@ -838,7 +840,7 @@ class SAML2Adapter(BaseAuthProviderAdapter):
                     break
         if not email or "@" not in email:
             raise ValueError("Verified email claim missing from SAML assertion")
-        groups = []
+        groups: list[str] = []
         for attr in assertion.findall(".//saml:Attribute", ns):
             attr_name = attr.attrib.get("Name", "").lower()
             if attr_name in (

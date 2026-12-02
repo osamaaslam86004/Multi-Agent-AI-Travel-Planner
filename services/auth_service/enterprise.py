@@ -449,10 +449,10 @@ class SCIM2Service:
             if u.meta:
                 u.meta.version = calculate_scim_version(u_dict)
             return u
-        u = _in_memory_scim_users.get(f"{org_id or 'default'}:{user_id}")
-        if u and u.meta:
-            u.meta.version = calculate_scim_version(u.model_dump())
-        return u
+        cached_u = _in_memory_scim_users.get(f"{org_id or 'default'}:{user_id}")
+        if cached_u and cached_u.meta:
+            cached_u.meta.version = calculate_scim_version(cached_u.model_dump())
+        return cached_u
 
     async def update_user(
         self,
@@ -461,7 +461,7 @@ class SCIM2Service:
         org_id: str | None = None,
         if_match: str | None = None,
     ) -> SCIMUserSchema:
-        existing = await self.get_user(user_id, org_id=org_id)
+        existing: SCIMUserSchema | None = await self.get_user(user_id, org_id=org_id)
         if (
             if_match
             and existing
@@ -493,7 +493,7 @@ class SCIM2Service:
         org_id: str | None = None,
         if_match: str | None = None,
     ) -> SCIMUserSchema:
-        existing = await self.get_user(user_id, org_id=org_id)
+        existing: SCIMUserSchema | None = await self.get_user(user_id, org_id=org_id)
         if not existing:
             raise ValueError("SCIM user not found")
         if (
@@ -511,7 +511,7 @@ class SCIM2Service:
     async def delete_user(
         self, user_id: str, org_id: str | None = None, if_match: str | None = None
     ) -> bool:
-        existing = await self.get_user(user_id, org_id=org_id)
+        existing: SCIMUserSchema | None = await self.get_user(user_id, org_id=org_id)
         if not existing:
             return False
         if (
@@ -661,7 +661,7 @@ class SCIM2Service:
         org_id: str | None = None,
         if_match: str | None = None,
     ) -> SCIMGroupSchema:
-        existing = await self.get_group(group_id, org_id=org_id)
+        existing: SCIMGroupSchema | None = await self.get_group(group_id, org_id=org_id)
         if not existing:
             raise ValueError("SCIM group not found")
         if (
@@ -685,15 +685,15 @@ class SCIM2Service:
             if g.meta:
                 g.meta.version = calculate_scim_version(g_dict)
             return g
-        g = _in_memory_scim_groups.get(f"{org_id or 'default'}:{group_id}")
-        if g and g.meta:
-            g.meta.version = calculate_scim_version(g.model_dump())
-        return g
+        cached_g = _in_memory_scim_groups.get(f"{org_id or 'default'}:{group_id}")
+        if cached_g and cached_g.meta:
+            cached_g.meta.version = calculate_scim_version(cached_g.model_dump())
+        return cached_g
 
     async def delete_group(
         self, group_id: str, org_id: str | None = None, if_match: str | None = None
     ) -> bool:
-        existing = await self.get_group(group_id, org_id=org_id)
+        existing: SCIMGroupSchema | None = await self.get_group(group_id, org_id=org_id)
         if not existing:
             return False
         if (

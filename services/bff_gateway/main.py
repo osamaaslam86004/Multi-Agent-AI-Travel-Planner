@@ -13,6 +13,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any, cast
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response, status
@@ -140,13 +141,12 @@ register_exception_handlers(app)
 tracer = get_tracer("travelbrain.gateway")
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
+templates: Any = None
 if FRONTEND_DIR.exists():
     app.mount(
         "/static", StaticFiles(directory=str(FRONTEND_DIR / "static")), name="static"
     )
     templates = Jinja2Templates(directory=str(FRONTEND_DIR / "templates"))
-else:
-    templates = None
 
 
 class TripPlanRequest(BaseModel):
@@ -193,7 +193,9 @@ class InvitationAcceptWebRequest(BaseModel):
 @app.get("/", response_class=HTMLResponse)
 async def index_page(request: Request):
     if templates:
-        return templates.TemplateResponse("index.html", {"request": request})
+        return templates.TemplateResponse(
+            request=request, name="index.html", context={"request": request}
+        )
     return HTMLResponse(
         content="<h1>TravelBrain AI Planner API Gateway Active</h1>", status_code=200
     )
@@ -314,7 +316,7 @@ async def bff_login(req: LoginRequest, request: Request, response: Response):
         value=session_id,
         httponly=True,
         secure=is_secure,
-        samesite=_settings.security.cookie_samesite or "lax",
+        samesite=cast(Any, _settings.security.cookie_samesite or "lax"),
         max_age=86400,
     )
     return {
@@ -376,7 +378,7 @@ async def bff_mfa_verify(req: MFAVerifyRequest, request: Request, response: Resp
         value=session_id,
         httponly=True,
         secure=is_secure,
-        samesite=_settings.security.cookie_samesite or "lax",
+        samesite=cast(Any, _settings.security.cookie_samesite or "lax"),
         max_age=86400,
     )
     return {
@@ -594,7 +596,7 @@ async def proxy_cancel_deletion(request: Request):
 @app.get("/api/v1/users/me/security-events")
 async def proxy_security_events(request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
-    history = await db_get_login_history(session.get("user_id"), limit=50)
+    history = await db_get_login_history(str(session.get("user_id") or ""), limit=50)
     return {"security_events": history}
 
 
@@ -602,7 +604,7 @@ async def proxy_security_events(request: Request):
 async def proxy_list_sessions(request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
     sessions = await session_manager.list_user_sessions(
-        session.get("user_id"), session.get("tenant_id", "default")
+        str(session.get("user_id") or ""), session.get("tenant_id", "default")
     )
     return {
         "sessions": sessions,
@@ -654,7 +656,7 @@ async def proxy_logout_all(request: Request, response: Response):
                 detail="Upstream logout-all unavailable; local sessions preserved",
             ) from exc
     await session_manager.logout_user_all_devices(
-        session.get("user_id"), tenant_id=session.get("tenant_id", "default")
+        str(session.get("user_id") or ""), tenant_id=session.get("tenant_id", "default")
     )
     response.delete_cookie(key=COOKIE_NAME)
     return {"status": "logged_out_all"}
@@ -697,7 +699,7 @@ async def initiate_trip_plan(
         source="bff-gateway",
         type="travelbrain.planning.initiated",
         subject=user_id,
-        traceparent=extract_traceparent(request.headers),
+        traceparent=extract_traceparent(dict(request.headers)),
         data=event_payload.model_dump(),
     )
     await write_outbox(
@@ -1144,7 +1146,7 @@ async def bff_saml_acs(request: Request):
             value=sid,
             httponly=True,
             secure=is_secure,
-            samesite=_settings.security.cookie_samesite or "lax",
+            samesite=cast(Any, _settings.security.cookie_samesite or "lax"),
             max_age=86400,
         )
         return redirect_resp

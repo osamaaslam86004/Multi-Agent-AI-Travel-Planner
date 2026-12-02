@@ -33,8 +33,8 @@ AUDIENCE = _settings.auth.jwt_audience
 ACCESS_TOKEN_EXPIRE_SECONDS = _settings.auth.access_token_expire_seconds
 REFRESH_TOKEN_EXPIRE_SECONDS = _settings.auth.refresh_token_expire_seconds
 SUDO_TOKEN_EXPIRE_SECONDS = _settings.auth.sudo_token_expire_seconds
-_primary_private_key: rsa.RSAPrivateKey | None = None
-_previous_private_key: rsa.RSAPrivateKey | None = None
+_primary_private_key: Any | None = None
+_previous_private_key: Any | None = None
 
 
 def int_to_base64url(val: int) -> str:
@@ -323,7 +323,7 @@ def decode_signed_token(
     _initialize_rsa_keys()
     if _primary_private_key is None:
         raise RuntimeError("JWT verification key unavailable")
-    options = {
+    options: Any = {
         "require": ["exp", "iat", "jti", "sub", "sid", "token_use", "iss", "aud"],
         "verify_signature": True,
         "verify_exp": True,
@@ -372,7 +372,7 @@ def decode_signed_token_allow_expired(token: str) -> dict[str, Any]:
     _initialize_rsa_keys()
     if _primary_private_key is None:
         raise RuntimeError("JWT verification key unavailable")
-    options = {
+    options: Any = {
         "require": ["exp", "iat", "jti", "sub", "sid", "token_use", "iss", "aud"],
         "verify_signature": True,
         "verify_exp": False,

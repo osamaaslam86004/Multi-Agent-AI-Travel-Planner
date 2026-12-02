@@ -12,6 +12,7 @@ import secrets
 import time
 from typing import Any
 
+aioredis: Any = None
 try:
     import redis.asyncio as aioredis
 except ImportError:

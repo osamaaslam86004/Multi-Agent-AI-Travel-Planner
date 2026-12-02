@@ -97,7 +97,8 @@ class GroqLLMProvider(BaseLLMProvider):
     def _get_client(self, temperature: float = 0.3, **kwargs: Any):
         from langchain_groq import ChatGroq
 
-        return ChatGroq(
+        ChatGroq_cls: Any = ChatGroq
+        return ChatGroq_cls(
             groq_api_key=self.api_key,
             model_name=self.model_name,
             temperature=temperature,
@@ -205,11 +206,11 @@ class GeminiLLMProvider(BaseLLMProvider):
         self, messages: list[BaseMessage]
     ) -> tuple[str | None, list[dict[str, Any]]]:
         """Convert LangChain messages into Gemini v1beta payload format."""
-        system_instruction = None
-        contents = []
+        system_instruction: str | None = None
+        contents: list[dict[str, Any]] = []
         for msg in messages:
             if isinstance(msg, SystemMessage):
-                system_instruction = msg.content
+                system_instruction = str(msg.content) if msg.content else None
             elif isinstance(msg, HumanMessage):
                 contents.append({"role": "user", "parts": [{"text": msg.content}]})
             elif isinstance(msg, AIMessage):
@@ -336,28 +337,30 @@ class LocalHuggingFaceProvider(BaseLLMProvider):
             "LOCAL_LLM_URL", "http://localhost:11434/v1"
         )
         self.device = device
-        self._pipeline = None
-        self._checked_pipeline = False
-        self._endpoint_available = None
+        self._pipeline: Any = None
+        self._checked_pipeline: bool = False
+        self._endpoint_available: bool | None = None
 
     def is_available(self) -> bool:
         if self._endpoint_available is True:
             return True
         if self._pipeline is not None:
             return True
-        try:
-            resp = httpx.get(f"{self.endpoint_url.rstrip('/')}/models", timeout=1.0)
-            if resp.status_code == 200:
-                self._endpoint_available = True
-                return True
-        except (httpx.HTTPError, OSError, ValueError) as exc:
-            logger.debug("Local LLM endpoint check failed: %s", exc)
+        endpoint = self.endpoint_url
+        if endpoint:
+            try:
+                resp = httpx.get(f"{endpoint.rstrip('/')}/models", timeout=1.0)
+                if resp.status_code == 200:
+                    self._endpoint_available = True
+                    return True
+            except (httpx.HTTPError, OSError, ValueError) as exc:
+                logger.debug("Local LLM endpoint check failed: %s", exc)
         pipe = self._load_transformers_pipeline()
         return pipe is not None
 
     def _convert_messages_to_dict(
         self, messages: list[BaseMessage]
-    ) -> list[dict[str, str]]:
+    ) -> list[dict[str, Any]]:
         formatted = []
         for msg in messages:
             if isinstance(msg, SystemMessage):
@@ -373,11 +376,14 @@ class LocalHuggingFaceProvider(BaseLLMProvider):
     async def _try_local_endpoint(
         self, messages: list[BaseMessage], temperature: float
     ) -> tuple[str, dict[str, int]] | None:
+        endpoint = self.endpoint_url
+        if not endpoint:
+            return None
         try:
             formatted_messages = self._convert_messages_to_dict(messages)
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
-                    f"{self.endpoint_url.rstrip('/')}/chat/completions",
+                    f"{endpoint.rstrip('/')}/chat/completions",
                     json={
                         "model": self.model_name,
                         "messages": formatted_messages,

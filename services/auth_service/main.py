@@ -12,7 +12,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 import jwt
 import redis.asyncio as aioredis
@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from services.auth_service.adapters import (
+    BaseAuthProviderAdapter,
     GenericOIDCAdapter,
     MicrosoftEntraAdapter,
     SAML2Adapter,
@@ -555,6 +556,7 @@ async def oidc_authorize_url(
         "staging",
     ):
         raise HTTPException(status_code=400, detail="HTTPS redirect URI required")
+    adapter: BaseAuthProviderAdapter
     if provider in ("generic_oidc", "entra") and org_id:
         cfg = await enterprise_service.get_idp_config_raw(org_id)
         if not cfg or cfg.get("sso_type") != "oidc" or not cfg.get("client_secret"):
@@ -580,17 +582,19 @@ async def oidc_authorize_url(
             raise HTTPException(
                 status_code=400, detail="Organization is required for Generic OIDC"
             )
-        cfg = await enterprise_service.get_idp_config(org_id)
+        oidc_cfg: Any = await enterprise_service.get_idp_config(org_id)
         if (
-            not cfg
-            or cfg.sso_type != "oidc"
-            or not cfg.issuer_url
-            or not cfg.client_secret
+            not oidc_cfg
+            or getattr(oidc_cfg, "sso_type", None) != "oidc"
+            or not getattr(oidc_cfg, "issuer_url", None)
+            or not getattr(oidc_cfg, "client_secret", None)
         ):
             raise HTTPException(
                 status_code=400, detail="Generic OIDC is not configured"
             )
-        adapter = GenericOIDCAdapter(cfg.issuer_url, cfg.client_id, cfg.client_secret)
+        adapter = GenericOIDCAdapter(
+            oidc_cfg.issuer_url, oidc_cfg.client_id, oidc_cfg.client_secret
+        )
     else:
         try:
             adapter = provider_registry.get_adapter(provider)
@@ -624,25 +628,30 @@ async def multi_provider_login(req: MultiProviderLoginRequest, request: Request)
         req.code_verifier, verifier or ""
     ):
         raise HTTPException(status_code=401, detail="OAuth PKCE verifier mismatch")
+    adapter: BaseAuthProviderAdapter
     if req.provider in ("generic_oidc", "entra") and tx.get("org_id"):
-        cfg = await enterprise_service.get_idp_config_raw(tx["org_id"])
-        if not cfg or not cfg.get("client_secret"):
+        idp_raw_cfg = await enterprise_service.get_idp_config_raw(tx["org_id"])
+        if not idp_raw_cfg or not idp_raw_cfg.get("client_secret"):
             raise HTTPException(
                 status_code=400, detail="Organization OIDC configuration unavailable"
             )
         if req.provider == "entra":
-            issuer_url = cfg.get("issuer_url", "")
+            issuer_url = idp_raw_cfg.get("issuer_url", "")
             tenant_id = (
                 issuer_url.rstrip("/").split("/")[-2]
                 if issuer_url.rstrip("/").endswith("/v2.0")
                 else issuer_url.rstrip("/").split("/")[-1]
             )
             adapter = MicrosoftEntraAdapter(
-                cfg["client_id"], cfg["client_secret"], tenant_id=tenant_id
+                idp_raw_cfg["client_id"],
+                idp_raw_cfg["client_secret"],
+                tenant_id=tenant_id,
             )
         else:
             adapter = GenericOIDCAdapter(
-                cfg["issuer_url"], cfg["client_id"], cfg["client_secret"]
+                idp_raw_cfg["issuer_url"],
+                idp_raw_cfg["client_id"],
+                idp_raw_cfg["client_secret"],
             )
     else:
         adapter = provider_registry.get_adapter(req.provider)
@@ -1081,12 +1090,8 @@ async def accept_invitation_route(req: InvitationAcceptRequest):
 # Account Grace Period Soft-Deletion
 @app.post("/api/v1/users/me/delete-account")
 async def delete_my_account(user: CurrentUserDep, reauth: ReauthDep):
-    profile = await lifecycle_service.schedule_account_deletion(
+    profile, cancel_token = await lifecycle_service.schedule_account_deletion(
         user.user_id, grace_period_days=30
-    )
-    cancel_token = await lifecycle_service.create_deletion_cancellation_token(
-        user.user_id,
-        profile.deletion_scheduled_at or datetime.now(UTC).isoformat(),
     )
     try:
         await get_mailer().send_account_recovery(
@@ -1655,6 +1660,7 @@ async def provider_link_authorize_url(
 ):
     if provider not in {"google", "entra", "github", "generic_oidc"}:
         raise HTTPException(status_code=400, detail="Unsupported provider")
+    adapter: BaseAuthProviderAdapter
     if provider in ("generic_oidc", "entra"):
         if not user.org_id:
             raise HTTPException(
@@ -1712,25 +1718,30 @@ async def link_provider_route(
         raise HTTPException(
             status_code=401, detail="Provider-link transaction binding mismatch"
         )
+    adapter: BaseAuthProviderAdapter
     if req.provider in ("generic_oidc", "entra") and tx.get("org_id"):
-        cfg = await enterprise_service.get_idp_config_raw(tx["org_id"])
-        if not cfg or not cfg.get("client_secret"):
+        idp_raw_cfg = await enterprise_service.get_idp_config_raw(tx["org_id"])
+        if not idp_raw_cfg or not idp_raw_cfg.get("client_secret"):
             raise HTTPException(
                 status_code=400, detail="Organization OIDC configuration unavailable"
             )
         if req.provider == "entra":
-            issuer_url = cfg.get("issuer_url", "")
+            issuer_url = idp_raw_cfg.get("issuer_url", "")
             tenant_id = (
                 issuer_url.rstrip("/").split("/")[-2]
                 if issuer_url.rstrip("/").endswith("/v2.0")
                 else issuer_url.rstrip("/").split("/")[-1]
             )
             adapter = MicrosoftEntraAdapter(
-                cfg["client_id"], cfg["client_secret"], tenant_id=tenant_id
+                idp_raw_cfg["client_id"],
+                idp_raw_cfg["client_secret"],
+                tenant_id=tenant_id,
             )
         else:
             adapter = GenericOIDCAdapter(
-                cfg["issuer_url"], cfg["client_id"], cfg["client_secret"]
+                idp_raw_cfg["issuer_url"],
+                idp_raw_cfg["client_id"],
+                idp_raw_cfg["client_secret"],
             )
     else:
         adapter = provider_registry.get_adapter(req.provider)

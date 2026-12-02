@@ -180,8 +180,12 @@ class UserLifecycleService:
                 email_verified=user_dict.get("email_verified", False),
                 mfa_enabled=user_dict.get("mfa_enabled", False),
                 linked_providers=linked_infos,
-                created_at=user_dict.get("created_at"),
-                updated_at=user_dict.get("updated_at"),
+                created_at=str(
+                    user_dict.get("created_at") or datetime.now(UTC).isoformat()
+                ),
+                updated_at=str(
+                    user_dict.get("updated_at") or datetime.now(UTC).isoformat()
+                ),
             )
         return _in_memory_profiles.get(user_id)
 

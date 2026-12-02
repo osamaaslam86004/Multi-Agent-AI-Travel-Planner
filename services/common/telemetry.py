@@ -226,6 +226,16 @@ def set_log_context(correlation_id: str, tenant_id: str) -> None:
 # ============================================================================
 # Bounded Metrics Collection (Prometheus / OTel compatible)
 # ============================================================================
+OPERATION_DURATION_SECONDS: Any = None
+STREAM_LAG_GAUGE: Any = None
+PENDING_ENTRY_AGE_GAUGE: Any = None
+BARRIER_AGE_GAUGE: Any = None
+CIRCUIT_BREAKER_STATE_GAUGE: Any = None
+REQUESTS_TOTAL: Any = None
+DEGRADED_REQUESTS_TOTAL: Any = None
+ACTIVE_SSE_CONNECTIONS_GAUGE: Any = None
+LLM_TOKENS_COUNTER: Any = None
+LLM_COST_COUNTER: Any = None
 try:
     from prometheus_client import (
         CONTENT_TYPE_LATEST,

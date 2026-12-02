@@ -7,6 +7,7 @@ import logging
 import signal
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -66,9 +67,9 @@ class WorkerLifespan:
 
     async def run(
         self,
-        startup_cb: Callable[[], None] | None = None,
-        work_loop_cb: Callable[[], None] | None = None,
-        shutdown_cb: Callable[[], None] | None = None,
+        startup_cb: Callable[[], Any] | None = None,
+        work_loop_cb: Callable[[], Any] | None = None,
+        shutdown_cb: Callable[[], Any] | None = None,
     ) -> None:
         self.running = True
         self.setup_signal_handlers()
