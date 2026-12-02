@@ -6,12 +6,12 @@ parsing raw trip itinerary text/markdown into structured itinerary_items.
 
 import argparse
 import asyncio
+import hashlib
 import logging
 import re
-import uuid
 from typing import Any
 
-from services.common.db import init_db_pool
+from services.common.db import close_db_pool, init_admin_pool
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
@@ -54,7 +54,7 @@ def parse_itinerary_text(raw_text: str) -> list[dict[str, Any]]:
     current_day = 1
     sort_order = 1
     lines = raw_text.splitlines()
-    day_regex = re.compile(r"^(?:#+\s*)?Day\s+(\d+)", re.IGNORECASE)
+    day_regex = re.compile(r"^(?:[#*\s]+)?Day\s+(\d+)\b", re.IGNORECASE)
     for line in lines:
         line_str = line.strip()
         if not line_str:
@@ -100,7 +100,6 @@ def parse_itinerary_text(raw_text: str) -> list[dict[str, Any]]:
                 category = "transit"
             items.append(
                 {
-                    "item_id": f"item_{uuid.uuid4().hex[:12]}",
                     "day_number": current_day,
                     "sort_order": sort_order,
                     "title": clean_title[:255],
@@ -136,6 +135,10 @@ async def transform_itineraries_to_structured_items(
             if not parsed_items:
                 continue
             for item in parsed_items:
+                det_digest = hashlib.sha256(
+                    f"{trip_id}:{item['day_number']}:{item['sort_order']}:{item['title']}".encode()
+                ).hexdigest()[:16]
+                det_item_id = f"item_{det_digest}"
                 if not dry_run:
                     await cur.execute(
                         """
@@ -144,7 +147,7 @@ async def transform_itineraries_to_structured_items(
                         ON CONFLICT (item_id) DO NOTHING;
                         """,
                         (
-                            item["item_id"],
+                            det_item_id,
                             trip_id,
                             tenant_id,
                             item["day_number"],
@@ -165,7 +168,7 @@ async def transform_itineraries_to_structured_items(
 
 async def run_data_migration(default_tenant: str = "default", dry_run: bool = False):
     logger.info(f"Starting Phase 3.2 data migration CLI (dry_run={dry_run})...")
-    pool = await init_db_pool()
+    pool = await init_admin_pool()
     if pool is None:
         logger.warning(
             "Postgres pool unavailable. Development/memory mode active - skipping DB transformations."
@@ -178,6 +181,8 @@ async def run_data_migration(default_tenant: str = "default", dry_run: bool = Fa
     except Exception:
         logger.exception("Data migration failed")
         raise
+    finally:
+        await close_db_pool()
 
 
 def main():

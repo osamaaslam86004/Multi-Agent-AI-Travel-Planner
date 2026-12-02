@@ -4,8 +4,8 @@ Redacts emails, phone numbers, credit card numbers, and government identificatio
 Also provides profile anonymization and trip payload scrubbing for account deletion/archival workflows.
 """
 
-import hashlib
 import re
+import uuid
 from typing import Any
 
 # Regex patterns for common PII formats
@@ -63,13 +63,14 @@ def anonymize_user_profile_data(user_dict: dict[str, Any]) -> dict[str, Any]:
     Replaces display names, emails, avatars, and bios with anonymized placeholders.
     """
     cloned = dict(user_dict)
-    user_id = cloned.get("user_id", "unknown")
-    user_hash = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:8]
-
-    cloned["email"] = f"deleted_{user_hash}@anonymized.local"
+    user_id = cloned.get("user_id") or uuid.uuid4().hex
+    cloned["email"] = f"deleted_{user_id}@anonymized.local"
     cloned["display_name"] = "[DELETED_USER]"
     cloned["avatar_url"] = None
     cloned["bio"] = None
+    cloned["org_id"] = None
+    cloned["timezone"] = "UTC"
+    cloned["preferred_currency"] = "USD"
     cloned["status"] = "deleted"
     cloned["roles"] = ["member"]
     cloned["mfa_enabled"] = False
@@ -78,14 +79,18 @@ def anonymize_user_profile_data(user_dict: dict[str, Any]) -> dict[str, Any]:
 
 def scrub_trip_pii(trip_dict: dict[str, Any]) -> dict[str, Any]:
     """
-    Scrubs PII from trip queries, itineraries, and final AI responses during retention
-    archival or user profile deletion operations.
+    Scrubs PII from trip queries, itineraries, provider results, and final AI responses
+    during retention archival or user profile deletion operations.
     """
     cloned = dict(trip_dict)
-    if cloned.get("user_query"):
-        cloned["user_query"] = redact_pii(cloned["user_query"])
-    if cloned.get("itinerary"):
-        cloned["itinerary"] = redact_pii(cloned["itinerary"])
-    if cloned.get("final_response"):
-        cloned["final_response"] = redact_pii(cloned["final_response"])
+    for field in (
+        "user_query",
+        "itinerary",
+        "final_response",
+        "flight_results",
+        "hotel_results",
+        "weather_results",
+    ):
+        if cloned.get(field):
+            cloned[field] = redact_pii(cloned[field])
     return cloned

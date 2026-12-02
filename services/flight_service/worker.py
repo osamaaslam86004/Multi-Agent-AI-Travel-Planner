@@ -12,7 +12,6 @@ import signal
 
 import redis.asyncio as aioredis
 from aiohttp import web
-from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import (
     TraceContextTextMapPropagator,
 )
@@ -113,8 +112,7 @@ async def handle_planning_initiated(
     )
     carrier = {"traceparent": event.traceparent} if event.traceparent else {}
     otel_ctx = TraceContextTextMapPropagator().extract(carrier)
-    token = trace.use_span(tracer.start_span("flight_worker.search", context=otel_ctx))
-    try:
+    with tracer.start_as_current_span("flight_worker.search", context=otel_ctx):
         await event_bus.publish_progress(
             correlation_id,
             {
@@ -122,6 +120,7 @@ async def handle_planning_initiated(
                 "message": "Flight Agent is analyzing routes, airlines, and schedule options...",
                 "percentage": 25,
             },
+            tenant_id=tenant_id,
         )
         try:
             provider_res = await provider.search_flights(
@@ -156,6 +155,7 @@ async def handle_planning_initiated(
                     "percentage": 40,
                     "degraded": provider_res.degraded,
                 },
+                tenant_id=tenant_id,
             )
             logger.info(f"Published flight results for trip {correlation_id}")
         except (
@@ -183,8 +183,6 @@ async def handle_planning_initiated(
                 ),
             )
             await event_bus.publish(STREAM_OUT, out_event)
-    finally:
-        token.__exit__(None, None, None)
 
 
 async def main():

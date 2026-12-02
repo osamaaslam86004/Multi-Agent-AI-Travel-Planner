@@ -4,6 +4,7 @@ from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import pool
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 config = context.config
@@ -12,17 +13,28 @@ if config.config_file_name:
 target_metadata = None
 
 
-def get_url() -> str:
+def get_url() -> str | URL:
     try:
         from services.core.config import get_settings
 
         db_cfg = get_settings().db
-        user = getattr(db_cfg, "user", "travelbrain")
-        password = getattr(db_cfg, "password", "travelbrain_pg_pass_2026")
+        user = getattr(db_cfg, "migration_user", None) or getattr(
+            db_cfg, "user", "travelbrain"
+        )
+        password = getattr(db_cfg, "password", None) or os.getenv(
+            "POSTGRES_PASSWORD", ""
+        )
         host = getattr(db_cfg, "host", "localhost")
-        port = getattr(db_cfg, "port", 5432)
+        port = int(getattr(db_cfg, "port", 5432))
         db_name = getattr(db_cfg, "db_name", "travelbrain")
-        return f"postgresql+psycopg://{user}:{password}@{host}:{port}/{db_name}"
+        return URL.create(
+            "postgresql+psycopg",
+            username=user,
+            password=password,
+            host=host,
+            port=port,
+            database=db_name,
+        )
     except (ImportError, AttributeError, RuntimeError, ValueError, OSError):
         url = os.getenv("DATABASE_URL")
         if url:
@@ -30,11 +42,18 @@ def get_url() -> str:
                 url = url.replace("postgresql://", "postgresql+psycopg://", 1)
             return url
         user = os.getenv("POSTGRES_USER", "travelbrain")
-        password = os.getenv("POSTGRES_PASSWORD", "travelbrain_pg_pass_2026")
+        password = os.getenv("POSTGRES_PASSWORD", "")
         host = os.getenv("POSTGRES_HOST", "localhost")
-        port = os.getenv("POSTGRES_PORT", "5432")
+        port = int(os.getenv("POSTGRES_PORT", "5432"))
         db_name = os.getenv("POSTGRES_DB", "travelbrain")
-        return f"postgresql+psycopg://{user}:{password}@{host}:{port}/{db_name}"
+        return URL.create(
+            "postgresql+psycopg",
+            username=user,
+            password=password,
+            host=host,
+            port=port,
+            database=db_name,
+        )
 
 
 def run_migrations_offline() -> None:

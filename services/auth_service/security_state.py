@@ -245,11 +245,6 @@ async def store_mfa_secret(user_id: str, secret: str, ttl: int = 600) -> None:
 
 async def save_mfa_secret(user_id: str, secret: str) -> None:
     enc_secret = _encrypt_secret(secret)
-    r = await _redis()
-    if r is not None:
-        await r.set(f"mfa_secret:{digest(user_id)}", enc_secret)
-    _in_memory_sec_state[f"mfa_secret:{digest(user_id)}"] = enc_secret
-    # Persist in DB
     from services.common.db import db_get_mfa_factor, db_save_mfa_factor
 
     existing = await db_get_mfa_factor(user_id)
@@ -257,6 +252,11 @@ async def save_mfa_secret(user_id: str, secret: str) -> None:
     await db_save_mfa_factor(
         user_id, enc_secret, backup_enc, mfa_type="totp", enabled=True
     )
+    r = await _redis()
+    if r is not None:
+        await r.set(f"mfa_secret:{digest(user_id)}", enc_secret, ex=300)
+    elif os.getenv("ENVIRONMENT", "development").lower() == "development":
+        _in_memory_sec_state[f"mfa_secret:{digest(user_id)}"] = enc_secret
 
 
 async def get_mfa_secret(user_id: str) -> str | None:
@@ -265,19 +265,20 @@ async def get_mfa_secret(user_id: str) -> str | None:
         raw = await r.get(f"mfa_secret:{digest(user_id)}")
         if raw:
             return _decrypt_secret(raw)
-    raw = _in_memory_sec_state.get(f"mfa_secret:{digest(user_id)}")
-    if raw:
-        return _decrypt_secret(raw)
-    # Fallback to DB
     from services.common.db import db_get_mfa_factor
 
     fac = await db_get_mfa_factor(user_id)
     if fac and fac.get("secret_encrypted"):
         dec = _decrypt_secret(fac["secret_encrypted"])
         if r is not None:
-            await r.set(f"mfa_secret:{digest(user_id)}", fac["secret_encrypted"])
-        _in_memory_sec_state[f"mfa_secret:{digest(user_id)}"] = fac["secret_encrypted"]
+            await r.set(
+                f"mfa_secret:{digest(user_id)}", fac["secret_encrypted"], ex=300
+            )
         return dec
+    if r is None and os.getenv("ENVIRONMENT", "development").lower() == "development":
+        raw = _in_memory_sec_state.get(f"mfa_secret:{digest(user_id)}")
+        if raw:
+            return _decrypt_secret(raw)
     return None
 
 
@@ -300,11 +301,6 @@ async def delete_mfa_secret(user_id: str) -> None:
 async def save_backup_codes(user_id: str, codes: list[str]) -> None:
     encoded = json.dumps([digest(c) for c in codes])
     enc_codes = _encrypt_secret(encoded)
-    r = await _redis()
-    if r is not None:
-        await r.set(f"mfa_backup:{digest(user_id)}", encoded)
-    _in_memory_sec_state[f"mfa_backup:{digest(user_id)}"] = [digest(c) for c in codes]
-    # Persist in DB
     from services.common.db import db_get_mfa_factor, db_save_mfa_factor
 
     existing = await db_get_mfa_factor(user_id)
@@ -312,30 +308,17 @@ async def save_backup_codes(user_id: str, codes: list[str]) -> None:
     await db_save_mfa_factor(
         user_id, secret_enc, enc_codes, mfa_type="totp", enabled=True
     )
+    r = await _redis()
+    if r is not None:
+        await r.delete(f"mfa_backup:{digest(user_id)}")
+    elif os.getenv("ENVIRONMENT", "development").lower() == "development":
+        _in_memory_sec_state[f"mfa_backup:{digest(user_id)}"] = [
+            digest(c) for c in codes
+        ]
 
 
 async def consume_backup_code(user_id: str, code: str) -> bool:
-    r = await _redis()
     code_digest = digest(code)
-    if r is not None:
-        key = f"mfa_backup:{digest(user_id)}"
-        script = """
-        local raw = redis.call('GET', KEYS[1])
-        if not raw then return 0 end
-        local codes = cjson.decode(raw)
-        for i, c in ipairs(codes) do
-          if c == ARGV[1] then table.remove(codes, i); redis.call('SET', KEYS[1], cjson.encode(codes)); return 1 end
-        end
-        return 0
-        """
-        success = bool(await r.eval(script, 1, key, code_digest))
-        if success:
-            return True
-    codes = _in_memory_sec_state.get(f"mfa_backup:{digest(user_id)}")
-    if codes and isinstance(codes, list) and code_digest in codes:
-        codes.remove(code_digest)
-        return True
-    # Check DB fallback
     from services.common.db import db_get_mfa_factor, db_save_mfa_factor
 
     fac = await db_get_mfa_factor(user_id)
@@ -352,7 +335,12 @@ async def consume_backup_code(user_id: str, code: str) -> bool:
                     mfa_type="totp",
                     enabled=True,
                 )
+                r = await _redis()
+                if r is not None:
+                    await r.delete(f"mfa_backup:{digest(user_id)}")
+                _in_memory_sec_state.pop(f"mfa_backup:{digest(user_id)}", None)
                 return True
+            return False
         except (
             json.JSONDecodeError,
             ValueError,
@@ -362,6 +350,11 @@ async def consume_backup_code(user_id: str, code: str) -> bool:
             RuntimeError,
         ) as exc:
             logger.debug("Failed consuming backup code: %s", exc)
+    if os.getenv("ENVIRONMENT", "development").lower() == "development":
+        codes = _in_memory_sec_state.get(f"mfa_backup:{digest(user_id)}")
+        if codes and isinstance(codes, list) and code_digest in codes:
+            codes.remove(code_digest)
+            return True
     return False
 
 

@@ -29,7 +29,7 @@ spec:
             - "--appendonly"
             - "yes"
             - "--maxmemory"
-            - "512mb"
+            - "384mb"
             - "--maxmemory-policy"
             - "noeviction"
             - "--requirepass"
@@ -72,6 +72,18 @@ spec:
                 - redis-cli -a "$REDIS_PASSWORD" ping
             initialDelaySeconds: 5
             periodSeconds: 5
+          volumeMounts:
+            - name: redis-broker-data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: redis-broker-data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 5Gi
 ---
 apiVersion: v1
 kind: Service
@@ -115,7 +127,7 @@ spec:
           command:
             - redis-server
             - "--maxmemory"
-            - "256mb"
+            - "192mb"
             - "--maxmemory-policy"
             - "allkeys-lru"
             - "--requirepass"
@@ -158,6 +170,18 @@ spec:
                 - redis-cli -a "$REDIS_PASSWORD" ping
             initialDelaySeconds: 5
             periodSeconds: 5
+          volumeMounts:
+            - name: redis-broker-data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: redis-broker-data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 5Gi
 ---
 apiVersion: v1
 kind: Service

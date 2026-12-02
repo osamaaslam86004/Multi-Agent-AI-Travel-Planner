@@ -16,26 +16,33 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.execute("SET lock_timeout = '5s';")
-    op.execute("""
-    -- Add archived_at timestamp column to trips
-    ALTER TABLE trips ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
-
-    -- Performance indexes for retention, purge, and archival queries
-    CREATE INDEX IF NOT EXISTS idx_outbox_processed_at ON outbox(processed, processed_at) WHERE processed = TRUE;
-    CREATE INDEX IF NOT EXISTS idx_trip_events_created_at ON trip_events(created_at);
-    CREATE INDEX IF NOT EXISTS idx_trips_status_updated_at ON trips(status, updated_at);
-    CREATE INDEX IF NOT EXISTS idx_user_profiles_pending_deletion ON user_profiles(status, deletion_scheduled_at) WHERE status = 'pending_deletion';
-    CREATE INDEX IF NOT EXISTS idx_active_sessions_expires_at ON active_sessions(expires_at);
-    """)
+    op.execute("ALTER TABLE trips ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;")
+    with op.get_context().autocommit_block():
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_outbox_processed_at ON outbox(processed, processed_at) WHERE processed = TRUE;"
+        )
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_trip_events_created_at ON trip_events(created_at);"
+        )
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_trips_status_updated_at ON trips(status, updated_at);"
+        )
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_user_profiles_pending_deletion ON user_profiles(status, deletion_scheduled_at) WHERE status = 'pending_deletion';"
+        )
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_active_sessions_expires_at ON active_sessions(expires_at);"
+        )
 
 
 def downgrade() -> None:
     op.execute("SET lock_timeout = '5s';")
-    op.execute("""
-    DROP INDEX IF EXISTS idx_active_sessions_expires_at;
-    DROP INDEX IF EXISTS idx_user_profiles_pending_deletion;
-    DROP INDEX IF EXISTS idx_trips_status_updated_at;
-    DROP INDEX IF EXISTS idx_trip_events_created_at;
-    DROP INDEX IF EXISTS idx_outbox_processed_at;
-    ALTER TABLE trips DROP COLUMN IF EXISTS archived_at;
-    """)
+    with op.get_context().autocommit_block():
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_active_sessions_expires_at;")
+        op.execute(
+            "DROP INDEX CONCURRENTLY IF EXISTS idx_user_profiles_pending_deletion;"
+        )
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_trips_status_updated_at;")
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_trip_events_created_at;")
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_outbox_processed_at;")
+    op.execute("ALTER TABLE trips DROP COLUMN IF EXISTS archived_at;")

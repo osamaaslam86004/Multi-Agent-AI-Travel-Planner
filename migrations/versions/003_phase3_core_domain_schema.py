@@ -41,7 +41,8 @@ def upgrade() -> None:
         hotel_degraded BOOLEAN DEFAULT FALSE,
         weather_degraded BOOLEAN DEFAULT FALSE,
         created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW()
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE(trip_id, tenant_id)
     );
     CREATE TABLE IF NOT EXISTS trip_events (
         id VARCHAR(64) PRIMARY KEY,

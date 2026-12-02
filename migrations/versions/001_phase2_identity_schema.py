@@ -29,7 +29,7 @@ def upgrade() -> None:
         user_id VARCHAR(64) PRIMARY KEY,
         tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
         org_id VARCHAR(64) REFERENCES orgs(org_id) ON DELETE SET NULL,
-        email VARCHAR(255) UNIQUE NOT NULL,
+        email VARCHAR(255) NOT NULL,
         display_name VARCHAR(255),
         avatar_url TEXT,
         bio TEXT,
@@ -42,7 +42,8 @@ def upgrade() -> None:
         deletion_requested_at TIMESTAMPTZ,
         deletion_scheduled_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW()
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE(tenant_id, email)
     );
     CREATE TABLE IF NOT EXISTS user_credentials (
         user_id VARCHAR(64) PRIMARY KEY REFERENCES user_profiles(user_id) ON DELETE CASCADE,
@@ -126,13 +127,14 @@ def upgrade() -> None:
     CREATE TABLE IF NOT EXISTS scim_users (
         scim_id VARCHAR(64) PRIMARY KEY,
         org_id VARCHAR(64) REFERENCES orgs(org_id) ON DELETE CASCADE,
-        user_name VARCHAR(255) NOT NULL UNIQUE,
+        user_name VARCHAR(255) NOT NULL,
         given_name VARCHAR(255),
         family_name VARCHAR(255),
         active BOOLEAN DEFAULT TRUE,
         raw_payload JSONB NOT NULL,
         created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW()
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE(org_id, user_name)
     );
     CREATE INDEX IF NOT EXISTS idx_user_profiles_email_lower ON user_profiles ((LOWER(email)));
     CREATE INDEX IF NOT EXISTS idx_user_profiles_tenant ON user_profiles (tenant_id);

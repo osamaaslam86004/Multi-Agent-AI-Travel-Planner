@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 
 logging.basicConfig(
     level=logging.INFO,
@@ -46,12 +47,16 @@ def run_full_backup(backup_dir: str, host: str, port: int, user: str) -> bool:
         "-P",
     ]
     logger.info(f"Starting full base backup to '{target_path}'...")
+    env = os.environ.copy()
+    if "PGPASSWORD" not in env and env.get("POSTGRES_PASSWORD"):
+        env["PGPASSWORD"] = env["POSTGRES_PASSWORD"]
     try:
-        subprocess.run(cmd, capture_output=True, text=True, check=True)
+        subprocess.run(cmd, capture_output=True, text=True, check=True, env=env)
         logger.info(f"Full base backup completed successfully: {target_path}")
         return True
     except (subprocess.SubprocessError, FileNotFoundError) as exc:
         logger.error(f"Base backup failed: {exc}")
+        shutil.rmtree(target_path, ignore_errors=True)
         return False
 
 
@@ -105,14 +110,17 @@ def print_restore_instructions(target_timestamp: str | None = None) -> None:
                TRAVELBRAIN AI — POINT-IN-TIME RECOVERY (PITR)
 ==============================================================================
 To restore the PostgreSQL database to a specific point in time ({ts}):
-1. STOP DATABASE WORKLOADS & GATEWAY:
+1. PAUSE AUTOSCALERS & STOP DATABASE WORKLOADS:
+   kubectl delete scaledobject -n travelbrain --all
    kubectl scale deployment -n travelbrain --all --replicas=0
 2. IDENTIFY RECOVERY TARGET & BASE BACKUP:
    Locate the newest base backup prior to target timestamp: {DEFAULT_BASE_BACKUP_DIR}/
    Locate continuous WAL archives: {DEFAULT_WAL_ARCHIVE_DIR}/
-3. RESTORE BASE BACKUP TO PRIMARY DATA DIRECTORY:
+3. EXTRACT TARBALLS TO PRIMARY DATA DIRECTORY:
    rm -rf /var/lib/postgresql/data/*
-   cp -r {DEFAULT_BASE_BACKUP_DIR}/basebackup_<timestamp>/* /var/lib/postgresql/data/
+   tar -xzf {DEFAULT_BASE_BACKUP_DIR}/basebackup_<timestamp>/base.tar.gz -C /var/lib/postgresql/data
+   mkdir -p /var/lib/postgresql/data/pg_wal
+   tar -xzf {DEFAULT_BASE_BACKUP_DIR}/basebackup_<timestamp>/pg_wal.tar.gz -C /var/lib/postgresql/data/pg_wal
    chown -R 70:70 /var/lib/postgresql/data
    chmod 700 /var/lib/postgresql/data
 4. CREATE RECOVERY SIGNAL FILE & CONFIGURATION:
@@ -129,8 +137,10 @@ To restore the PostgreSQL database to a specific point in time ({ts}):
 6. VERIFY CONSISTENCY & RESYNC READ REPLICAS:
    Once recovery completes and primary is promoted, re-seed replica node:
    kubectl exec -it -n travelbrain postgres-replica-0 -- pg_basebackup -h postgres-primary -p 5432 -U travelbrain -D /var/lib/postgresql/data -Fp -Xs -R
-7. RESUME APPLICATION WORKLOADS:
-   kubectl scale deployment -n travelbrain --all --replicas=1
+7. RESUME APPLICATION WORKLOADS & AUTOSCALERS:
+   kubectl scale deployment -n travelbrain bff-gateway --replicas=3
+   kubectl scale deployment -n travelbrain auth-service flight-service hotel-service weather-service synthesis-service --replicas=2
+   kubectl apply -f k8s/keda-scalers.yaml
 ==============================================================================
 """
     print(instructions)
@@ -182,7 +192,10 @@ def main():
     )
     args = parser.parse_args()
     if args.action in ("full-backup", "all"):
-        run_full_backup(args.backup_dir, args.host, args.port, args.user)
+        ok = run_full_backup(args.backup_dir, args.host, args.port, args.user)
+        if not ok:
+            logger.error("Aborting retention pruning because base backup failed.")
+            sys.exit(1)
     if args.action in ("prune-archives", "all"):
         prune_old_backups_and_wal(
             args.wal_dir, args.backup_dir, args.retention_days, dry_run=args.dry_run

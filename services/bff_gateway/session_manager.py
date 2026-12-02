@@ -97,7 +97,7 @@ class SessionManager:
             )
         _in_memory_sessions[session_id] = session_data
         if r:
-            session_key = f"session:{tenant_id}:{session_id}"
+            session_key = f"session:{session_id}"
             user_idx_key = f"user_sessions:{tenant_id}:{user_id}"
             await r.hset(session_key, mapping=session_data)
             await r.expire(session_key, SESSION_TTL_SECONDS)
@@ -121,13 +121,13 @@ class SessionManager:
             if s and float(s.get("expires_at", time.time() + 100)) > time.time():
                 return s
             return None
-        session_key = f"session:{tenant_id}:{session_id}"
+        session_key = f"session:{session_id}"
         data = await r.hgetall(session_key)
-        if not data and tenant_id == "default":
-            keys = [f"session:{tenant_id}:{session_id}"]
-            if keys:
-                session_key = keys[0]
-                data = await r.hgetall(session_key)
+        if not data:
+            legacy_key = f"session:{tenant_id}:{session_id}"
+            data = await r.hgetall(legacy_key)
+            if data:
+                session_key = legacy_key
         if not data:
             return None
         now = time.time()
@@ -144,7 +144,7 @@ class SessionManager:
         _in_memory_sessions.pop(session_id, None)
         r = await self.get_redis()
         if r:
-            keys = [f"session:{tenant_id}:{session_id}"]
+            keys = [f"session:{session_id}", f"session:{tenant_id}:{session_id}"]
             for k in keys:
                 data = await r.hgetall(k)
                 uid = data.get("user_id")

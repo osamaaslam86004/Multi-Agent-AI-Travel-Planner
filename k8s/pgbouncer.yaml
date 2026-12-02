@@ -31,15 +31,17 @@ data:
     listen_port = 6432
     auth_type = scram-sha-256
     auth_file = /etc/pgbouncer/userlist.txt
+    auth_query = SELECT usename, passwd FROM pg_shadow WHERE usename=$1
     # Transaction Pooling Mode for Psycopg 3 Microservices
     pool_mode = transaction
+    max_prepared_statements = 200
     max_client_conn = 1000
     default_pool_size = 20
     min_pool_size = 5
     reserve_pool_size = 5
     reserve_pool_timeout = 5
-    max_db_connections = 150
-    max_user_connections = 150
+    max_db_connections = 90
+    max_user_connections = 90
     # Connection Lifecycle & Timeouts
     server_lifetime = 3600
     server_idle_timeout = 600

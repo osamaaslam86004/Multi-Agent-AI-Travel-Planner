@@ -1,0 +1,35 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: travelbrain-db-migrations
+  namespace: travelbrain
+  labels:
+    app: db-migrations
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: db-migrations
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: alembic-migrate
+          image: ghcr.io/travelbrain/auth-service:v2.0.0
+          imagePullPolicy: IfNotPresent
+          command: ["alembic", "upgrade", "head"]
+          envFrom:
+            - configMapRef:
+                name: travelbrain-config
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: POSTGRES_MIGRATION_USER
+                  optional: true
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: POSTGRES_PASSWORD

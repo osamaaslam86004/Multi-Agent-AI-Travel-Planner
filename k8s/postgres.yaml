@@ -40,9 +40,10 @@ data:
     local   all             all                                     trust
     host    all             all             127.0.0.1/32            trust
     host    all             all             ::1/128                 trust
-    host    all             travelbrain     all                     md5
-    host    replication     repl_user       all                     md5
-    host    all             all             all                     md5
+    host    all             travelbrain     all                     scram-sha-256
+    host    replication     travelbrain     all                     scram-sha-256
+    host    replication     repl_user       all                     scram-sha-256
+    host    all             all             all                     scram-sha-256
 ---
 apiVersion: v1
 kind: Service
@@ -133,7 +134,7 @@ spec:
                         - replica
                 topologyKey: kubernetes.io/hostname
       initContainers:
-        - name: init_replication_user
+        - name: init-replication-user
           image: postgres:16-alpine@sha256:d81a967f6edec0b8e05085e6a9f4c396c0d64cf771d9f4851179781b0ff42c75
           command:
             - sh
@@ -147,6 +148,11 @@ spec:
       containers:
         - name: postgres
           image: postgres:16-alpine@sha256:d81a967f6edec0b8e05085e6a9f4c396c0d64cf771d9f4851179781b0ff42c75
+          args:
+            - "-c"
+            - "config_file=/etc/postgresql/postgresql.conf"
+            - "-c"
+            - "hba_file=/etc/postgresql/pg_hba.conf"
           env:
             - name: POSTGRES_USER
               value: "travelbrain"
@@ -199,7 +205,7 @@ spec:
               command:
                 - sh
                 - -c
-                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1 && [ "$(psql -U travelbrain -d travelbrain -h 127.0.0.1 -tA -c 'SELECT pg_is_in_recovery();')" = "f" ]
+                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1 && [ "$(psql -U travelbrain -d travelbrain -h 127.0.0.1 -tA -c 'SELECT pg_is_in_recovery();')" = "t" ]
             initialDelaySeconds: 15
             periodSeconds: 5
       volumes:
@@ -213,7 +219,7 @@ spec:
     - metadata:
         name: postgres-primary-data
       spec:
-        accessModes: [ "ReadWriteOnce" ]
+        accessModes: ["ReadWriteOnce"]
         resources:
           requests:
             storage: 20Gi
@@ -256,7 +262,7 @@ spec:
                         - primary
                 topologyKey: kubernetes.io/hostname
       initContainers:
-        - name: init_replica_basebackup
+        - name: init-replica-basebackup
           image: postgres:16-alpine@sha256:d81a967f6edec0b8e05085e6a9f4c396c0d64cf771d9f4851179781b0ff42c75
           env:
             - name: PGMASTER_HOST
@@ -286,6 +292,11 @@ spec:
       containers:
         - name: postgres
           image: postgres:16-alpine@sha256:d81a967f6edec0b8e05085e6a9f4c396c0d64cf771d9f4851179781b0ff42c75
+          args:
+            - "-c"
+            - "config_file=/etc/postgresql/postgresql.conf"
+            - "-c"
+            - "hba_file=/etc/postgresql/pg_hba.conf"
           env:
             - name: POSTGRES_USER
               value: "travelbrain"
@@ -334,7 +345,7 @@ spec:
               command:
                 - sh
                 - -c
-                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1 && [ "$(psql -U travelbrain -d travelbrain -h 127.0.0.1 -tA -c 'SELECT pg_is_in_recovery();')" = "f" ]
+                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1 && [ "$(psql -U travelbrain -d travelbrain -h 127.0.0.1 -tA -c 'SELECT pg_is_in_recovery();')" = "t" ]
             initialDelaySeconds: 15
             periodSeconds: 5
       volumes:
@@ -345,7 +356,7 @@ spec:
     - metadata:
         name: postgres-replica-data
       spec:
-        accessModes: [ "ReadWriteOnce" ]
+        accessModes: ["ReadWriteOnce"]
         resources:
           requests:
             storage: 20Gi

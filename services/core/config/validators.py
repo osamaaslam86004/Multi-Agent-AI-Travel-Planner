@@ -39,6 +39,10 @@ def _validate_production(settings: "Settings") -> None:
     errors = []
     if settings.app.debug:
         errors.append("APP_DEBUG cannot be True in production profile.")
+    if not settings.db.password or settings.db.password == "travelbrain_pg_pass_2026":
+        errors.append(
+            "POSTGRES_PASSWORD must be explicitly configured (and not a default) in production profile."
+        )
     # Role-aware validation: Workers do not require API auth secrets or RSA signing keys
     if not _is_worker_process():
         if "dev-jwt-key" in settings.auth.jwt_secret_key:

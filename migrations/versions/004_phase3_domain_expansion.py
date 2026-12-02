@@ -37,31 +37,33 @@ def upgrade() -> None:
     -- Trip Versions
     CREATE TABLE IF NOT EXISTS trip_versions (
         version_id VARCHAR(64) PRIMARY KEY,
-        trip_id VARCHAR(64) NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
+        trip_id VARCHAR(64) NOT NULL,
         tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
         version_number INT NOT NULL,
         snapshot_payload JSONB NOT NULL,
         change_summary TEXT,
         created_by VARCHAR(64) NOT NULL,
         created_at TIMESTAMPTZ DEFAULT NOW(),
-        UNIQUE(trip_id, version_number)
+        UNIQUE(trip_id, version_number),
+        FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
 
     -- Trip Collaborators
     CREATE TABLE IF NOT EXISTS trip_collaborators (
-        trip_id VARCHAR(64) NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
+        trip_id VARCHAR(64) NOT NULL,
         user_id VARCHAR(64) NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
         tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
         role VARCHAR(32) NOT NULL DEFAULT 'viewer',
         invited_by VARCHAR(64) NOT NULL,
         created_at TIMESTAMPTZ DEFAULT NOW(),
-        PRIMARY KEY (trip_id, user_id)
+        PRIMARY KEY (trip_id, user_id),
+        FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
 
     -- Itinerary Items
     CREATE TABLE IF NOT EXISTS itinerary_items (
         item_id VARCHAR(64) PRIMARY KEY,
-        trip_id VARCHAR(64) NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
+        trip_id VARCHAR(64) NOT NULL,
         tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
         day_number INT NOT NULL,
         sort_order INT NOT NULL,
@@ -78,13 +80,14 @@ def upgrade() -> None:
         booking_reference VARCHAR(128),
         metadata JSONB DEFAULT '{}'::jsonb,
         created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW()
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
 
     -- Budget Entries
     CREATE TABLE IF NOT EXISTS budget_entries (
         entry_id VARCHAR(64) PRIMARY KEY,
-        trip_id VARCHAR(64) NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
+        trip_id VARCHAR(64) NOT NULL,
         tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
         category VARCHAR(64) NOT NULL,
         allocated_amount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
@@ -92,7 +95,8 @@ def upgrade() -> None:
         currency VARCHAR(10) DEFAULT 'USD',
         notes TEXT,
         created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW()
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
 
     -- Saved Items
@@ -149,14 +153,15 @@ def upgrade() -> None:
     -- Provider Data Provenance
     CREATE TABLE IF NOT EXISTS provider_provenance (
         provenance_id VARCHAR(64) PRIMARY KEY,
-        trip_id VARCHAR(64) NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
+        trip_id VARCHAR(64) NOT NULL,
         tenant_id VARCHAR(64) NOT NULL DEFAULT 'default',
         provider_name VARCHAR(64) NOT NULL,
         domain VARCHAR(32) NOT NULL,
         fetch_status VARCHAR(32) NOT NULL,
         latency_ms DOUBLE PRECISION,
         raw_payload_hash VARCHAR(64),
-        fetched_at TIMESTAMPTZ DEFAULT NOW()
+        fetched_at TIMESTAMPTZ DEFAULT NOW(),
+        FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
     """)
 

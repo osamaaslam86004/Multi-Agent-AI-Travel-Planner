@@ -3,6 +3,7 @@ Database Domain Settings.
 """
 
 import os
+from urllib.parse import quote_plus
 
 from pydantic import Field
 
@@ -32,8 +33,17 @@ class DatabaseSettings(BaseDomainSettings):
     port: int = Field(default=5432, description="PostgreSQL port")
     db_name: str = Field(default="travelbrain", description="PostgreSQL database name")
     user: str = Field(default="travelbrain", description="PostgreSQL user")
-    password: str = Field(
-        default="travelbrain_pg_pass_2026", description="PostgreSQL password"
+    password: str = Field(default="", description="PostgreSQL password")
+    admin_user: str | None = Field(
+        default=None,
+        description="Dedicated BYPASSRLS admin/maintenance PostgreSQL user",
+    )
+    admin_password: str | None = Field(
+        default=None,
+        description="Dedicated BYPASSRLS admin/maintenance PostgreSQL password",
+    )
+    migration_user: str | None = Field(
+        default=None, description="PostgreSQL owner/migration user"
     )
     # Connection Pool Settings
     pool_min_size: int = Field(default=2, description="Minimum pool size")
@@ -81,20 +91,48 @@ class DatabaseSettings(BaseDomainSettings):
         default=False, description="Enable routing through PgBouncer connection pooler"
     )
 
+    def _build_dsn(
+        self,
+        host: str,
+        port: int,
+        db_name: str,
+        user: str | None = None,
+        password: str | None = None,
+    ) -> str:
+        u = quote_plus(user if user is not None else self.user)
+        p = quote_plus(password if password is not None else self.password)
+        return f"postgresql://{u}:{p}@{host}:{port}/{db_name}"
+
     @property
     def dsn(self) -> str:
-        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.db_name}"
+        return self._build_dsn(self.host, self.port, self.db_name)
+
+    @property
+    def admin_dsn(self) -> str:
+        return self._build_dsn(
+            self.host,
+            self.port,
+            self.db_name,
+            user=self.admin_user or self.user,
+            password=self.admin_password
+            if self.admin_password is not None
+            else self.password,
+        )
 
     @property
     def read_replica_dsn(self) -> str:
         if self.read_replica_host:
-            return f"postgresql://{self.user}:{self.password}@{self.read_replica_host}:{self.read_replica_port}/{self.db_name}"
+            return self._build_dsn(
+                self.read_replica_host, self.read_replica_port, self.db_name
+            )
         return self.dsn
 
     @property
     def pgbouncer_dsn(self) -> str:
         if self.pgbouncer_host:
-            return f"postgresql://{self.user}:{self.password}@{self.pgbouncer_host}:{self.pgbouncer_port}/{self.db_name}"
+            return self._build_dsn(
+                self.pgbouncer_host, self.pgbouncer_port, self.db_name
+            )
         return self.dsn
 
     @property
@@ -108,7 +146,9 @@ class DatabaseSettings(BaseDomainSettings):
         if self.replica_enabled and self.read_replica_host:
             return self.read_replica_dsn
         if self.use_pgbouncer and self.pgbouncer_host:
-            return f"postgresql://{self.user}:{self.password}@{self.pgbouncer_host}:{self.pgbouncer_port}/{self.db_name}_read"
+            return self._build_dsn(
+                self.pgbouncer_host, self.pgbouncer_port, f"{self.db_name}_read"
+            )
         return self.effective_write_dsn
 
     def get_service_pool_config(
@@ -146,6 +186,9 @@ class DatabaseSettings(BaseDomainSettings):
             "db_name": "POSTGRES_DB",
             "user": "POSTGRES_USER",
             "password": "POSTGRES_PASSWORD",
+            "admin_user": "POSTGRES_ADMIN_USER",
+            "admin_password": "POSTGRES_ADMIN_PASSWORD",
+            "migration_user": "POSTGRES_MIGRATION_USER",
             "pool_min_size": "POSTGRES_POOL_MIN",
             "pool_max_size": "POSTGRES_POOL_MAX",
             "pool_timeout_seconds": "POSTGRES_POOL_TIMEOUT",

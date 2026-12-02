@@ -46,6 +46,14 @@ class BarrierStateMachine:
         self.deadline_seconds = default_deadline_seconds
         self.deadline_zset = "barrier:deadlines"
 
+    @staticmethod
+    def _barrier_key(correlation_id: str, tenant_id: str = "default") -> str:
+        return f"tenant:{tenant_id}:barrier:{correlation_id}"
+
+    @staticmethod
+    def _deadline_member(correlation_id: str, tenant_id: str = "default") -> str:
+        return f"{tenant_id}:{correlation_id}"
+
     async def init_barrier(
         self,
         correlation_id: str,
@@ -54,14 +62,19 @@ class BarrierStateMachine:
         tenant_id: str = "default",
         deadline_seconds: float | None = None,
     ) -> None:
-        """Initialize barrier hash and register deadline score in ZSET."""
+        """Initialize barrier hash idempotently and register deadline score in ZSET."""
         if not self.redis:
+            return
+        barrier_key = self._barrier_key(correlation_id, tenant_id)
+        existing_status = await self.redis.hget(barrier_key, "status")
+        if existing_status in ("DONE", "SYNTHESIZING"):
             return
         timeout = deadline_seconds or self.deadline_seconds
         deadline_ts = time.time() + timeout
-        barrier_key = f"barrier:{correlation_id}"
+        created = await self.redis.hsetnx(barrier_key, "status", "GATHERING")
+        if not created and existing_status == "GATHERING":
+            return
         mapping = {
-            "status": "GATHERING",
             "user_query": user_query,
             "user_id": user_id,
             "tenant_id": tenant_id,
@@ -70,8 +83,10 @@ class BarrierStateMachine:
         }
         await self.redis.hset(barrier_key, mapping=mapping)
         await self.redis.expire(barrier_key, 3600)
-        # Register in deadline ZSET
-        await self.redis.zadd(self.deadline_zset, {correlation_id: deadline_ts})
+        await self.redis.zadd(
+            self.deadline_zset,
+            {self._deadline_member(correlation_id, tenant_id): deadline_ts},
+        )
 
     async def record_agent_result(
         self,
@@ -80,11 +95,12 @@ class BarrierStateMachine:
         results: str,
         source: str = "unknown",
         degraded: bool = False,
+        tenant_id: str = "default",
     ) -> None:
         """Records agent output into barrier hash."""
         if not self.redis:
             return
-        barrier_key = f"barrier:{correlation_id}"
+        barrier_key = self._barrier_key(correlation_id, tenant_id)
         mapping = {
             f"{domain}_results": results,
             f"{domain}_source": source,
@@ -94,7 +110,10 @@ class BarrierStateMachine:
         await self.redis.expire(barrier_key, 3600)
 
     async def try_claim_synthesis(
-        self, correlation_id: str, force_partial: bool = False
+        self,
+        correlation_id: str,
+        force_partial: bool = False,
+        tenant_id: str = "default",
     ) -> bool:
         """
         Atomically transition state from GATHERING -> SYNTHESIZING via Lua script.
@@ -102,7 +121,7 @@ class BarrierStateMachine:
         """
         if not self.redis:
             return True
-        barrier_key = f"barrier:{correlation_id}"
+        barrier_key = self._barrier_key(correlation_id, tenant_id)
         now_str = str(time.time())
         force_str = "true" if force_partial else "false"
         res = await self.redis.eval(
@@ -110,38 +129,58 @@ class BarrierStateMachine:
             2,
             barrier_key,
             self.deadline_zset,
-            correlation_id,
+            self._deadline_member(correlation_id, tenant_id),
             force_str,
             now_str,
         )
         return res == 1
 
-    async def get_barrier_data(self, correlation_id: str) -> dict[str, str]:
+    async def get_barrier_data(
+        self, correlation_id: str, tenant_id: str = "default"
+    ) -> dict[str, str]:
         """Returns full barrier state data."""
         if not self.redis:
             return {}
-        barrier_key = f"barrier:{correlation_id}"
-        return await self.redis.hgetall(barrier_key)
+        barrier_key = self._barrier_key(correlation_id, tenant_id)
+        data = await self.redis.hgetall(barrier_key)
+        if not data:
+            data = await self.redis.hgetall(f"barrier:{correlation_id}")
+        return data
 
-    async def check_expired_barriers(self) -> list[str]:
+    async def check_expired_barriers(self) -> list[tuple[str, str]]:
         """
         Janitor scan: finds barriers whose deadline_ts score <= current_time,
-        marks missing agent domains as degraded, and returns list of correlation_ids ready for partial synthesis.
+        marks missing agent domains as degraded, and returns list of (tenant_id, correlation_id) ready for synthesis.
+        Also recovers stale SYNTHESIZING barriers stuck > 60s.
         """
         if not self.redis:
             return []
         now = time.time()
-        expired_cids = await self.redis.zrangebyscore(
+        expired_members = await self.redis.zrangebyscore(
             self.deadline_zset, min=0, max=now
         )
-        ready_for_synthesis: list[str] = []
-        for cid in expired_cids:
-            barrier_key = f"barrier:{cid}"
+        ready_for_synthesis: list[tuple[str, str]] = []
+        for member in expired_members:
+            if ":" in member:
+                tenant_id, cid = member.split(":", 1)
+            else:
+                tenant_id, cid = "default", member
+            barrier_key = self._barrier_key(cid, tenant_id)
             data = await self.redis.hgetall(barrier_key)
-            if not data or data.get("status") != "GATHERING":
-                await self.redis.zrem(self.deadline_zset, cid)
+            if not data:
+                await self.redis.zrem(self.deadline_zset, member)
                 continue
-            # Fill missing agent domains with degraded fallback markers
+            status = data.get("status")
+            if status == "SYNTHESIZING":
+                started = float(data.get("synthesis_started_at") or 0)
+                if now - started > 60.0:
+                    await self.redis.hset(barrier_key, "status", "GATHERING")
+                    status = "GATHERING"
+                else:
+                    continue
+            if status != "GATHERING":
+                await self.redis.zrem(self.deadline_zset, member)
+                continue
             updates = {}
             if "flight_results" not in data:
                 updates["flight_results"] = (
@@ -161,19 +200,22 @@ class BarrierStateMachine:
                 updates["weather_source"] = "timeout_fallback"
             if updates:
                 await self.redis.hset(barrier_key, mapping=updates)
-            # Try claiming synthesis for partial generation
-            claimed = await self.try_claim_synthesis(cid, force_partial=True)
+            claimed = await self.try_claim_synthesis(
+                cid, force_partial=True, tenant_id=tenant_id
+            )
             if claimed:
                 logger.warning(
                     f"Janitor triggered partial synthesis for timed-out trip '{cid}'"
                 )
-                ready_for_synthesis.append(cid)
+                ready_for_synthesis.append((tenant_id, cid))
         return ready_for_synthesis
 
-    async def mark_done(self, correlation_id: str) -> None:
+    async def mark_done(self, correlation_id: str, tenant_id: str = "default") -> None:
         """Marks barrier status as DONE and cleans up deadline ZSET."""
         if not self.redis:
             return
-        barrier_key = f"barrier:{correlation_id}"
+        barrier_key = self._barrier_key(correlation_id, tenant_id)
         await self.redis.hset(barrier_key, "status", "DONE")
-        await self.redis.zrem(self.deadline_zset, correlation_id)
+        await self.redis.zrem(
+            self.deadline_zset, self._deadline_member(correlation_id, tenant_id)
+        )

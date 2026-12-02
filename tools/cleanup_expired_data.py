@@ -10,10 +10,13 @@ import argparse
 import asyncio
 import json
 import logging
+import os
+import sys
 from datetime import UTC, datetime
 from typing import Any
 
 from services.common.db import (
+    close_db_pool,
     db_archive_expired_trips,
     db_purge_expired_outbox,
     db_purge_expired_trip_events,
@@ -30,14 +33,16 @@ logger = logging.getLogger("tools.cleanup_expired_data")
 # Recommended TTL policies (in seconds) for transient Redis keys
 REDIS_TTL_RULES = [
     ("session:*", 86400),  # 24 hours
-    ("barrier:*", 3600),  # 1 hour
-    ("trip:events:*", 86400),  # 24 hours
+    ("tenant:*:barrier:*", 3600),  # 1 hour
+    ("barrier:cor_*", 3600),  # 1 hour (legacy)
+    ("tenant:*:trip:events:*", 86400),  # 24 hours
+    ("trip:events:*", 86400),  # 24 hours (legacy)
+    ("ratelimit:*", 3600),  # 1 hour
     ("rate_limit:*", 3600),  # 1 hour
     ("rl:*", 3600),  # 1 hour
-    ("flight:cache:*", 604800),  # 7 days
-    ("hotel:cache:*", 604800),  # 7 days
-    ("weather:cache:*", 604800),  # 7 days
+    ("*:cache:*", 604800),  # 7 days
 ]
+EXCLUDED_REDIS_KEYS = frozenset({"barrier:deadlines"})
 
 
 async def audit_and_enforce_redis_ttls(
@@ -59,6 +64,8 @@ async def audit_and_enforce_redis_ttls(
                     cursor=cursor, match=pattern, count=100
                 )
                 for k in keys:
+                    if k in EXCLUDED_REDIS_KEYS or str(k).endswith(":deadlines"):
+                        continue
                     results["keys_scanned"] += 1
                     ttl = await redis_client.ttl(k)
                     if ttl == -1:  # Key exists with no TTL
@@ -102,60 +109,54 @@ async def run_data_cleanup(
         "trips_archived": 0,
         "accounts_scavenged": 0,
         "redis_metrics": {"keys_scanned": 0, "keys_updated": 0},
+        "errors": [],
     }
-    if dry_run:
-        logger.info("[DRY-RUN] Simulating data retention and cleanup policies...")
-        await init_db_pool()
-        try:
-            metrics["outbox_purged"] = await db_purge_expired_outbox(
-                days=outbox_days, dry_run=True
-            )
-            metrics["events_purged"] = await db_purge_expired_trip_events(
-                days=event_days, dry_run=True
-            )
-            metrics["trips_archived"] = await db_archive_expired_trips(
-                active_years=trip_years, dry_run=True
-            )
-            metrics["accounts_scavenged"] = await db_purge_hard_deleted_accounts(
-                dry_run=True
-            )
-        except (OSError, RuntimeError, TimeoutError, ValueError, AttributeError) as exc:
-            logger.error(f"[DRY-RUN] Database retention count estimation error: {exc}")
+    await init_db_pool()
+    try:
+        steps = [
+            (
+                "outbox_purged",
+                db_purge_expired_outbox(days=outbox_days, dry_run=dry_run),
+            ),
+            (
+                "events_purged",
+                db_purge_expired_trip_events(days=event_days, dry_run=dry_run),
+            ),
+            (
+                "trips_archived",
+                db_archive_expired_trips(active_years=trip_years, dry_run=dry_run),
+            ),
+            ("accounts_scavenged", db_purge_hard_deleted_accounts(dry_run=dry_run)),
+        ]
+        for key, coro in steps:
+            try:
+                metrics[key] = await coro
+            except Exception as exc:
+                logger.error(f"Database retention step '{key}' failed: {exc}")
+                metrics["errors"].append(f"{key}: {exc}")
         r_client = await get_redis_client()
         metrics["redis_metrics"] = await audit_and_enforce_redis_ttls(
-            r_client, dry_run=True
+            r_client, dry_run=dry_run
         )
-        return metrics
-    # 1. Initialize DB pool
-    await init_db_pool()
-    # 2. Execute DB purge & archival policies
-    try:
-        metrics["outbox_purged"] = await db_purge_expired_outbox(days=outbox_days)
-        logger.info(
-            f"Purged {metrics['outbox_purged']} processed outbox records older than {outbox_days} days."
-        )
-        metrics["events_purged"] = await db_purge_expired_trip_events(days=event_days)
-        logger.info(
-            f"Purged {metrics['events_purged']} transient trip events older than {event_days} days."
-        )
-        metrics["trips_archived"] = await db_archive_expired_trips(
-            active_years=trip_years
-        )
-        logger.info(
-            f"Archived {metrics['trips_archived']} completed trips older than {trip_years} years."
-        )
-        metrics["accounts_scavenged"] = await db_purge_hard_deleted_accounts()
-        logger.info(
-            f"Scavenged & anonymized {metrics['accounts_scavenged']} soft-deleted accounts past grace period."
-        )
-    except (OSError, RuntimeError, TimeoutError, ValueError, AttributeError) as exc:
-        logger.error(f"Database retention cleanup error: {exc}")
-    # 3. Redis TTL audit & enforcement
-    r_client = await get_redis_client()
-    metrics["redis_metrics"] = await audit_and_enforce_redis_ttls(
-        r_client, dry_run=False
-    )
-    logger.info("Data cleanup and retention run completed successfully.")
+        cache_url = os.getenv("REDIS_CACHE_URL")
+        if cache_url:
+            try:
+                import redis.asyncio as aioredis
+
+                c_client = aioredis.from_url(cache_url, decode_responses=True)
+                c_metrics = await audit_and_enforce_redis_ttls(
+                    c_client, dry_run=dry_run
+                )
+                for mk in ("keys_scanned", "keys_updated", "dry_run_keys"):
+                    metrics["redis_metrics"][mk] = metrics["redis_metrics"].get(
+                        mk, 0
+                    ) + c_metrics.get(mk, 0)
+                await c_client.aclose()
+            except Exception as exc:
+                logger.warning(f"Cache Redis TTL audit skipped: {exc}")
+    finally:
+        await close_db_pool()
+    logger.info("Data cleanup and retention run completed.")
     return metrics
 
 
@@ -196,6 +197,8 @@ def main():
         )
     )
     print(json.dumps(metrics, indent=2))
+    if metrics.get("errors"):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

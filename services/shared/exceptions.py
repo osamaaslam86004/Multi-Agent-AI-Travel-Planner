@@ -64,7 +64,7 @@ class ServiceUnavailableError(TravelBrainError):
     def __init__(
         self, message: str = "Service unavailable", code: str = "SERVICE_UNAVAILABLE"
     ):
-        super().__init__(message, code=code, status_code=530)
+        super().__init__(message, code=code, status_code=503)
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -81,7 +81,12 @@ def register_exception_handlers(app: FastAPI) -> None:
             details=exc.details,
             meta={"path": request.url.path},
         )
-        return JSONResponse(status_code=exc.status_code, content=envelope.model_dump())
+        headers = {"Retry-After": "5"} if exc.status_code == 503 else None
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=envelope.model_dump(),
+            headers=headers,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(

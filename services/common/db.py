@@ -4,9 +4,11 @@ and transactional operations for trips, append-only event audit, LLM usage ledge
 and Phase 2 identity schema persistence.
 """
 
+import asyncio
 import contextlib
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
@@ -14,6 +16,7 @@ from typing import Any
 
 try:
     import psycopg
+    from psycopg import sql as psycopg_sql
 
     # import psycopg_pool
     from psycopg_pool import AsyncConnectionPool
@@ -22,15 +25,20 @@ try:
     _PSYCOPG_ERRORS = (psycopg.Error, PoolTimeout)
 except ImportError:
     psycopg = None
+    psycopg_sql = None
     psycopg_pool = None
     AsyncConnectionPool = None
     PoolTimeout = Exception
     _PSYCOPG_ERRORS = ()
 from services.core.config import get_settings
+from services.shared.exceptions import ServiceUnavailableError
 
 
-class DatabasePoolExhaustedError(Exception):
+class DatabasePoolExhaustedError(ServiceUnavailableError):
     """Raised when the database connection pool is exhausted or times out."""
+
+    def __init__(self, message: str = "Database connection pool exhausted"):
+        super().__init__(message=message, code="DB_POOL_EXHAUSTED")
 
 
 logger = logging.getLogger("travelbrain.db")
@@ -49,7 +57,11 @@ _DB_ERRORS: tuple[type[Exception], ...] = _PSYCOPG_ERRORS + (
 )
 _write_pool: Any = None
 _read_pool: Any = None
+_admin_pool: Any = None
 _pool: Any = None
+_pool_lock = asyncio.Lock()
+_active_service_name: str | None = None
+_replica_lag_cache: dict[str, Any] = {"ts": 0.0, "healthy": True}
 _in_memory_db: dict[str, Any] = {
     "trips": {},
     "trip_events": [],
@@ -300,19 +312,31 @@ async def init_identity_schema(conn: Any) -> None:
         updated_at TIMESTAMPTZ DEFAULT NOW()
     );
     CREATE TABLE IF NOT EXISTS verified_domains (
-        domain VARCHAR(255) PRIMARY KEY,
         org_id VARCHAR(64) NOT NULL REFERENCES orgs(org_id) ON DELETE CASCADE,
+        domain VARCHAR(255) NOT NULL,
         verification_token VARCHAR(128) NOT NULL,
         verified BOOLEAN DEFAULT FALSE,
         verified_at TIMESTAMPTZ,
-        created_at TIMESTAMPTZ DEFAULT NOW()
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (org_id, domain)
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_verified_domains_global_verified
+        ON verified_domains(domain) WHERE verified = TRUE;
     CREATE TABLE IF NOT EXISTS deletion_cancellation_tokens (
         token_hash VARCHAR(128) PRIMARY KEY,
         user_id VARCHAR(64) NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
         expires_at TIMESTAMPTZ NOT NULL,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
+    CREATE OR REPLACE FUNCTION set_tenant_context(p_tenant_id VARCHAR(64))
+    RETURNS void AS $$
+    BEGIN
+        IF p_tenant_id IS NULL OR trim(p_tenant_id) = '' THEN
+            RAISE EXCEPTION 'Tenant context cannot be null or empty';
+        END IF;
+        PERFORM set_config('app.current_tenant_id', trim(p_tenant_id), true);
+    END;
+    $$ LANGUAGE plpgsql;
     CREATE INDEX IF NOT EXISTS idx_user_profiles_lower_email ON user_profiles (LOWER(email));
     CREATE INDEX IF NOT EXISTS idx_login_history_user_ts ON login_history (user_id, timestamp DESC);
     CREATE INDEX IF NOT EXISTS idx_federated_identities_user ON federated_identities (user_id);
@@ -335,96 +359,192 @@ async def init_identity_schema(conn: Any) -> None:
 
 
 async def init_db_pool(service_name: str | None = None, replica: bool = False) -> Any:
-    global _write_pool, _read_pool, _pool
+    global _write_pool, _read_pool, _pool, _active_service_name
+    if service_name:
+        _active_service_name = service_name
+    effective_svc = service_name or _active_service_name
     db_cfg = _get_db_settings()
     app_cfg = get_settings().app
     env = app_cfg.environment.lower()
-    pool_cfg = db_cfg.get_service_pool_config(service_name)
+    pool_cfg = db_cfg.get_service_pool_config(effective_svc)
     allow_fallback = env == "development" and db_cfg.allow_dev_fallback
-    if replica:
-        if _read_pool is not None:
-            return _read_pool
-        if not db_cfg.replica_enabled or db_cfg.read_replica_host is None:
-            if db_cfg.replica_fallback_to_primary:
-                logger.info(
-                    f"Read replica not configured or disabled for service '{service_name or 'default'}'. "
-                    f"Falling back to primary write pool."
-                )
-                return await init_db_pool(service_name=service_name, replica=False)
-            else:
-                if not allow_fallback:
-                    raise RuntimeError(
-                        "Read replica required but not configured and fallback to primary disabled."
+    async with _pool_lock:
+        if replica:
+            if _read_pool is not None:
+                return _read_pool
+            if not db_cfg.replica_enabled or db_cfg.read_replica_host is None:
+                if db_cfg.replica_fallback_to_primary:
+                    logger.info(
+                        f"Read replica not configured or disabled for service '{effective_svc or 'default'}'. "
+                        f"Falling back to primary write pool."
                     )
-                return None
-    else:
-        if _write_pool is not None:
+                    replica = False
+                else:
+                    if not allow_fallback:
+                        raise ServiceUnavailableError(
+                            "Read replica required but not configured and fallback to primary disabled."
+                        )
+                    return None
+        if not replica and _write_pool is not None:
             return _write_pool
-    if psycopg is None or AsyncConnectionPool is None:
-        if not allow_fallback:
-            raise RuntimeError(
-                "PostgreSQL driver unavailable; fail-closed persistence required in staging/production."
+        if psycopg is None or AsyncConnectionPool is None:
+            if not allow_fallback:
+                raise ServiceUnavailableError(
+                    "PostgreSQL driver unavailable; fail-closed persistence required in staging/production."
+                )
+            return None
+        pool_inst = None
+        try:
+            conn_str = (
+                db_cfg.effective_read_dsn if replica else db_cfg.effective_write_dsn
             )
-        return None
+            pool_kwargs = {"prepare_threshold": None} if db_cfg.use_pgbouncer else None
+            pool_inst = AsyncConnectionPool(
+                conninfo=conn_str,
+                min_size=int(pool_cfg["pool_min_size"]),
+                max_size=int(pool_cfg["pool_max_size"]),
+                timeout=float(pool_cfg["pool_timeout_seconds"]),
+                kwargs=pool_kwargs,
+                open=False,
+            )
+            try:
+                await pool_inst.open(
+                    wait=True, timeout=float(pool_cfg["pool_timeout_seconds"])
+                )
+            except PoolTimeout as exc:
+                raise DatabasePoolExhaustedError(
+                    f"PostgreSQL connection pool acquisition timeout ({'read-replica' if replica else 'primary'})"
+                ) from exc
+            async with pool_inst.connection(
+                timeout=float(pool_cfg["pool_timeout_seconds"])
+            ) as conn:
+                await conn.execute("SELECT 1;")
+                if not replica:
+                    await init_identity_schema(conn)
+            if replica:
+                _read_pool = pool_inst
+                logger.info(
+                    f"Initialized Postgres READ replica connection pool for service '{effective_svc or 'default'}' "
+                    f"(min={pool_cfg['pool_min_size']}, max={pool_cfg['pool_max_size']}, "
+                    f"timeout={pool_cfg['pool_timeout_seconds']}s)."
+                )
+            else:
+                _write_pool = pool_inst
+                _pool = pool_inst
+                logger.info(
+                    f"Initialized Postgres PRIMARY connection pool for service '{effective_svc or 'default'}' "
+                    f"(min={pool_cfg['pool_min_size']}, max={pool_cfg['pool_max_size']}, "
+                    f"timeout={pool_cfg['pool_timeout_seconds']}s)."
+                )
+            try:
+                from services.core.lifecycle.teardown import get_teardown_registry
+
+                get_teardown_registry().register("db_pool", close_db_pool)
+            except Exception:
+                pass
+            return pool_inst
+        except DatabasePoolExhaustedError:
+            if pool_inst is not None:
+                try:
+                    await pool_inst.close()
+                except Exception:
+                    pass
+            raise
+        except Exception as exc:
+            if pool_inst is not None:
+                try:
+                    await pool_inst.close()
+                except Exception:
+                    pass
+            if replica and db_cfg.replica_fallback_to_primary:
+                logger.warning(
+                    f"Read replica pool initialization failed: {exc}. Explicitly falling back to primary write pool."
+                )
+                return await _init_primary_pool_unlocked(
+                    effective_svc, db_cfg, pool_cfg, env, allow_fallback
+                )
+            if not allow_fallback:
+                logger.exception(
+                    "PostgreSQL pool initialization failed; refusing fallback in environment '%s'",
+                    env,
+                )
+                raise ServiceUnavailableError(
+                    f"PostgreSQL unavailable; fail-closed persistence required in environment '{env}'."
+                ) from exc
+            logger.warning(
+                "Postgres pool initialization failed: %s. Controlled development-only memory fallback active.",
+                exc,
+            )
+            return None
+
+
+async def _init_primary_pool_unlocked(
+    effective_svc: str | None,
+    db_cfg: Any,
+    pool_cfg: dict[str, Any],
+    env: str,
+    allow_fallback: bool,
+) -> Any:
+    global _write_pool, _pool
+    if _write_pool is not None:
+        return _write_pool
+    pool_inst = None
     try:
-        conn_str = db_cfg.effective_read_dsn if replica else db_cfg.effective_write_dsn
+        pool_kwargs = {"prepare_threshold": None} if db_cfg.use_pgbouncer else None
         pool_inst = AsyncConnectionPool(
-            conninfo=conn_str,
+            conninfo=db_cfg.effective_write_dsn,
             min_size=int(pool_cfg["pool_min_size"]),
             max_size=int(pool_cfg["pool_max_size"]),
             timeout=float(pool_cfg["pool_timeout_seconds"]),
+            kwargs=pool_kwargs,
             open=False,
         )
-        try:
-            await pool_inst.open()
-        except PoolTimeout as exc:
-            raise DatabasePoolExhaustedError(
-                f"PostgreSQL connection pool acquisition timeout ({'read-replica' if replica else 'primary'})"
-            ) from exc
-        if replica:
-            _read_pool = pool_inst
-            logger.info(
-                f"Initialized Postgres READ replica connection pool for service '{service_name or 'default'}' "
-                f"(min={pool_cfg['pool_min_size']}, max={pool_cfg['pool_max_size']}, "
-                f"timeout={pool_cfg['pool_timeout_seconds']}s)."
-            )
-        else:
-            _write_pool = pool_inst
-            _pool = pool_inst
-            logger.info(
-                f"Initialized Postgres PRIMARY connection pool for service '{service_name or 'default'}' "
-                f"(min={pool_cfg['pool_min_size']}, max={pool_cfg['pool_max_size']}, "
-                f"timeout={pool_cfg['pool_timeout_seconds']}s)."
-            )
-            async with pool_inst.connection() as conn:
-                await init_identity_schema(conn)
+        await pool_inst.open(wait=True, timeout=float(pool_cfg["pool_timeout_seconds"]))
+        async with pool_inst.connection(
+            timeout=float(pool_cfg["pool_timeout_seconds"])
+        ) as conn:
+            await conn.execute("SELECT 1;")
+            await init_identity_schema(conn)
+        _write_pool = pool_inst
+        _pool = pool_inst
         return pool_inst
-    except DatabasePoolExhaustedError:
-        raise
     except Exception as exc:
-        if replica and db_cfg.replica_fallback_to_primary:
-            logger.warning(
-                f"Read replica pool initialization failed: {exc}. Explicitly falling back to primary write pool."
-            )
-            return await init_db_pool(service_name=service_name, replica=False)
+        if pool_inst is not None:
+            try:
+                await pool_inst.close()
+            except Exception:
+                pass
         if not allow_fallback:
-            logger.exception(
-                "PostgreSQL pool initialization failed; refusing fallback in environment '%s'",
-                env,
-            )
-            raise RuntimeError(
+            raise ServiceUnavailableError(
                 f"PostgreSQL unavailable; fail-closed persistence required in environment '{env}'."
             ) from exc
-        logger.warning(
-            "Postgres pool initialization failed: %s. Controlled development-only memory fallback active.",
-            exc,
-        )
         return None
 
 
+async def init_admin_pool(service_name: str | None = None) -> Any:
+    global _admin_pool
+    db_cfg = _get_db_settings()
+    if not db_cfg.admin_user:
+        return await init_db_pool(service_name=service_name, replica=False)
+    if _admin_pool is not None:
+        return _admin_pool
+    pool_cfg = db_cfg.get_service_pool_config(service_name or _active_service_name)
+    pool_inst = AsyncConnectionPool(
+        conninfo=db_cfg.admin_dsn,
+        min_size=1,
+        max_size=int(pool_cfg["pool_max_size"]),
+        timeout=float(pool_cfg["pool_timeout_seconds"]),
+        kwargs={"prepare_threshold": None} if db_cfg.use_pgbouncer else None,
+        open=False,
+    )
+    await pool_inst.open(wait=True, timeout=float(pool_cfg["pool_timeout_seconds"]))
+    _admin_pool = pool_inst
+    return _admin_pool
+
+
 async def close_db_pool() -> None:
-    global _write_pool, _read_pool, _pool
-    for p in (_write_pool, _read_pool):
+    global _write_pool, _read_pool, _admin_pool, _pool
+    for p in (_write_pool, _read_pool, _admin_pool):
         if p is not None:
             try:
                 await p.close()
@@ -432,12 +552,29 @@ async def close_db_pool() -> None:
                 logger.debug(f"Error closing Postgres pool: {exc}")
     _write_pool = None
     _read_pool = None
+    _admin_pool = None
     _pool = None
+
+
+async def _is_replica_lag_acceptable(service_name: str | None = None) -> bool:
+    now = time.time()
+    if now - _replica_lag_cache["ts"] < 10.0:
+        return bool(_replica_lag_cache["healthy"])
+    db_cfg = _get_db_settings()
+    try:
+        res = await db_replication_lag_check(service_name=service_name)
+        lag = res.get("lag_seconds")
+        healthy = lag is None or float(lag) <= float(db_cfg.replica_max_lag_seconds)
+    except Exception:
+        healthy = False
+    _replica_lag_cache["ts"] = now
+    _replica_lag_cache["healthy"] = healthy
+    return healthy
 
 
 @contextlib.asynccontextmanager
 async def get_tenant_conn(
-    tenant_id: str = "default",
+    tenant_id: str,
     isolation_level: str | None = None,
     replica: bool = False,
     service_name: str | None = None,
@@ -445,43 +582,39 @@ async def get_tenant_conn(
     if not tenant_id or not str(tenant_id).strip():
         raise ValueError("Tenant context cannot be null or empty")
     clean_tenant_id = str(tenant_id).strip()
+    db_cfg = _get_db_settings()
+    use_replica = replica
+    if use_replica and db_cfg.replica_enabled and db_cfg.read_replica_host:
+        if not await _is_replica_lag_acceptable(service_name):
+            use_replica = False
     try:
-        pool = await init_db_pool(service_name=service_name, replica=replica)
+        pool = await init_db_pool(service_name=service_name, replica=use_replica)
     except (*_DB_ERRORS, TimeoutError) as exc:
-        logger.warning(f"Database Unavailable: {exc}")
-        raise
+        if use_replica and db_cfg.replica_fallback_to_primary:
+            logger.warning(f"Replica pool failed ({exc}); falling back to primary.")
+            pool = await init_db_pool(service_name=service_name, replica=False)
+        else:
+            logger.warning(f"Database Unavailable: {exc}")
+            raise ServiceUnavailableError(f"Database unavailable: {exc}") from exc
     if pool is None:
         yield None
         return
-    db_cfg = _get_db_settings()
-    pool_cfg = db_cfg.get_service_pool_config(service_name)
+    pool_cfg = db_cfg.get_service_pool_config(service_name or _active_service_name)
     conn_timeout = float(pool_cfg["pool_timeout_seconds"])
     try:
-        async with (
-            pool.connection(timeout=conn_timeout) as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
-            stmt_ms = int(pool_cfg["statement_timeout_ms"])
-            if stmt_ms > 0:
-                await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
-            try:
-                await cur.execute("SAVEPOINT tenant_ctx_sp;")
-                await cur.execute("SELECT set_tenant_context(%s);", (clean_tenant_id,))
-                await cur.execute("RELEASE SAVEPOINT tenant_ctx_sp;")
-            except (
-                *_DB_ERRORS,
-                RuntimeError,
-                ValueError,
-                TypeError,
-                OSError,
-                AttributeError,
-                TimeoutError,
-            ):
-                await cur.execute("ROLLBACK TO SAVEPOINT tenant_ctx_sp;")
-                await cur.execute(
-                    "SET LOCAL app.current_tenant_id = %s;", (clean_tenant_id,)
-                )
+        conn_cm = pool.connection(timeout=conn_timeout)
+        conn = await conn_cm.__aenter__()
+    except PoolTimeout as exc:
+        if use_replica and db_cfg.replica_fallback_to_primary:
+            pool = await init_db_pool(service_name=service_name, replica=False)
+            conn_cm = pool.connection(timeout=conn_timeout)
+            conn = await conn_cm.__aenter__()
+        else:
+            raise DatabasePoolExhaustedError(
+                "Database connection pool exhausted"
+            ) from exc
+    try:
+        async with conn.transaction(), conn.cursor() as cur:
             if isolation_level:
                 iso_clean = isolation_level.upper().strip()
                 if iso_clean in (
@@ -490,22 +623,21 @@ async def get_tenant_conn(
                     "SERIALIZABLE",
                 ):
                     await cur.execute(f"SET TRANSACTION ISOLATION LEVEL {iso_clean};")
+            stmt_ms = int(pool_cfg["statement_timeout_ms"])
+            if stmt_ms > 0:
+                await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
+            await cur.execute(
+                "SELECT set_config('app.current_tenant_id', %s, true);",
+                (clean_tenant_id,),
+            )
             yield conn
-    except Exception as exc:
-        if (
-            (PoolTimeout is not Exception and isinstance(exc, PoolTimeout))
-            or "timeout" in str(exc).lower()
-            or "exhausted" in str(exc).lower()
-        ):
-            raise DatabasePoolExhaustedError(
-                "Database connection pool exhausted"
-            ) from exc
-        raise
+    finally:
+        await conn_cm.__aexit__(None, None, None)
 
 
 @contextlib.asynccontextmanager
 async def get_db_connection(
-    tenant_id: str = "default",
+    tenant_id: str,
     isolation_level: str = "READ COMMITTED",
     replica: bool = False,
     service_name: str | None = None,
@@ -521,39 +653,38 @@ async def get_db_connection(
 
 
 @contextlib.asynccontextmanager
-async def get_admin_conn(service_name: str | None = None) -> AsyncGenerator[Any, None]:
+async def get_admin_conn(
+    service_name: str | None = None, statement_timeout_ms: int | None = None
+) -> AsyncGenerator[Any, None]:
     """Context manager for administrative operations requiring cross-tenant database access."""
     try:
-        pool = await init_db_pool(service_name=service_name)
+        pool = await init_admin_pool(service_name=service_name)
     except (*_DB_ERRORS, TimeoutError) as exc:
         logger.warning(f"Database Unavailable for Admin Context: {exc}")
-        raise
+        raise ServiceUnavailableError(f"Database unavailable: {exc}") from exc
     if pool is None:
         yield None
         return
     db_cfg = _get_db_settings()
-    pool_cfg = db_cfg.get_service_pool_config(service_name)
+    pool_cfg = db_cfg.get_service_pool_config(service_name or _active_service_name)
     conn_timeout = float(pool_cfg["pool_timeout_seconds"])
     try:
-        async with (
-            pool.connection(timeout=conn_timeout) as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
-            stmt_ms = int(pool_cfg["statement_timeout_ms"])
+        conn_cm = pool.connection(timeout=conn_timeout)
+        conn = await conn_cm.__aenter__()
+    except PoolTimeout as exc:
+        raise DatabasePoolExhaustedError("Database connection pool exhausted") from exc
+    try:
+        async with conn.transaction(), conn.cursor() as cur:
+            stmt_ms = (
+                statement_timeout_ms
+                if statement_timeout_ms is not None
+                else int(pool_cfg["statement_timeout_ms"])
+            )
             if stmt_ms > 0:
                 await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
             yield conn
-    except Exception as exc:
-        if (
-            (PoolTimeout is not Exception and isinstance(exc, PoolTimeout))
-            or "timeout" in str(exc).lower()
-            or "exhausted" in str(exc).lower()
-        ):
-            raise DatabasePoolExhaustedError(
-                "Database connection pool exhausted"
-            ) from exc
-        raise
+    finally:
+        await conn_cm.__aexit__(None, None, None)
 
 
 async def db_health_check(
@@ -725,14 +856,15 @@ async def db_get_user_by_email(
     email_clean = email.lower().strip()
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id or "default") as conn:
+        conn_ctx = get_tenant_conn(tenant_id) if tenant_id else get_admin_conn()
+        async with conn_ctx as conn:
             if conn:
                 async with conn.cursor() as cur:
                     if tenant_id:
                         await cur.execute(
                             "SELECT user_id, tenant_id, org_id, email, display_name, avatar_url, bio, timezone, "
                             "preferred_currency, status, roles, email_verified, mfa_enabled, deletion_requested_at, deletion_scheduled_at, created_at, updated_at "
-                            "FROM user_profiles WHERE LOWER(email) = %s AND (tenant_id = %s OR tenant_id = 'default');",
+                            "FROM user_profiles WHERE LOWER(email) = %s AND tenant_id = %s;",
                             (email_clean, tenant_id),
                         )
                     else:
@@ -768,7 +900,7 @@ async def db_get_user_by_email(
                     return None
     for u in _in_memory_db["user_profiles"].values():
         if u.get("email", "").lower() == email_clean:
-            if tenant_id and u.get("tenant_id") not in (tenant_id, "default"):
+            if tenant_id and u.get("tenant_id") != tenant_id:
                 continue
             return u
     return None
@@ -779,7 +911,8 @@ async def db_get_user_by_id(
 ) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id or "default") as conn:
+        conn_ctx = get_tenant_conn(tenant_id) if tenant_id else get_admin_conn()
+        async with conn_ctx as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -843,7 +976,7 @@ async def db_upsert_user_profile(user_dict: dict[str, Any]) -> None:
                         "display_name = EXCLUDED.display_name, avatar_url = EXCLUDED.avatar_url, bio = EXCLUDED.bio, "
                         "timezone = EXCLUDED.timezone, preferred_currency = EXCLUDED.preferred_currency, status = EXCLUDED.status, "
                         "roles = EXCLUDED.roles, email_verified = EXCLUDED.email_verified, mfa_enabled = EXCLUDED.mfa_enabled, "
-                        "org_id = COALESCE(EXCLUDED.org_id, user_profiles.org_id), tenant_id = EXCLUDED.tenant_id, deletion_requested_at = COALESCE(EXCLUDED.deletion_requested_at, user_profiles.deletion_requested_at), deletion_scheduled_at = COALESCE(EXCLUDED.deletion_scheduled_at, user_profiles.deletion_scheduled_at), "
+                        "org_id = COALESCE(EXCLUDED.org_id, user_profiles.org_id), tenant_id = EXCLUDED.tenant_id, deletion_requested_at = EXCLUDED.deletion_requested_at, deletion_scheduled_at = EXCLUDED.deletion_scheduled_at, "
                         "updated_at = NOW();",
                         (
                             user_id,
@@ -1611,18 +1744,27 @@ async def db_save_delegated_permission(delegation_dict: dict[str, Any]) -> str:
 async def db_save_trip_share(share_dict: dict[str, Any]) -> str:
     share_id = share_dict.get("id") or f"share_{uuid.uuid4().hex[:12]}"
     share_dict["id"] = share_id
+    raw_trip_id = share_dict["trip_id"]
+    normalized_trip_id = (
+        raw_trip_id if raw_trip_id.startswith("trip_") else f"trip_{raw_trip_id}"
+    )
+    tenant_id = share_dict.get("tenant_id")
+    if not tenant_id:
+        raise ValueError("tenant_id is required when saving a trip share")
+    share_dict["trip_id"] = normalized_trip_id
     pool = await init_db_pool()
     if pool is not None:
-        async with get_admin_conn() as conn:
+        async with get_tenant_conn(tenant_id) as conn:
             if conn:
-                async with conn.transaction(), conn.cursor() as cur:
+                async with conn.cursor() as cur:
                     await cur.execute(
-                        "INSERT INTO trip_shares (id, trip_id, owner_id, grantee_id, permission_level, expires_at) "
-                        "VALUES (%s, %s, %s, %s, %s, %s) "
+                        "INSERT INTO trip_shares (id, trip_id, tenant_id, owner_id, grantee_id, permission_level, expires_at) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
                         "ON CONFLICT (trip_id, grantee_id) DO UPDATE SET permission_level = EXCLUDED.permission_level, expires_at = EXCLUDED.expires_at;",
                         (
                             share_id,
-                            share_dict["trip_id"],
+                            normalized_trip_id,
+                            tenant_id,
                             share_dict["owner_id"],
                             share_dict["grantee_id"],
                             share_dict.get("permission_level", "read"),
@@ -1713,6 +1855,9 @@ async def db_can_access_trip(
         return False
     if trip.get("user_id") == user_id:
         return True
+    canonical_trip_id = trip.get("trip_id") or (
+        trip_id if trip_id.startswith("trip_") else f"trip_{trip_id}"
+    )
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -1720,7 +1865,7 @@ async def db_can_access_trip(
                 async with conn.cursor() as cur:
                     await cur.execute(
                         "SELECT permission_level FROM trip_shares WHERE trip_id=%s AND grantee_id=%s AND (expires_at IS NULL OR expires_at > NOW());",
-                        (trip_id, user_id),
+                        (canonical_trip_id, user_id),
                     )
                     share = await cur.fetchone()
                     allowed_levels = {
@@ -1732,8 +1877,23 @@ async def db_can_access_trip(
                     if share and share[0] in allowed_levels.get(action, set()):
                         return True
                     await cur.execute(
-                        "SELECT permissions FROM delegated_permissions WHERE delegate_user_id=%s AND resource_type='trip' AND resource_id=%s AND expires_at > NOW();",
-                        (user_id, trip_id),
+                        "SELECT role FROM trip_collaborators WHERE trip_id=%s AND user_id=%s;",
+                        (canonical_trip_id, user_id),
+                    )
+                    collab = await cur.fetchone()
+                    if collab:
+                        c_role = collab[0]
+                        collab_allowed = {
+                            "read": {"viewer", "editor", "admin", "owner"},
+                            "write": {"editor", "admin", "owner"},
+                            "share": {"admin", "owner"},
+                            "delete": {"owner"},
+                        }
+                        if c_role in collab_allowed.get(action, set()):
+                            return True
+                    await cur.execute(
+                        "SELECT permissions FROM delegated_permissions WHERE delegate_user_id=%s AND resource_type='trip' AND resource_id IN (%s, %s) AND expires_at > NOW();",
+                        (user_id, canonical_trip_id, trip_id),
                     )
                     for row in await cur.fetchall():
                         permissions = (
@@ -1779,9 +1939,7 @@ async def db_can_access_trip(
     return False
 
 
-async def get_trip_by_id(
-    correlation_id: str, tenant_id: str = "default"
-) -> dict[str, Any] | None:
+async def get_trip_by_id(correlation_id: str, tenant_id: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -1791,7 +1949,7 @@ async def get_trip_by_id(
                         "SELECT trip_id, tenant_id, user_id, correlation_id, user_query, flight_results, "
                         "hotel_results, weather_results, itinerary, final_response, flight_degraded, hotel_degraded, "
                         "weather_degraded, status, created_at, updated_at "
-                        "FROM trips WHERE (correlation_id = %s OR trip_id = %s) AND (tenant_id = %s OR tenant_id = 'default');",
+                        "FROM trips WHERE (correlation_id = %s OR trip_id = %s) AND tenant_id = %s;",
                         (correlation_id, correlation_id, tenant_id),
                     )
                     row = await cur.fetchone()
@@ -1821,14 +1979,12 @@ async def get_trip_by_id(
             if t.get("trip_id") == correlation_id:
                 trip = t
                 break
-    if trip and (trip.get("tenant_id") == tenant_id or tenant_id == "default"):
+    if trip and trip.get("tenant_id") == tenant_id:
         return trip
     return None
 
 
-async def db_list_user_trips(
-    user_id: str, tenant_id: str = "default"
-) -> list[dict[str, Any]]:
+async def db_list_user_trips(user_id: str, tenant_id: str) -> list[dict[str, Any]]:
     trips = []
     pool = await init_db_pool()
     if pool is not None:
@@ -1837,9 +1993,12 @@ async def db_list_user_trips(
                 async with conn.cursor() as cur:
                     await cur.execute(
                         "SELECT trip_id, tenant_id, user_id, correlation_id, user_query, status, created_at "
-                        "FROM trips WHERE (user_id = %s OR trip_id IN (SELECT trip_id FROM trip_shares WHERE grantee_id = %s)) "
-                        "AND (tenant_id = %s OR tenant_id = 'default') ORDER BY created_at DESC;",
-                        (user_id, user_id, tenant_id),
+                        "FROM trips WHERE ("
+                        "user_id = %s "
+                        "OR trip_id IN (SELECT trip_id FROM trip_shares WHERE grantee_id = %s AND (expires_at IS NULL OR expires_at > NOW())) "
+                        "OR trip_id IN (SELECT trip_id FROM trip_collaborators WHERE user_id = %s)"
+                        ") AND tenant_id = %s ORDER BY created_at DESC;",
+                        (user_id, user_id, user_id, tenant_id),
                     )
                     rows = await cur.fetchall()
                     for r in rows:
@@ -1859,7 +2018,7 @@ async def db_list_user_trips(
         if (
             t.get("user_id") == user_id
             or db_can_access_trip_sync_memory(user_id, t.get("trip_id"))
-        ) and (t.get("tenant_id") in (tenant_id, "default")):
+        ) and t.get("tenant_id") == tenant_id:
             trips.append(t)
     return trips
 
@@ -2061,32 +2220,33 @@ async def relay_outbox(event_bus: Any) -> int:
     relayed_count = 0
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
-            await cur.execute(
-                "SELECT id, tenant_id, correlation_id, stream_name, event_type, payload "
-                "FROM outbox WHERE processed = FALSE ORDER BY created_at ASC LIMIT 50 FOR UPDATE SKIP LOCKED;"
-            )
-            rows = await cur.fetchall()
-            for row in rows:
-                outbox_id, _tenant_id, cid, stream, event_type, payload = row
-                if isinstance(payload, str):
-                    payload = json.loads(payload)
-                from services.common.schemas import CloudEvent
+        async with get_admin_conn() as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT id, tenant_id, correlation_id, stream_name, event_type, payload "
+                        "FROM outbox WHERE processed = FALSE ORDER BY created_at ASC LIMIT 50 FOR UPDATE SKIP LOCKED;"
+                    )
+                    rows = await cur.fetchall()
+                    for row in rows:
+                        outbox_id, _tenant_id, cid, stream, event_type, payload = row
+                        if isinstance(payload, str):
+                            payload = json.loads(payload)
+                        from services.common.schemas import CloudEvent
 
-                ce = CloudEvent[Any](
-                    source="/services/outbox-relay",
-                    type=event_type,
-                    subject=cid,
-                    data=payload,
-                )
-                await event_bus.publish(stream, ce)
-                await cur.execute(
-                    "UPDATE outbox SET processed = TRUE, processed_at = NOW() WHERE id = %s;",
-                    (outbox_id,),
-                )
-                relayed_count += 1
-        await conn.commit()
-        return relayed_count
+                        ce = CloudEvent[Any](
+                            source="/services/outbox-relay",
+                            type=event_type,
+                            subject=cid,
+                            data=payload,
+                        )
+                        await event_bus.publish(stream, ce)
+                        await cur.execute(
+                            "UPDATE outbox SET processed = TRUE, processed_at = NOW() WHERE id = %s;",
+                            (outbox_id,),
+                        )
+                        relayed_count += 1
+                return relayed_count
     for item in _in_memory_db["outbox"]:
         if not item["processed"]:
             from services.common.schemas import CloudEvent
@@ -2340,16 +2500,15 @@ async def db_create_domain_challenge(domain: str, org_id: str) -> str:
     token = f"txt-verify-{secrets.token_hex(16)}"
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
-                "INSERT INTO verified_domains (domain, org_id, verification_token, verified) "
+                "INSERT INTO verified_domains (org_id, domain, verification_token, verified) "
                 "VALUES (%s, %s, %s, FALSE) "
-                "ON CONFLICT (domain) DO UPDATE SET verification_token = EXCLUDED.verification_token, verified = FALSE;",
-                (domain_clean, org_id, token),
+                "ON CONFLICT (org_id, domain) DO UPDATE SET verification_token = EXCLUDED.verification_token, verified = FALSE;",
+                (org_id, domain_clean, token),
             )
-        await conn.commit()
     else:
-        _in_memory_db.setdefault("verified_domains", {})[domain_clean] = {
+        _in_memory_db.setdefault("verified_domains", {})[f"{org_id}:{domain_clean}"] = {
             "domain": domain_clean,
             "org_id": org_id,
             "verification_token": token,
@@ -2359,12 +2518,14 @@ async def db_create_domain_challenge(domain: str, org_id: str) -> str:
 
 
 async def db_verify_domain(
-    domain: str, org_id: str, verification_token: str | None = None
+    domain: str, org_id: str, verification_token: str | None = None, force: bool = False
 ) -> bool:
     domain_clean = domain.lower().strip()
+    if not verification_token and not force:
+        return False
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             if verification_token:
                 await cur.execute(
                     "SELECT verification_token FROM verified_domains WHERE domain = %s AND org_id = %s;",
@@ -2376,14 +2537,21 @@ async def db_verify_domain(
                     and row[0] != f"travelbrain-verification={verification_token}"
                 ):
                     return False
-            await cur.execute(
-                "UPDATE verified_domains SET verified = TRUE, verified_at = NOW() WHERE domain = %s AND org_id = %s;",
-                (domain_clean, org_id),
-            )
-        await conn.commit()
+                await cur.execute(
+                    "UPDATE verified_domains SET verified = TRUE, verified_at = NOW() WHERE domain = %s AND org_id = %s;",
+                    (domain_clean, org_id),
+                )
+            else:
+                await cur.execute(
+                    "INSERT INTO verified_domains (org_id, domain, verification_token, verified, verified_at) "
+                    "VALUES (%s, %s, 'verified_manual', TRUE, NOW()) "
+                    "ON CONFLICT (org_id, domain) DO UPDATE SET verified = TRUE, verified_at = NOW();",
+                    (org_id, domain_clean),
+                )
         return True
     else:
-        vd = _in_memory_db.setdefault("verified_domains", {}).get(domain_clean)
+        key = f"{org_id}:{domain_clean}"
+        vd = _in_memory_db.setdefault("verified_domains", {}).get(key)
         if vd and vd.get("org_id") == org_id:
             if verification_token and vd.get("verification_token") not in (
                 verification_token,
@@ -2391,6 +2559,14 @@ async def db_verify_domain(
             ):
                 return False
             vd["verified"] = True
+            return True
+        if force:
+            _in_memory_db["verified_domains"][key] = {
+                "domain": domain_clean,
+                "org_id": org_id,
+                "verification_token": "verified_manual",
+                "verified": True,
+            }
             return True
         return False
 
@@ -2406,7 +2582,7 @@ async def db_is_domain_verified(domain: str, org_id: str) -> bool:
             )
             row = await cur.fetchone()
             return bool(row and row[0])
-    vd = _in_memory_db.get("verified_domains", {}).get(domain_clean)
+    vd = _in_memory_db.get("verified_domains", {}).get(f"{org_id}:{domain_clean}")
     return bool(vd and vd.get("org_id") == org_id and vd.get("verified"))
 
 
@@ -2419,7 +2595,7 @@ async def db_save_mfa_factor(
 ) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO user_mfa_factors (user_id, secret_encrypted, backup_codes_encrypted, mfa_type, enabled, updated_at) "
                 "VALUES (%s, %s, %s, %s, %s, NOW()) "
@@ -2428,7 +2604,6 @@ async def db_save_mfa_factor(
                 "enabled = EXCLUDED.enabled, updated_at = NOW();",
                 (user_id, secret_enc, backup_codes_enc, mfa_type, enabled),
             )
-        await conn.commit()
     else:
         _in_memory_db.setdefault("mfa_factors", {})[user_id] = {
             "secret_encrypted": secret_enc,
@@ -2463,11 +2638,10 @@ async def db_get_mfa_factor(user_id: str) -> dict[str, Any] | None:
 async def db_delete_mfa_factor(user_id: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 "DELETE FROM user_mfa_factors WHERE user_id = %s;", (user_id,)
             )
-        await conn.commit()
     else:
         _in_memory_db.get("mfa_factors", {}).pop(user_id, None)
 
@@ -2477,13 +2651,12 @@ async def db_save_cancellation_token(
 ) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO deletion_cancellation_tokens (token_hash, user_id, expires_at) "
                 "VALUES (%s, %s, %s) ON CONFLICT (token_hash) DO NOTHING;",
                 (token_hash, user_id, expires_at),
             )
-        await conn.commit()
     else:
         _in_memory_db.setdefault("cancellation_tokens", {})[token_hash] = {
             "user_id": user_id,
@@ -2509,12 +2682,11 @@ async def db_get_cancellation_token(token_hash: str) -> dict[str, Any] | None:
 async def db_delete_cancellation_token(token_hash: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 "DELETE FROM deletion_cancellation_tokens WHERE token_hash = %s;",
                 (token_hash,),
             )
-        await conn.commit()
     else:
         _in_memory_db.get("cancellation_tokens", {}).pop(token_hash, None)
 
@@ -3166,8 +3338,28 @@ async def db_get_trip_version(
     return None
 
 
+_ITINERARY_UPDATABLE_COLS = frozenset(
+    {
+        "day_number",
+        "sort_order",
+        "title",
+        "description",
+        "category",
+        "start_time",
+        "end_time",
+        "location_name",
+        "latitude",
+        "longitude",
+        "estimated_cost",
+        "currency",
+        "booking_reference",
+        "metadata",
+    }
+)
+
+
 async def db_update_itinerary_item(
-    item_id: str, updates: dict[str, Any], tenant_id: str = "default"
+    item_id: str, updates: dict[str, Any], tenant_id: str
 ) -> bool:
     pool = await init_db_pool()
     if pool is not None:
@@ -3176,36 +3368,53 @@ async def db_update_itinerary_item(
                 set_clauses = []
                 params = []
                 for k, v in updates.items():
-                    if k in ("item_id", "trip_id", "tenant_id", "created_at"):
+                    if k not in _ITINERARY_UPDATABLE_COLS:
                         continue
+                    col_ident = psycopg_sql.Identifier(k) if psycopg_sql else k
                     if k == "metadata":
-                        set_clauses.append(f"{k} = %s::jsonb")
+                        set_clauses.append(
+                            psycopg_sql.SQL("{} = %s::jsonb").format(col_ident)
+                            if psycopg_sql
+                            else f"{k} = %s::jsonb"
+                        )
                         params.append(json.dumps(v))
                     else:
-                        set_clauses.append(f"{k} = %s")
+                        set_clauses.append(
+                            psycopg_sql.SQL("{} = %s").format(col_ident)
+                            if psycopg_sql
+                            else f"{k} = %s"
+                        )
                         params.append(v)
                 if not set_clauses:
                     return False
-                set_clauses.append("updated_at = NOW()")
-                query = f"UPDATE itinerary_items SET {', '.join(set_clauses)} WHERE item_id = %s;"
+                if psycopg_sql:
+                    set_clauses.append(psycopg_sql.SQL("updated_at = NOW()"))
+                    query = psycopg_sql.SQL(
+                        "UPDATE itinerary_items SET {} WHERE item_id = %s;"
+                    ).format(psycopg_sql.SQL(", ").join(set_clauses))
+                else:
+                    set_clauses.append("updated_at = NOW()")
+                    query = f"UPDATE itinerary_items SET {', '.join(set_clauses)} WHERE item_id = %s;"
                 params.append(item_id)
-                async with conn.transaction(), conn.cursor() as cur:
+                async with conn.cursor() as cur:
                     await cur.execute(query, tuple(params))
                     return cur.rowcount > 0
     for item in _in_memory_db["itinerary_items"]:
         if item.get("item_id") == item_id:
-            item.update(updates)
+            item.update(
+                {k: v for k, v in updates.items() if k in _ITINERARY_UPDATABLE_COLS}
+            )
             item["updated_at"] = datetime.now(UTC).isoformat()
             return True
     return False
 
 
-async def db_delete_itinerary_item(item_id: str, tenant_id: str = "default") -> bool:
+async def db_delete_itinerary_item(item_id: str, tenant_id: str) -> bool:
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
-                async with conn.transaction(), conn.cursor() as cur:
+                async with conn.cursor() as cur:
                     await cur.execute(
                         "DELETE FROM itinerary_items WHERE item_id = %s;", (item_id,)
                     )
@@ -3217,8 +3426,19 @@ async def db_delete_itinerary_item(item_id: str, tenant_id: str = "default") -> 
     return len(_in_memory_db["itinerary_items"]) < before
 
 
+_BUDGET_UPDATABLE_COLS = frozenset(
+    {
+        "category",
+        "allocated_amount",
+        "actual_amount",
+        "currency",
+        "notes",
+    }
+)
+
+
 async def db_update_budget_entry(
-    entry_id: str, updates: dict[str, Any], tenant_id: str = "default"
+    entry_id: str, updates: dict[str, Any], tenant_id: str
 ) -> bool:
     pool = await init_db_pool()
     if pool is not None:
@@ -3227,21 +3447,34 @@ async def db_update_budget_entry(
                 set_clauses = []
                 params = []
                 for k, v in updates.items():
-                    if k in ("entry_id", "trip_id", "tenant_id", "created_at"):
+                    if k not in _BUDGET_UPDATABLE_COLS:
                         continue
-                    set_clauses.append(f"{k} = %s")
+                    col_ident = psycopg_sql.Identifier(k) if psycopg_sql else k
+                    set_clauses.append(
+                        psycopg_sql.SQL("{} = %s").format(col_ident)
+                        if psycopg_sql
+                        else f"{k} = %s"
+                    )
                     params.append(v)
                 if not set_clauses:
                     return False
-                set_clauses.append("updated_at = NOW()")
-                query = f"UPDATE budget_entries SET {', '.join(set_clauses)} WHERE entry_id = %s;"
+                if psycopg_sql:
+                    set_clauses.append(psycopg_sql.SQL("updated_at = NOW()"))
+                    query = psycopg_sql.SQL(
+                        "UPDATE budget_entries SET {} WHERE entry_id = %s;"
+                    ).format(psycopg_sql.SQL(", ").join(set_clauses))
+                else:
+                    set_clauses.append("updated_at = NOW()")
+                    query = f"UPDATE budget_entries SET {', '.join(set_clauses)} WHERE entry_id = %s;"
                 params.append(entry_id)
-                async with conn.transaction(), conn.cursor() as cur:
+                async with conn.cursor() as cur:
                     await cur.execute(query, tuple(params))
                     return cur.rowcount > 0
     for entry in _in_memory_db["budget_entries"]:
         if entry.get("entry_id") == entry_id:
-            entry.update(updates)
+            entry.update(
+                {k: v for k, v in updates.items() if k in _BUDGET_UPDATABLE_COLS}
+            )
             entry["updated_at"] = datetime.now(UTC).isoformat()
             return True
     return False
@@ -3493,26 +3726,41 @@ async def db_list_trip_provenance(
 
 
 # --- Retention, Archival & Data Lifecycle Repositories ---
-async def db_purge_expired_outbox(days: int = 7, dry_run: bool = False) -> int:
-    """Purges processed outbox records older than retention threshold across all tenants."""
+async def db_purge_expired_outbox(
+    days: int = 7, dry_run: bool = False, batch_size: int = 1000
+) -> int:
+    """Purges processed outbox records older than retention threshold across all tenants in bounded batches."""
     pool = await init_db_pool()
     if pool is not None:
-        async with get_admin_conn() as conn:
-            if conn:
-                async with conn.cursor() as cur:
-                    if dry_run:
+        if dry_run:
+            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+                if conn:
+                    async with conn.cursor() as cur:
                         await cur.execute(
                             "SELECT COUNT(*) FROM outbox WHERE processed = TRUE AND processed_at < NOW() - (%s || ' days')::INTERVAL;",
                             (days,),
                         )
                         row = await cur.fetchone()
                         return row[0] if row else 0
-                    else:
-                        await cur.execute(
-                            "DELETE FROM outbox WHERE processed = TRUE AND processed_at < NOW() - (%s || ' days')::INTERVAL;",
-                            (days,),
-                        )
-                        return cur.rowcount
+        total_deleted = 0
+        while True:
+            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+                if not conn:
+                    break
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "WITH del AS ("
+                        "  SELECT id FROM outbox "
+                        "  WHERE processed = TRUE AND processed_at < NOW() - (%s || ' days')::INTERVAL "
+                        "  LIMIT %s"
+                        ") DELETE FROM outbox WHERE id IN (SELECT id FROM del);",
+                        (days, batch_size),
+                    )
+                    deleted = cur.rowcount
+                    total_deleted += deleted
+                    if deleted < batch_size:
+                        break
+        return total_deleted
     cutoff = datetime.now(UTC) - timedelta(days=days)
     matched = [
         o
@@ -3530,26 +3778,41 @@ async def db_purge_expired_outbox(days: int = 7, dry_run: bool = False) -> int:
     return len(matched)
 
 
-async def db_purge_expired_trip_events(days: int = 90, dry_run: bool = False) -> int:
-    """Purges transient audit trip_events records older than retention threshold across all tenants."""
+async def db_purge_expired_trip_events(
+    days: int = 90, dry_run: bool = False, batch_size: int = 1000
+) -> int:
+    """Purges transient audit trip_events records older than retention threshold across all tenants in bounded batches."""
     pool = await init_db_pool()
     if pool is not None:
-        async with get_admin_conn() as conn:
-            if conn:
-                async with conn.cursor() as cur:
-                    if dry_run:
+        if dry_run:
+            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+                if conn:
+                    async with conn.cursor() as cur:
                         await cur.execute(
                             "SELECT COUNT(*) FROM trip_events WHERE created_at < NOW() - (%s || ' days')::INTERVAL;",
                             (days,),
                         )
                         row = await cur.fetchone()
                         return row[0] if row else 0
-                    else:
-                        await cur.execute(
-                            "DELETE FROM trip_events WHERE created_at < NOW() - (%s || ' days')::INTERVAL;",
-                            (days,),
-                        )
-                        return cur.rowcount
+        total_deleted = 0
+        while True:
+            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+                if not conn:
+                    break
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "WITH del AS ("
+                        "  SELECT id FROM trip_events "
+                        "  WHERE created_at < NOW() - (%s || ' days')::INTERVAL "
+                        "  LIMIT %s"
+                        ") DELETE FROM trip_events WHERE id IN (SELECT id FROM del);",
+                        (days, batch_size),
+                    )
+                    deleted = cur.rowcount
+                    total_deleted += deleted
+                    if deleted < batch_size:
+                        break
+        return total_deleted
     cutoff = datetime.now(UTC) - timedelta(days=days)
     matched = [
         e
@@ -3563,27 +3826,42 @@ async def db_purge_expired_trip_events(days: int = 90, dry_run: bool = False) ->
     return len(matched)
 
 
-async def db_archive_expired_trips(active_years: int = 2, dry_run: bool = False) -> int:
-    """Transitions completed trips older than active threshold to ARCHIVED status across all tenants."""
+async def db_archive_expired_trips(
+    active_years: int = 2, dry_run: bool = False, batch_size: int = 1000
+) -> int:
+    """Transitions completed trips older than active threshold to ARCHIVED status across all tenants in bounded batches."""
     pool = await init_db_pool()
     if pool is not None:
-        async with get_admin_conn() as conn:
-            if conn:
-                async with conn.cursor() as cur:
-                    if dry_run:
+        if dry_run:
+            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+                if conn:
+                    async with conn.cursor() as cur:
                         await cur.execute(
                             "SELECT COUNT(*) FROM trips WHERE status = 'DONE' AND updated_at < NOW() - (%s || ' years')::INTERVAL;",
                             (active_years,),
                         )
                         row = await cur.fetchone()
                         return row[0] if row else 0
-                    else:
-                        await cur.execute(
-                            "UPDATE trips SET status = 'ARCHIVED', archived_at = NOW(), updated_at = NOW() "
-                            "WHERE status = 'DONE' AND updated_at < NOW() - (%s || ' years')::INTERVAL;",
-                            (active_years,),
-                        )
-                        return cur.rowcount
+        total_archived = 0
+        while True:
+            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+                if not conn:
+                    break
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "WITH upd AS ("
+                        "  SELECT trip_id FROM trips "
+                        "  WHERE status = 'DONE' AND updated_at < NOW() - (%s || ' years')::INTERVAL "
+                        "  LIMIT %s"
+                        ") UPDATE trips SET status = 'ARCHIVED', archived_at = NOW(), updated_at = NOW() "
+                        "WHERE trip_id IN (SELECT trip_id FROM upd);",
+                        (active_years, batch_size),
+                    )
+                    updated = cur.rowcount
+                    total_archived += updated
+                    if updated < batch_size:
+                        break
+        return total_archived
     cutoff = datetime.now(UTC) - timedelta(days=active_years * 365)
     archived_count = 0
     for trip in _in_memory_db["trips"].values():
@@ -3598,51 +3876,116 @@ async def db_archive_expired_trips(active_years: int = 2, dry_run: bool = False)
 
 
 async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
-    """Hard deletes credentials/tokens and anonymizes user profiles past their 30-day grace period."""
-    from services.common.pii_redactor import anonymize_user_profile_data
+    """Hard deletes credentials/tokens, scrubs trip PII, and anonymizes user profiles past their grace period."""
+    from services.common.pii_redactor import (
+        anonymize_user_profile_data,
+        redact_pii,
+        scrub_trip_pii,
+    )
 
     pool = await init_db_pool()
     cleaned_count = 0
     if pool is not None:
-        async with get_admin_conn() as conn:
-            if conn:
+        async with get_admin_conn(statement_timeout_ms=60000) as conn:
+            if not conn:
+                return 0
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT user_id, tenant_id, email FROM user_profiles "
+                    "WHERE status = 'pending_deletion' AND deletion_scheduled_at <= NOW();"
+                )
+                rows = await cur.fetchall()
+        if dry_run:
+            return len(rows)
+        for r in rows:
+            uid, _tid, _email = r[0], r[1], r[2]
+            anon_dict = anonymize_user_profile_data({"user_id": uid})
+            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+                if not conn:
+                    continue
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT user_id, tenant_id, email FROM user_profiles "
-                        "WHERE status = 'pending_deletion' AND deletion_scheduled_at <= NOW();"
+                        "UPDATE user_profiles SET email = %s, display_name = %s, avatar_url = NULL, "
+                        "bio = NULL, org_id = NULL, timezone = 'UTC', preferred_currency = 'USD', "
+                        "roles = '[\"member\"]'::jsonb, mfa_enabled = FALSE, status = 'deleted', "
+                        "deletion_requested_at = NULL, deletion_scheduled_at = NULL, updated_at = NOW() "
+                        "WHERE user_id = %s;",
+                        (anon_dict["email"], anon_dict["display_name"], uid),
                     )
-                    rows = await cur.fetchall()
-                    if dry_run:
-                        return len(rows)
-                    for r in rows:
-                        uid, _tid, _email = r[0], r[1], r[2]
-                        anon_dict = anonymize_user_profile_data({"user_id": uid})
+                    # Scrub trip PII & trip_events payloads
+                    await cur.execute(
+                        "SELECT trip_id, correlation_id, user_query, itinerary, final_response, "
+                        "flight_results, hotel_results, weather_results FROM trips WHERE user_id = %s;",
+                        (uid,),
+                    )
+                    trip_rows = await cur.fetchall()
+                    for tr in trip_rows:
+                        scrubbed = scrub_trip_pii(
+                            {
+                                "user_query": tr[2],
+                                "itinerary": tr[3],
+                                "final_response": tr[4],
+                                "flight_results": tr[5],
+                                "hotel_results": tr[6],
+                                "weather_results": tr[7],
+                            }
+                        )
                         await cur.execute(
-                            "UPDATE user_profiles SET email = %s, display_name = %s, avatar_url = %s, "
-                            "bio = %s, status = 'deleted', updated_at = NOW() WHERE user_id = %s;",
+                            "UPDATE trips SET user_query = %s, itinerary = %s, final_response = %s, "
+                            "flight_results = %s, hotel_results = %s, weather_results = %s, updated_at = NOW() "
+                            "WHERE trip_id = %s;",
                             (
-                                anon_dict["email"],
-                                anon_dict["display_name"],
-                                None,
-                                None,
-                                uid,
+                                scrubbed.get("user_query"),
+                                scrubbed.get("itinerary"),
+                                scrubbed.get("final_response"),
+                                scrubbed.get("flight_results"),
+                                scrubbed.get("hotel_results"),
+                                scrubbed.get("weather_results"),
+                                tr[0],
                             ),
                         )
                         await cur.execute(
-                            "DELETE FROM user_credentials WHERE user_id = %s;", (uid,)
+                            "SELECT id, payload FROM trip_events WHERE correlation_id = %s;",
+                            (tr[1],),
                         )
+                        for ev_id, ev_payload in await cur.fetchall():
+                            raw_str = (
+                                json.dumps(ev_payload)
+                                if not isinstance(ev_payload, str)
+                                else ev_payload
+                            )
+                            redacted_str = redact_pii(raw_str)
+                            await cur.execute(
+                                "UPDATE trip_events SET payload = %s::jsonb WHERE id = %s;",
+                                (json.dumps({"redacted": redacted_str}), ev_id),
+                            )
+                    for tbl in (
+                        "user_credentials",
+                        "federated_identities",
+                        "user_preferences",
+                        "active_sessions",
+                        "user_mfa_factors",
+                        "login_history",
+                        "saved_items",
+                        "travel_documents",
+                        "notifications",
+                        "user_feedback",
+                        "org_memberships",
+                        "role_assignments",
+                        "deletion_cancellation_tokens",
+                    ):
                         await cur.execute(
-                            "DELETE FROM federated_identities WHERE user_id = %s;",
-                            (uid,),
+                            f"DELETE FROM {tbl} WHERE user_id = %s;", (uid,)
                         )
-                        await cur.execute(
-                            "DELETE FROM user_preferences WHERE user_id = %s;", (uid,)
-                        )
-                        await cur.execute(
-                            "DELETE FROM active_sessions WHERE user_id = %s;", (uid,)
-                        )
-                        cleaned_count += 1
-                return cleaned_count
+                    await cur.execute(
+                        "DELETE FROM trip_shares WHERE owner_id = %s OR grantee_id = %s;",
+                        (uid, uid),
+                    )
+                    await cur.execute(
+                        "DELETE FROM scim_users WHERE user_name = %s;", (_email,)
+                    )
+                    cleaned_count += 1
+        return cleaned_count
     now_iso = datetime.now(UTC).isoformat()
     for uid, profile in list(_in_memory_db["user_profiles"].items()):
         status = (

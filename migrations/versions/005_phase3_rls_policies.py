@@ -9,13 +9,12 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "005_phase3_rls_policies"
-down_revision: str | None = "004_phase3_domain_expansion"
+down_revision: str | None = "004b_phase3_runtime_tables"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 TENANT_TABLES = [
     "user_profiles",
-    "users",
     "trips",
     "trip_events",
     "llm_usage",
@@ -23,6 +22,8 @@ TENANT_TABLES = [
     "user_preferences",
     "trip_versions",
     "trip_collaborators",
+    "trip_shares",
+    "delegated_permissions",
     "itinerary_items",
     "budget_entries",
     "saved_items",
@@ -51,7 +52,6 @@ def upgrade() -> None:
 
     # 2. Drop Legacy Policies
     op.execute("""
-    DROP POLICY IF EXISTS tenant_isolation_users ON users;
     DROP POLICY IF EXISTS tenant_isolation_trips ON trips;
     DROP POLICY IF EXISTS tenant_isolation_events ON trip_events;
     DROP POLICY IF EXISTS tenant_isolation_usage ON llm_usage;

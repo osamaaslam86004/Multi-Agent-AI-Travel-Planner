@@ -12,7 +12,6 @@ import os
 import signal
 
 from aiohttp import web
-from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from services.common.db import (
@@ -86,15 +85,17 @@ async def start_health_server():
 
 
 async def execute_synthesis(
-    correlation_id: str, traceparent: str | None = None
+    correlation_id: str,
+    traceparent: str | None = None,
+    tenant_id: str = "default",
 ) -> None:
     async with synthesis_semaphore:
         if not barrier_sm:
             return
-        data = await barrier_sm.get_barrier_data(correlation_id)
+        data = await barrier_sm.get_barrier_data(correlation_id, tenant_id=tenant_id)
         if not data:
             return
-        tenant_id = data.get("tenant_id", "default")
+        tenant_id = data.get("tenant_id", tenant_id)
         set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
         logger.info(f"Executing off-loop synthesis for trip '{correlation_id}'")
         await event_bus.publish_progress(
@@ -104,6 +105,7 @@ async def execute_synthesis(
                 "message": "Synthesizing multi-agent intelligence into executive trip dossier...",
                 "percentage": 75,
             },
+            tenant_id=tenant_id,
         )
         raw_query = data.get("user_query", "")
         user_id = data.get("user_id", "guest")
@@ -120,8 +122,7 @@ async def execute_synthesis(
         # Context propagation for OTel
         carrier = {"traceparent": traceparent} if traceparent else {}
         otel_ctx = TraceContextTextMapPropagator().extract(carrier)
-        token = trace.use_span(tracer.start_span("synthesis.execute", context=otel_ctx))
-        try:
+        with tracer.start_as_current_span("synthesis.execute", context=otel_ctx):
             itinerary, final_response = await engine.synthesize_plan(
                 clean_query,
                 clean_flights,
@@ -129,8 +130,6 @@ async def execute_synthesis(
                 clean_weather,
                 tenant_id=tenant_id,
             )
-        finally:
-            token.__exit__(None, None, None)
         out_payload = SynthesisCompletedPayload(
             correlation_id=correlation_id,
             user_id=user_id,
@@ -152,18 +151,6 @@ async def execute_synthesis(
             subject=correlation_id,
             traceparent=traceparent,
             data=out_payload,
-        )
-        await event_bus.publish(STREAM_OUT, out_event)
-        await event_bus.publish_progress(
-            correlation_id,
-            {
-                "stage": "completed",
-                "message": "Trip planning complete!",
-                "percentage": 100,
-                "final_response": final_response,
-                "itinerary": itinerary,
-                "degraded": flight_degraded or hotel_degraded or weather_degraded,
-            },
         )
         await upsert_trip_result(
             tenant_id=tenant_id,
@@ -198,9 +185,43 @@ async def execute_synthesis(
                 total_tokens=last_llm.token_usage.get("total_tokens", 0),
                 latency_ms=last_llm.latency_ms,
             )
+        await event_bus.publish(STREAM_OUT, out_event)
+        await event_bus.publish_progress(
+            correlation_id,
+            {
+                "stage": "completed",
+                "message": "Trip planning complete!",
+                "percentage": 100,
+                "final_response": final_response,
+                "itinerary": itinerary,
+                "degraded": flight_degraded or hotel_degraded or weather_degraded,
+            },
+            tenant_id=tenant_id,
+        )
         if barrier_sm:
-            await barrier_sm.mark_done(correlation_id)
+            await barrier_sm.mark_done(correlation_id, tenant_id=tenant_id)
         logger.info(f"Synthesis completed successfully for trip '{correlation_id}'")
+
+
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _spawn_synthesis_task(
+    correlation_id: str, tenant_id: str = "default", traceparent: str | None = None
+) -> None:
+    task = asyncio.create_task(
+        execute_synthesis(correlation_id, traceparent, tenant_id=tenant_id)
+    )
+    _background_tasks.add(task)
+
+    def _on_done(t: asyncio.Task) -> None:
+        _background_tasks.discard(t)
+        if not t.cancelled() and t.exception():
+            logger.error(
+                f"Synthesis task failed for '{correlation_id}': {t.exception()}"
+            )
+
+    task.add_done_callback(_on_done)
 
 
 async def handle_planning_initiated(event: CloudEvent) -> None:
@@ -215,9 +236,11 @@ async def handle_planning_initiated(event: CloudEvent) -> None:
             user_id=data.get("user_id", "guest"),
             tenant_id=tenant_id,
         )
-        claimed = await barrier_sm.try_claim_synthesis(cid)
+        claimed = await barrier_sm.try_claim_synthesis(cid, tenant_id=tenant_id)
         if claimed:
-            asyncio.create_task(execute_synthesis(cid, event.traceparent))
+            _spawn_synthesis_task(
+                cid, tenant_id=tenant_id, traceparent=event.traceparent
+            )
 
 
 async def handle_agent_completed(event: CloudEvent, domain: str) -> None:
@@ -232,19 +255,22 @@ async def handle_agent_completed(event: CloudEvent, domain: str) -> None:
             results=data.get("results", ""),
             source=data.get("source", "unknown"),
             degraded=data.get("degraded", False),
+            tenant_id=tenant_id,
         )
-        claimed = await barrier_sm.try_claim_synthesis(cid)
+        claimed = await barrier_sm.try_claim_synthesis(cid, tenant_id=tenant_id)
         if claimed:
-            asyncio.create_task(execute_synthesis(cid, event.traceparent))
+            _spawn_synthesis_task(
+                cid, tenant_id=tenant_id, traceparent=event.traceparent
+            )
 
 
 async def janitor_loop() -> None:
     while not stop_event.is_set():
         try:
             if barrier_sm:
-                expired_cids = await barrier_sm.check_expired_barriers()
-                for cid in expired_cids:
-                    asyncio.create_task(execute_synthesis(cid))
+                expired_items = await barrier_sm.check_expired_barriers()
+                for tenant_id, cid in expired_items:
+                    _spawn_synthesis_task(cid, tenant_id=tenant_id)
         except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
             logger.debug(f"Janitor loop scan exception: {exc}")
         await asyncio.sleep(1.0)

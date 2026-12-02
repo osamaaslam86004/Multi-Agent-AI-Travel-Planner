@@ -15,34 +15,32 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.execute("SET lock_timeout = '5s';")
-    op.execute("""
-    -- Composite & Partial Performance Indexes for High-Throughput Queries
-    -- 1. Optimized trip status lookups by tenant and user
-    CREATE INDEX IF NOT EXISTS idx_trips_tenant_user_status
-    ON trips(tenant_id, user_id, status);
-    -- 2. Fast day-ordered itinerary item retrieval
-    CREATE INDEX IF NOT EXISTS idx_itinerary_items_trip_day
-    ON itinerary_items(trip_id, day_number, sort_order);
-    -- 3. Fast category budget aggregation by trip
-    CREATE INDEX IF NOT EXISTS idx_budget_entries_trip
-    ON budget_entries(trip_id, category);
-    -- 4. Partial index for unread user notifications
-    CREATE INDEX IF NOT EXISTS idx_notifications_user_unread
-    ON notifications(user_id, is_read)
-    WHERE is_read = FALSE;
-    -- 5. Fast provider provenance lookup by trip and domain
-    CREATE INDEX IF NOT EXISTS idx_provider_provenance_trip
-    ON provider_provenance(trip_id, domain);
-    """)
+    with op.get_context().autocommit_block():
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_trips_tenant_user_status ON trips(tenant_id, user_id, status);"
+        )
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_trips_tenant_user;")
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_itinerary_items_trip_day ON itinerary_items(trip_id, day_number, sort_order);"
+        )
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_budget_entries_trip ON budget_entries(trip_id, category);"
+        )
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id, is_read) WHERE is_read = FALSE;"
+        )
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_provider_provenance_trip ON provider_provenance(trip_id, domain);"
+        )
 
 
 def downgrade() -> None:
-    op.execute("SET lock_timeout = '5s';")
-    op.execute("""
-    DROP INDEX IF EXISTS idx_provider_provenance_trip;
-    DROP INDEX IF EXISTS idx_notifications_user_unread;
-    DROP INDEX IF EXISTS idx_budget_entries_trip;
-    DROP INDEX IF EXISTS idx_itinerary_items_trip_day;
-    DROP INDEX IF EXISTS idx_trips_tenant_user_status;
-    """)
+    with op.get_context().autocommit_block():
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_provider_provenance_trip;")
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_notifications_user_unread;")
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_budget_entries_trip;")
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_itinerary_items_trip_day;")
+        op.execute(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_trips_tenant_user ON trips(tenant_id, user_id);"
+        )
+        op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_trips_tenant_user_status;")

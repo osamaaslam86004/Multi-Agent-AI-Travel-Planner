@@ -16,7 +16,7 @@ spec:
       template:
         metadata:
           labels:
-            app: postgres-backup
+            app: cronjob-postgres-backup
         spec:
           restartPolicy: OnFailure
           securityContext:
@@ -26,16 +26,11 @@ spec:
             fsGroup: 70
           containers:
             - name: postgres-backup
-              image: python:3.11-slim@sha256:4a8b79218206d203531b75b1115b81cf2652a2307efc87e9ebfcf08a46f254e4
+              image: postgres:16-alpine@sha256:d81a967f6edec0b8e05085e6a9f4c396c0d64cf771d9f4851179781b0ff42c75
               command:
-                - python3
-                - /workspace/tools/postgres_pitr_backup.py
-                - --action
-                - all
-                - --host
-                - postgres-primary
-                - --retention-days
-                - "30"
+                - sh
+                - -c
+                - python3 /workspace/tools/postgres_pitr_backup.py --action all --host postgres-primary --retention-days 30
               env:
                 - name: POSTGRES_HOST
                   value: "postgres-primary"
@@ -44,6 +39,11 @@ spec:
                 - name: POSTGRES_USER
                   value: "travelbrain"
                 - name: POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: travelbrain-secrets
+                      key: POSTGRES_PASSWORD
+                - name: PGPASSWORD
                   valueFrom:
                     secretKeyRef:
                       name: travelbrain-secrets

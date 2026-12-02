@@ -661,12 +661,14 @@ async def multi_provider_login(req: MultiProviderLoginRequest, request: Request)
     await _check_domain_sso_policy(email, method=req.provider)
     sub = tokens.get("sub")
     issuer = tokens.get("issuer") or req.provider
+    resolved_tenant = tx.get("tenant_id") or tx.get("org_id") or "default"
     profile = await lifecycle_service.get_or_create_profile(
         email=email,
         auth_provider=req.provider,
         display_name=tokens.get("name"),
         provider_sub=sub,
         issuer=issuer,
+        tenant_id=resolved_tenant,
     )
     assert_login_allowed(profile)
     assert_admin_mfa_enrolled(profile)
@@ -888,6 +890,7 @@ async def saml_acs(
         display_name=claims.get("name"),
         provider_sub=claims["sub"],
         issuer=claims["issuer"],
+        tenant_id=org_id,
     )
     assert_login_allowed(profile)
     assert_admin_mfa_enrolled(profile)
@@ -1078,12 +1081,22 @@ async def accept_invitation_route(req: InvitationAcceptRequest):
 # Account Grace Period Soft-Deletion
 @app.post("/api/v1/users/me/delete-account")
 async def delete_my_account(user: CurrentUserDep, reauth: ReauthDep):
-    await lifecycle_service.schedule_account_deletion(
+    profile = await lifecycle_service.schedule_account_deletion(
         user.user_id, grace_period_days=30
     )
+    cancel_token = await lifecycle_service.create_deletion_cancellation_token(
+        user.user_id,
+        profile.deletion_scheduled_at or datetime.now(UTC).isoformat(),
+    )
+    try:
+        await get_mailer().send_account_recovery(
+            profile.email, f"/auth/cancel-deletion?token={cancel_token}"
+        )
+    except Exception as exc:
+        logger.warning(f"Failed sending deletion cancellation email: {exc}")
     return {
         "status": "pending_deletion",
-        "detail": "Account scheduled for deletion after 30-day grace period.",
+        "detail": "Account scheduled for deletion after 30-day grace period. A cancellation link has been sent to your email.",
     }
 
 
@@ -1091,6 +1104,17 @@ async def delete_my_account(user: CurrentUserDep, reauth: ReauthDep):
 async def cancel_my_account_deletion(user: CurrentUserDep):
     try:
         return await lifecycle_service.cancel_account_deletion(user.user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/v1/users/cancel-deletion-by-token", response_model=UserProfile)
+async def cancel_deletion_by_token(body: dict[str, str]):
+    token = body.get("token", "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="Cancellation token is required.")
+    try:
+        return await lifecycle_service.cancel_account_deletion(cancellation_token=token)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1938,8 +1962,12 @@ async def share_trip_route(req: TripShareRequest, user: CurrentUserDep):
             raise HTTPException(
                 status_code=400, detail="Share expiry must be a future timestamp"
             )
+    canonical_trip_id = trip.get("trip_id") or (
+        req.trip_id if req.trip_id.startswith("trip_") else f"trip_{req.trip_id}"
+    )
     share_dict = {
-        "trip_id": req.trip_id,
+        "trip_id": canonical_trip_id,
+        "tenant_id": user.tenant_id,
         "owner_id": user.user_id,
         "grantee_id": req.grantee_id,
         "permission_level": req.permission_level,

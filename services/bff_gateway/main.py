@@ -669,9 +669,17 @@ async def initiate_trip_plan(
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id = session["user_id"]
     tenant_id = session.get("tenant_id", "default")
-    correlation_id = (
-        request.headers.get("X-Correlation-ID") or f"cor_{uuid.uuid4().hex[:12]}"
-    )
+    raw_cid = (request.headers.get("X-Correlation-ID") or "").strip()
+    if (
+        raw_cid
+        and len(raw_cid) <= 48
+        and raw_cid.replace("_", "").replace("-", "").isalnum()
+    ):
+        correlation_id = (
+            raw_cid if raw_cid.startswith("cor_") else f"cor_{raw_cid[:40]}"
+        )
+    else:
+        correlation_id = f"cor_{uuid.uuid4().hex[:16]}"
     set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
     sanitized_query = redact_pii(plan_req.message)
     event_payload = PlanningInitiatedPayload(
@@ -763,7 +771,9 @@ async def stream_planning_events(correlation_id: str, request: Request):
     async def event_generator() -> AsyncGenerator[str, None]:
         ACTIVE_SSE_CONNECTIONS_GAUGE.inc()
         try:
-            pubsub = await event_bus.subscribe(f"events:{correlation_id}")
+            pubsub = await event_bus.subscribe(
+                f"tenant:{tenant_id}:events:{correlation_id}"
+            )
             yield f"data: {json.dumps({'stage': 'connected', 'message': 'SSE Stream Established'})}\n\n"
             async for msg in pubsub.listen():
                 if msg["type"] == "message":

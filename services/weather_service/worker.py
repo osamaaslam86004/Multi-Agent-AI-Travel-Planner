@@ -109,6 +109,7 @@ async def handle_planning_initiated(
                 "message": "Weather Agent is gathering climate and forecast data...",
                 "percentage": 35,
             },
+            tenant_id=tenant_id,
         )
         try:
             # Step 1 (A-6): Call provider.get_weather(...) instead of search_weather
@@ -141,6 +142,7 @@ async def handle_planning_initiated(
                     "percentage": 60,
                     "degraded": provider_res.degraded,
                 },
+                tenant_id=tenant_id,
             )
             logger.info(f"Published weather results for trip {correlation_id}")
         except (

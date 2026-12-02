@@ -17,6 +17,7 @@ spec:
       template:
         metadata:
           labels:
+            app: cronjob-cleanup
             app.kubernetes.io/name: travelbrain-cleanup
         spec:
           restartPolicy: OnFailure
@@ -26,11 +27,12 @@ spec:
             fsGroup: 10001
           containers:
             - name: cleanup-job
-              image: travelbrain/worker:v2.0.0
+              image: ghcr.io/travelbrain/domain-worker:v2.0.0
               imagePullPolicy: IfNotPresent
               command:
-                - python3
-                - /app/tools/cleanup_expired_data.py
+                - python
+                - -m
+                - tools.cleanup_expired_data
                 - --outbox-days
                 - "7"
                 - --event-days

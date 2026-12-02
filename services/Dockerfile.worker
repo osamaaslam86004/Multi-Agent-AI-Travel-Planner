@@ -26,6 +26,7 @@ RUN groupadd --system --gid 1001 app \
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH="/app" \
     PATH="/app/.venv/bin:/home/app/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games" \
     VIRTUAL_ENV=/app/.venv \
     UV_CACHE_DIR=/tmp/.cache/uv \
@@ -36,6 +37,7 @@ WORKDIR /app
 
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
 COPY --chown=app:app services/ ./services/
+COPY --chown=app:app tools/ ./tools/
 
 USER app
 

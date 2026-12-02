@@ -84,14 +84,14 @@ class EventBus:
         return pubsub
 
     async def publish_progress(
-        self, correlation_id: str, update: dict[str, Any]
+        self, correlation_id: str, update: dict[str, Any], tenant_id: str = "default"
     ) -> str:
         if not self.client:
             await self.connect()
         if not self.client:
             return "0-0"
         cid = correlation_id.replace("trip:stream:", "").replace("trip:events:", "")
-        stream_name = f"trip:events:{cid}"
+        stream_name = f"tenant:{tenant_id}:trip:events:{cid}"
         raw_pct = update.get("percentage", 0)
         last_pct = self._last_percentages.get(cid, 0)
         mono_pct = max(last_pct, raw_pct)
@@ -106,7 +106,7 @@ class EventBus:
             approximate=True,
         )
         await self.client.expire(stream_name, 86400)
-        pubsub_channel = f"events:{cid}"
+        pubsub_channel = f"tenant:{tenant_id}:events:{cid}"
         await self.client.publish(pubsub_channel, msg_payload)
         return msg_id
 

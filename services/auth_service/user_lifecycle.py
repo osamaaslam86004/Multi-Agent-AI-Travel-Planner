@@ -227,6 +227,15 @@ class UserLifecycleService:
             AccountStatus.PENDING_DELETION,
         ]:
             await self.logout_all_devices(user_id)
+        if new_status == AccountStatus.PENDING_DELETION:
+            now = datetime.now(UTC)
+            profile.deletion_requested_at = profile.deletion_requested_at or now.isoformat()
+            profile.deletion_scheduled_at = (
+                profile.deletion_scheduled_at or (now + timedelta(days=30)).isoformat()
+            )
+        elif new_status == AccountStatus.ACTIVE:
+            profile.deletion_requested_at = None
+            profile.deletion_scheduled_at = None
         await db_upsert_user_profile(profile.model_dump())
         _in_memory_profiles[user_id] = profile
         r = await get_redis_client()
@@ -270,6 +279,16 @@ class UserLifecycleService:
         )
         return profile, cancellation_token
 
+    async def create_deletion_cancellation_token(
+        self, user_id: str, expires_at: str
+    ) -> str:
+        from services.common.db import db_save_cancellation_token
+
+        cancel_token = secrets.token_urlsafe(32)
+        c_hash = hashlib.sha256(cancel_token.encode("utf-8")).hexdigest()
+        await db_save_cancellation_token(c_hash, user_id, expires_at)
+        return cancel_token
+
     async def cancel_account_deletion(
         self, user_id: str | None = None, cancellation_token: str | None = None
     ) -> UserProfile:
@@ -286,6 +305,10 @@ class UserLifecycleService:
                 raise ValueError(
                     "Invalid or expired account deletion cancellation token"
                 )
+            exp = c_rec.get("expires_at")
+            if exp and datetime.fromisoformat(str(exp)) < datetime.now(UTC):
+                await db_delete_cancellation_token(c_hash)
+                raise ValueError("Account deletion cancellation token has expired")
             target_uid = c_rec["user_id"]
             await db_delete_cancellation_token(c_hash)
         if not target_uid:
@@ -445,8 +468,12 @@ class UserLifecycleService:
         org_id = inv["org_id"]
         role = inv["role"]
         existing_user = await db_get_user_by_email(email)
+        resolved_tenant = inv.get("tenant_id") or org_id or "default"
         profile = await self.get_or_create_profile(
-            email=email, display_name=display_name, auth_provider="invitation"
+            email=email,
+            display_name=display_name,
+            auth_provider="invitation",
+            tenant_id=resolved_tenant,
         )
         # STOP password replacement on existing accounts:
         # Only allow setting password if the user did NOT already exist prior to invitation

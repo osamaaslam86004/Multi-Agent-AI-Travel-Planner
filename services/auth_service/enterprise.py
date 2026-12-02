@@ -420,8 +420,9 @@ class SCIM2Service:
         from services.auth_service.user_lifecycle import lifecycle_service
         from services.common.db import db_upsert_user_profile
 
+        resolved_tenant = org_id or "default"
         profile = await lifecycle_service.get_or_create_profile(
-            user_data.userName, auth_provider="scim", tenant_id="default"
+            user_data.userName, auth_provider="scim", tenant_id=resolved_tenant
         )
         if profile.org_id and profile.org_id != org_id:
             raise ValueError("SCIM user already belongs to another organization")
