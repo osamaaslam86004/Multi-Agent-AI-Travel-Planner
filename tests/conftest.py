@@ -1,38 +1,43 @@
 """
-Pytest Root Configuration and Shared Test Fixtures.
-Ensures portable root import path resolution for CI/CD test runners without hardcoded sys.path hacks.
+Global test configuration and fixtures for TravelBrain AI test suite.
 """
 
-import os
-import sys
-from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
-# Resolve project root portably
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-# Default test environment settings
-os.environ.setdefault("ENVIRONMENT", "development")
-os.environ.setdefault("ALLOW_DEV_DB_FALLBACK", "true")
-if "pytest" not in sys.modules:
+import pytest
 
-    class _MockPytestMark:
-        def asyncio(self, func):
-            return func
 
-        def parametrize(self, *args, **kwargs):
-            def decorator(func):
-                return func
+@pytest.fixture
+def mock_db_cursor():
+    cursor = AsyncMock()
+    cursor.fetchone = AsyncMock(return_value=None)
+    cursor.fetchall = AsyncMock(return_value=[])
+    cursor.execute = AsyncMock(return_value=None)
+    return cursor
 
-            return decorator
 
-    class _MockPytest:
-        mark = _MockPytestMark()
+@pytest.fixture
+def mock_db_conn(mock_db_cursor):
+    conn = AsyncMock()
+    conn.cursor = MagicMock(return_value=mock_db_cursor)
+    conn.commit = AsyncMock(return_value=None)
+    conn.rollback = AsyncMock(return_value=None)
+    return conn
 
-        def fixture(self, *args, **kwargs):
-            def decorator(func):
-                return func
 
-            return decorator
+@pytest.fixture
+def mock_db_pool(mock_db_conn):
+    pool = AsyncMock()
+    pool.acquire = AsyncMock(return_value=mock_db_conn)
+    pool.close = AsyncMock(return_value=None)
+    return pool
 
-    sys.modules["pytest"] = _MockPytest()
+
+@pytest.fixture
+def mock_redis():
+    client = AsyncMock()
+    client.ping = AsyncMock(return_value=True)
+    client.get = AsyncMock(return_value=None)
+    client.set = AsyncMock(return_value=True)
+    client.delete = AsyncMock(return_value=1)
+    return client
