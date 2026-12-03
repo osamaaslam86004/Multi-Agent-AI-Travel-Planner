@@ -93,6 +93,14 @@ async def handle_planning_initiated(
         else getattr(data, "user_id", "unknown")
     )
     set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
+    # Gap F: Cancellation check before work
+    if event_bus.client:
+        b_status = await event_bus.client.hget(
+            f"tenant:{tenant_id}:barrier:{correlation_id}", "status"
+        )
+        if b_status == "CANCELLED":
+            logger.warning(f"Workflow {correlation_id} cancelled; aborting execution.")
+            return
     query = data.get("user_query") if isinstance(data, dict) else data.user_query
     destination = (
         data.get("destination")

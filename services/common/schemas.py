@@ -127,3 +127,12 @@ class LLMResult(BaseModel):
     )
     latency_ms: float = 0.0
     structured_data: dict[str, Any] | None = None
+
+
+class PlanningCancelledPayload(BaseModel):
+    trip_id: str | None = None
+    correlation_id: str
+    user_id: str
+    tenant_id: str = "default"
+    reason: str | None = None
+    cancelled_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())

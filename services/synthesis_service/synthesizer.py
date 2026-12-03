@@ -5,6 +5,7 @@ Strict XML Delimitation, PII Redaction, Input Truncation, Prompt Bounding, and S
 
 import contextvars
 import logging
+from typing import Any
 
 import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -193,3 +194,75 @@ class SynthesisEngine:
             f"---\n\n"
             f"TravelBrain Advisory: Safe travels!"
         )
+
+
+def normalize_synthesis_to_structured(
+    user_query: str, itinerary_text: str, final_response: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """
+    Normalizes synthesis LLM text output into structured itinerary_items and budget_entries (Gap C).
+    """
+    items: list[dict[str, Any]] = []
+    budgets: list[dict[str, Any]] = []
+    current_day = 1
+    sort_order = 1
+    lines = itinerary_text.split("\n")
+    for line in lines:
+        line_s = line.strip()
+        if not line_s:
+            continue
+        if "Day " in line_s or "day " in line_s:
+            # Parse day number if present
+            import re
+
+            m = re.search(r"[D|d]ay\s*(\d+)", line_s)
+            if m:
+                current_day = int(m.group(1))
+                sort_order = 1
+            continue
+        category = "activity"
+        if "flight" in line_s.lower() or "transit" in line_s.lower():
+            category = "flight" if "flight" in line_s.lower() else "transit"
+        elif "hotel" in line_s.lower() or "check-in" in line_s.lower():
+            category = "hotel"
+        elif (
+            "lunch" in line_s.lower()
+            or "dinner" in line_s.lower()
+            or "meal" in line_s.lower()
+        ):
+            category = "meal"
+        title = line_s.lstrip("-* ").strip()
+        if len(title) > 255:
+            title = title[:252] + "..."
+        if title:
+            items.append(
+                {
+                    "day_number": current_day,
+                    "sort_order": sort_order,
+                    "title": title,
+                    "description": line_s,
+                    "category": category,
+                    "estimated_cost": 0.0,
+                    "currency": "USD",
+                    "metadata": {
+                        "generation": {
+                            "source": "synthesis_llm",
+                            "is_user_edited": False,
+                        }
+                    },
+                }
+            )
+            sort_order += 1
+    # Default budget allocations
+    categories = ["flights", "lodging", "activities", "food", "transit", "misc"]
+    for cat in categories:
+        budgets.append(
+            {
+                "category": cat,
+                "allocated_amount": 0.0,
+                "actual_amount": 0.0,
+                "currency": "USD",
+                "notes": f"Initial allocation for {cat}",
+            }
+        )
+    return items, budgets

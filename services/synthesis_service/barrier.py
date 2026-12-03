@@ -14,7 +14,7 @@ local barrier_key = KEYS[1]
 local deadline_zset = KEYS[2]
 local cid = ARGV[1]
 local status = redis.call('HGET', barrier_key, 'status')
-if status == 'SYNTHESIZING' or status == 'DONE' then
+if status == 'SYNTHESIZING' or status == 'DONE' or status == 'CANCELLED' then
     return 0
 end
 local query = redis.call('HGET', barrier_key, 'user_query')
@@ -216,6 +216,18 @@ class BarrierStateMachine:
             return
         barrier_key = self._barrier_key(correlation_id, tenant_id)
         await self.redis.hset(barrier_key, "status", "DONE")
+        await self.redis.zrem(
+            self.deadline_zset, self._deadline_member(correlation_id, tenant_id)
+        )
+
+    async def cancel_barrier(
+        self, correlation_id: str, tenant_id: str = "default"
+    ) -> None:
+        """Atomically sets barrier status to CANCELLED and removes deadline score (Gap F)."""
+        if not self.redis:
+            return
+        barrier_key = self._barrier_key(correlation_id, tenant_id)
+        await self.redis.hset(barrier_key, "status", "CANCELLED")
         await self.redis.zrem(
             self.deadline_zset, self._deadline_member(correlation_id, tenant_id)
         )

@@ -17,6 +17,7 @@ from services.core.config.rate_limits import RateLimitSettings
 from services.core.config.redis import RedisSettings
 from services.core.config.security import SecuritySettings
 from services.core.config.validators import validate_profile_settings
+from services.core.config.workflow import WorkflowSettings
 
 
 class Settings(BaseModel):
@@ -34,6 +35,7 @@ class Settings(BaseModel):
     rate_limits: RateLimitSettings = Field(default_factory=RateLimitSettings.load)
     deployment: DeploymentSettings = Field(default_factory=DeploymentSettings.load)
     feature_flags: FeatureFlagSettings = Field(default_factory=FeatureFlagSettings.load)
+    workflow: WorkflowSettings = Field(default_factory=WorkflowSettings.load)
 
     # Legacy Backward-Compatible Alias Properties
     @property

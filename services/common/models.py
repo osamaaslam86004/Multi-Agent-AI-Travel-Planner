@@ -1,8 +1,8 @@
 """
-Pydantic Domain Models for Phase 3.3 Relational & Domain Expansion.
-Covers User Preferences, Trip Versions, Trip Collaborators, Structured Itinerary Items,
-Budget Entries, Saved Items, Travel Documents, Notifications, User Feedback,
-and Provider Data Provenance.
+Pydantic Domain Models for Phase 3 & Phase 4 Relational & Domain Expansion.
+Covers Trip Lifecycle States, Workflow Attempts, User Preferences, Trip Versions,
+Trip Collaborators, Structured Itinerary Items, Budget Entries, Saved Items,
+Travel Documents, Notifications, User Feedback, and Provider Data Provenance.
 """
 
 from datetime import date, datetime
@@ -10,12 +10,59 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+TripStatus = Literal[
+    "DRAFT",
+    "PLANNING",
+    "PARTIAL",
+    "COMPLETED",
+    "EDITING",
+    "FAILED",
+    "CANCELLED",
+    "ARCHIVED",
+]
+
+WorkflowAttemptStatus = Literal[
+    "QUEUED",
+    "RUNNING",
+    "COMPLETED",
+    "PARTIAL",
+    "FAILED",
+    "CANCELLING",
+    "CANCELLED",
+    "STALE",
+]
+
+
+class TripWorkflowAttempt(BaseModel):
+    """Durable Workflow Attempt Ledger Entry."""
+
+    model_config = ConfigDict(from_attributes=True)
+    attempt_id: str = Field(..., description="Unique attempt identifier")
+    tenant_id: str = Field(default="default", description="Tenant isolation key")
+    trip_id: str = Field(..., description="Foreign key referencing trips")
+    correlation_id: str = Field(..., description="Execution correlation identifier")
+    idempotency_key: str = Field(..., description="Client or workflow idempotency key")
+    workflow_mode: Literal["full", "day", "section"] = Field(default="full")
+    status: WorkflowAttemptStatus = Field(default="QUEUED")
+    requested_domains: list[str] = Field(default_factory=list)
+    domain_states: dict[str, Any] = Field(default_factory=dict)
+    attempt_number: int = Field(default=1, ge=1)
+    started_at: datetime | str | None = None
+    deadline_at: datetime | str | None = None
+    completed_at: datetime | str | None = None
+    cancelled_at: datetime | str | None = None
+    last_heartbeat_at: datetime | str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    created_by: str = Field(..., description="User ID of creator")
+    created_at: datetime | str | None = None
+    updated_at: datetime | str | None = None
+
 
 class UserPreferences(BaseModel):
     """User Travel Preferences & Customization Profile."""
 
     model_config = ConfigDict(from_attributes=True)
-
     preference_id: str = Field(..., description="Unique preference identifier")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -34,7 +81,6 @@ class TripVersion(BaseModel):
     """Immutable Itinerary Snapshot & Version Record."""
 
     model_config = ConfigDict(from_attributes=True)
-
     version_id: str = Field(..., description="Unique version identifier")
     trip_id: str = Field(..., description="Foreign key referencing trips")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -49,7 +95,6 @@ class TripCollaborator(BaseModel):
     """Trip Collaboration & Shared Permission Entry."""
 
     model_config = ConfigDict(from_attributes=True)
-
     trip_id: str = Field(..., description="Foreign key referencing trips")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -62,7 +107,6 @@ class ItineraryItem(BaseModel):
     """Structured Itinerary Activity / Segment Entry."""
 
     model_config = ConfigDict(from_attributes=True)
-
     item_id: str = Field(..., description="Unique itinerary item identifier")
     trip_id: str = Field(..., description="Foreign key referencing trips")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -90,7 +134,6 @@ class BudgetEntry(BaseModel):
     """Trip Financial Budget Allocation & Tracking Record."""
 
     model_config = ConfigDict(from_attributes=True)
-
     entry_id: str = Field(..., description="Unique budget entry identifier")
     trip_id: str = Field(..., description="Foreign key referencing trips")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -109,7 +152,6 @@ class SavedItem(BaseModel):
     """Saved Destination, Accommodation, or Flight Bookmark."""
 
     model_config = ConfigDict(from_attributes=True)
-
     saved_id: str = Field(..., description="Unique saved item identifier")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -124,7 +166,6 @@ class TravelDocument(BaseModel):
     """Passport, Visa, Travel Insurance, or Booking Document Record."""
 
     model_config = ConfigDict(from_attributes=True)
-
     doc_id: str = Field(..., description="Unique document identifier")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     trip_id: str | None = Field(None, description="Optional link to specific trip")
@@ -141,7 +182,6 @@ class Notification(BaseModel):
     """User Notification & Alert Entry."""
 
     model_config = ConfigDict(from_attributes=True)
-
     notification_id: str = Field(..., description="Unique notification identifier")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -157,7 +197,6 @@ class UserFeedback(BaseModel):
     """Trip Planning & AI Generation Feedback Entry."""
 
     model_config = ConfigDict(from_attributes=True)
-
     feedback_id: str = Field(..., description="Unique feedback identifier")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     trip_id: str | None = Field(None, description="Optional link to trip")
@@ -172,7 +211,6 @@ class ProviderProvenance(BaseModel):
     """External Data Provider Audit & Provenance Record."""
 
     model_config = ConfigDict(from_attributes=True)
-
     provenance_id: str = Field(..., description="Unique provenance record identifier")
     trip_id: str = Field(..., description="Foreign key referencing trips")
     tenant_id: str = Field(default="default", description="Tenant isolation key")

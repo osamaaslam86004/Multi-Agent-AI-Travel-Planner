@@ -1,26 +1,155 @@
 """
-Version 2 REST API Transport Schemas.
+Version 2 REST API Transport Schemas for Phase 4 Lifecycle & Itinerary Management.
 """
 
-from typing import Any, Optional
+from datetime import date, datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+TripStatus = Literal[
+    "DRAFT",
+    "PLANNING",
+    "PARTIAL",
+    "COMPLETED",
+    "EDITING",
+    "FAILED",
+    "CANCELLED",
+    "ARCHIVED",
+]
+
+
+class TripCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    user_query: str = Field(default="", max_length=2000)
+    destination: str | None = Field(default=None, max_length=200)
+    departure_city: str | None = Field(default=None, max_length=200)
+    start_date: date | None = None
+    end_date: date | None = None
+    currency: str = Field(default="USD", max_length=10)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class TripPatchRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=255)
+    destination: str | None = Field(default=None, max_length=200)
+    departure_city: str | None = Field(default=None, max_length=200)
+    start_date: date | None = None
+    end_date: date | None = None
+    currency: str | None = Field(default=None, max_length=10)
+    metadata: dict[str, Any] | None = None
+    expected_lock_version: int | None = Field(default=None, ge=1)
+
 
 class TripPlanRequestV2(BaseModel):
-    query: str = Field(default="", max_length=2000)
-    destination: Optional["str"] = None
-    departure_city: Optional["str"] = None
-    start_date: Optional["str"] = None
-    end_date: Optional["str"] = None
+    mode: Literal["full", "day", "section"] = "full"
+    user_query: str | None = Field(default=None, max_length=2000)
+    query: str | None = Field(default=None, max_length=2000)
+    destination: str | None = Field(default=None, max_length=200)
+    departure_city: str | None = Field(default=None, max_length=200)
+    start_date: str | date | None = None
+    end_date: str | date | None = None
+    target_day: int | None = Field(default=None, ge=1)
+    target_section: (
+        Literal[
+            "flight", "hotel", "weather", "activities", "meals", "transit", "budget"
+        ]
+        | None
+    ) = None
+    preserve_user_edits: bool = True
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class TripRetryRequest(BaseModel):
+    domains: list[Literal["flight", "hotel", "weather", "synthesis"]] = Field(
+        default_factory=lambda: ["flight", "hotel", "weather", "synthesis"],
+        min_length=1,
+    )
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class TripCancelRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class ItineraryItemCreateRequest(BaseModel):
+    day_number: int = Field(..., ge=1)
+    title: str = Field(..., min_length=1, max_length=255)
+    description: str | None = None
+    category: Literal["flight", "hotel", "activity", "transit", "meal"] = "activity"
+    start_time: str | datetime | None = None
+    end_time: str | datetime | None = None
+    location_name: str | None = Field(default=None, max_length=255)
+    latitude: float | None = None
+    longitude: float | None = None
+    estimated_cost: float = Field(default=0.0, ge=0.0)
+    currency: str = Field(default="USD", max_length=10)
+    booking_reference: str | None = Field(default=None, max_length=128)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ItineraryItemPatchRequest(BaseModel):
+    day_number: int | None = Field(default=None, ge=1)
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = None
+    category: Literal["flight", "hotel", "activity", "transit", "meal"] | None = None
+    start_time: str | datetime | None = None
+    end_time: str | datetime | None = None
+    location_name: str | None = Field(default=None, max_length=255)
+    latitude: float | None = None
+    longitude: float | None = None
+    estimated_cost: float | None = Field(default=None, ge=0.0)
+    currency: str | None = Field(default=None, max_length=10)
+    booking_reference: str | None = Field(default=None, max_length=128)
+    metadata: dict[str, Any] | None = None
+
+
+class ItineraryReorderRequest(BaseModel):
+    day_number: int = Field(..., ge=1)
+    ordered_item_ids: list[str] = Field(..., min_length=1)
+
+
+class ItineraryMoveRequest(BaseModel):
+    target_day_number: int = Field(..., ge=1)
+    target_sort_order: int | None = Field(default=None, ge=1)
+
+
+class BudgetEntryCreateRequest(BaseModel):
+    category: Literal["flights", "lodging", "activities", "food", "transit", "misc"]
+    allocated_amount: float = Field(default=0.0, ge=0.0)
+    actual_amount: float = Field(default=0.0, ge=0.0)
+    currency: str = Field(default="USD", max_length=10)
+    notes: str | None = None
+
+
+class BudgetEntryPatchRequest(BaseModel):
+    allocated_amount: float | None = Field(default=None, ge=0.0)
+    actual_amount: float | None = Field(default=None, ge=0.0)
+    currency: str | None = Field(default=None, max_length=10)
+    notes: str | None = None
+
+
+class TripRestoreVersionRequest(BaseModel):
+    change_summary: str | None = Field(default="Restored from snapshot")
 
 
 class TripResponseV2(BaseModel):
     id: str
+    trip_id: str | None = None
     correlation_id: str
     status: str
     query: str
-    summary: Optional["str"] = None
+    title: str | None = None
+    destination: str | None = None
+    departure_city: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    summary: str | None = None
     itinerary_details: dict[str, Any] | None = None
+    itinerary_items: list[dict[str, Any]] = Field(default_factory=list)
+    budget_entries: list[dict[str, Any]] = Field(default_factory=list)
+    collaborators: list[dict[str, Any]] = Field(default_factory=list)
     providers_degraded: dict[str, bool] = Field(default_factory=dict)
+    lock_version: int = 1
     created_at: str
+    updated_at: str | None = None
