@@ -28,7 +28,6 @@ def upgrade() -> None:
         expires_at TIMESTAMPTZ NOT NULL,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
-
     CREATE TABLE IF NOT EXISTS trip_shares (
         id VARCHAR(64) PRIMARY KEY,
         trip_id VARCHAR(64) NOT NULL,
@@ -41,7 +40,6 @@ def upgrade() -> None:
         UNIQUE(trip_id, grantee_id),
         FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
-
     CREATE TABLE IF NOT EXISTS active_sessions (
         session_id VARCHAR(64) PRIMARY KEY,
         user_id VARCHAR(64) NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
@@ -53,7 +51,6 @@ def upgrade() -> None:
         last_active_at TIMESTAMPTZ DEFAULT NOW(),
         expires_at TIMESTAMPTZ NOT NULL
     );
-
     CREATE TABLE IF NOT EXISTS user_mfa_factors (
         user_id VARCHAR(64) PRIMARY KEY REFERENCES user_profiles(user_id) ON DELETE CASCADE,
         secret_encrypted TEXT NOT NULL,
@@ -62,7 +59,6 @@ def upgrade() -> None:
         enabled BOOLEAN DEFAULT FALSE,
         updated_at TIMESTAMPTZ DEFAULT NOW()
     );
-
     CREATE TABLE IF NOT EXISTS verified_domains (
         org_id VARCHAR(64) NOT NULL REFERENCES orgs(org_id) ON DELETE CASCADE,
         domain VARCHAR(255) NOT NULL,
@@ -74,7 +70,6 @@ def upgrade() -> None:
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_verified_domains_global_verified
         ON verified_domains(domain) WHERE verified = TRUE;
-
     CREATE TABLE IF NOT EXISTS deletion_cancellation_tokens (
         token_hash VARCHAR(128) PRIMARY KEY,
         user_id VARCHAR(64) NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,

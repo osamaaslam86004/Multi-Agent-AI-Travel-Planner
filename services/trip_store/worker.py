@@ -82,14 +82,12 @@ async def handle_synthesis_completed(event: CloudEvent) -> None:
         raw_tenant if raw_tenant and str(raw_tenant).strip() else "default"
     ).strip()
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
-
     # Gap H: Idempotency check
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         logger.info(
             f"Duplicate event '{event.id}' already processed by group '{CONSUMER_GROUP}'; skipping."
         )
         return
-
     user_query = data.get("user_query", "")
     flight_results = data.get("flight_results", "")
     hotel_results = data.get("hotel_results", "")
@@ -103,7 +101,6 @@ async def handle_synthesis_completed(event: CloudEvent) -> None:
     target_day = data.get("target_day")
     target_section = data.get("target_section")
     preserve_user_edits = data.get("preserve_user_edits", True)
-
     logger.info(f"Trip store worker persisting completed trip '{cid}'")
     res = await upsert_trip_result(
         tenant_id=tenant_id,
@@ -123,10 +120,8 @@ async def handle_synthesis_completed(event: CloudEvent) -> None:
         target_section=target_section,
         preserve_user_edits=preserve_user_edits,
     )
-
     if res and event.id:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
-
     await record_trip_event(
         tenant_id=tenant_id,
         correlation_id=cid,

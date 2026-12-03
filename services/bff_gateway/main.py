@@ -830,6 +830,30 @@ async def cancel_trip_workflow(
         user_id=user_id,
         reason=cancel_req.reason,
     )
+    target_cid = res.get("correlation_id") or trip_id
+    try:
+        from services.synthesis_service.barrier import BarrierStateMachine
+
+        barrier_sm = BarrierStateMachine(redis_url=REDIS_URL, password=REDIS_PASSWORD)
+        await barrier_sm.connect()
+        await barrier_sm.cancel_barrier(target_cid, tenant_id=tenant_id)
+        await barrier_sm.close()
+    except Exception as exc:
+        logger.warning(f"Failed to cancel Redis barrier for '{target_cid}': {exc}")
+    try:
+        await event_bus.publish_progress(
+            target_cid,
+            {
+                "stage": "cancelled",
+                "message": f"Planning cancelled: {cancel_req.reason or 'User requested cancellation'}",
+                "status": "CANCELLED",
+            },
+            tenant_id=tenant_id,
+        )
+    except Exception as exc:
+        logger.warning(
+            f"Failed to publish cancellation progress for '{target_cid}': {exc}"
+        )
     return res
 
 

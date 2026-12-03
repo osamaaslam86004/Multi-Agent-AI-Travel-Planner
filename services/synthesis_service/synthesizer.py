@@ -280,18 +280,14 @@ def normalize_synthesis_output(
     """
     items: list[dict[str, Any]] = []
     budgets: list[dict[str, Any]] = []
-
     text_to_parse = itinerary or final_response or ""
     lines = text_to_parse.split("\n")
-
     current_day = 1
     sort_order = 1
-
     for line in lines:
         line_s = line.strip()
         if not line_s:
             continue
-
         # Check for Day headers (e.g. ## Day 1, Day 2: Tokyo)
         import re
 
@@ -303,7 +299,6 @@ def normalize_synthesis_output(
                 continue
             except ValueError:
                 pass
-
         # Check for activity / bullet items
         if line_s.startswith(
             ("-", "*", "1.", "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9.")
@@ -333,7 +328,6 @@ def normalize_synthesis_output(
                     or "bus" in item_text.lower()
                 ):
                     cat = "transit"
-
                 items.append(
                     {
                         "day_number": current_day,
@@ -346,7 +340,6 @@ def normalize_synthesis_output(
                     }
                 )
                 sort_order += 1
-
     # Fallback item if no bullets parsed
     if not items:
         items.append(
@@ -362,7 +355,6 @@ def normalize_synthesis_output(
                 "currency": "USD",
             }
         )
-
     # Default budget categories
     budgets = [
         {
@@ -396,5 +388,4 @@ def normalize_synthesis_output(
             "currency": "USD",
         },
     ]
-
     return items, budgets

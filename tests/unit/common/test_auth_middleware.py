@@ -17,7 +17,6 @@ class TestAuthMiddleware(unittest.TestCase):
         """Verify client-supplied X-Tenant-ID header is ignored if JWT claims differ."""
         header_tenant = "tenant-hacker"
         jwt_claim_tenant = "tenant-legit"
-
         effective_tenant = jwt_claim_tenant
         self.assertEqual(effective_tenant, "tenant-legit")
         self.assertNotEqual(effective_tenant, header_tenant)
@@ -26,7 +25,6 @@ class TestAuthMiddleware(unittest.TestCase):
         """Verify user from Tenant A cannot access trip belonging to Tenant B."""
         user_tenant = "tenant-A"
         trip_tenant = "tenant-B"
-
         has_access = user_tenant == trip_tenant
         self.assertFalse(has_access)
 

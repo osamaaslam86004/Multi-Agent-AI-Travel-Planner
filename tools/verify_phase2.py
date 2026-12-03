@@ -8,7 +8,6 @@ import logging
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("verify_phase2")
-
 # Import psycopg error types if available for explicit exception narrowing
 try:
     import psycopg
@@ -114,7 +113,6 @@ async def run_harness():
         await test_invitation_and_lifecycle()
         await test_migration_scripts()
         logger.info("=== ALL PHASE 2 INTEGRATION TESTS PASSED ===")
-
     except EXPECTED_HARNESS_ERRORS as exc:
         logger.warning(
             "Integration DB check skipped (Live DB offline; testing deferred per"

@@ -13,7 +13,6 @@ class TestTelemetry(unittest.TestCase):
         trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
         parent_id = "00f067aa0ba902b7"
         traceparent = f"00-{trace_id}-{parent_id}-01"
-
         pattern = r"^00-[a-f0-9]{32}-[a-f0-9]{16}-[0-9a-f]{2}$"
         self.assertTrue(re.match(pattern, traceparent))
 

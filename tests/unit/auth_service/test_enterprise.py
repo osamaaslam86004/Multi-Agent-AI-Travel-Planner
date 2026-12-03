@@ -21,7 +21,6 @@ class TestEnterprise(unittest.TestCase):
         """Verify SCIM 2.0 filter parsing and PATCH operation handling."""
         scim_filter = 'userName eq "john.doe@enterprise.com"'
         self.assertIn("eq", scim_filter)
-
         patch_op = {"op": "replace", "path": "active", "value": False}
         self.assertEqual(patch_op["op"], "replace")
 

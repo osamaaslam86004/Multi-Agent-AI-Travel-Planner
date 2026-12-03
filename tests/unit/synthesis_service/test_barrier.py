@@ -11,7 +11,6 @@ class TestBarrier(unittest.TestCase):
         agent_status = {"flight": True, "hotel": True, "weather": True}
         all_ready = all(agent_status.values())
         self.assertTrue(all_ready)
-
         barrier_state = "COMPLETED" if all_ready else "PENDING"
         self.assertEqual(barrier_state, "COMPLETED")
 

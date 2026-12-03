@@ -20,7 +20,6 @@ TripStatus = Literal[
     "CANCELLED",
     "ARCHIVED",
 ]
-
 WorkflowAttemptStatus = Literal[
     "QUEUED",
     "RUNNING",

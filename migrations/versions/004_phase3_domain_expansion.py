@@ -33,7 +33,6 @@ def upgrade() -> None:
         updated_at TIMESTAMPTZ DEFAULT NOW(),
         UNIQUE(user_id)
     );
-
     -- Trip Versions
     CREATE TABLE IF NOT EXISTS trip_versions (
         version_id VARCHAR(64) PRIMARY KEY,
@@ -47,7 +46,6 @@ def upgrade() -> None:
         UNIQUE(trip_id, version_number),
         FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
-
     -- Trip Collaborators
     CREATE TABLE IF NOT EXISTS trip_collaborators (
         trip_id VARCHAR(64) NOT NULL,
@@ -59,7 +57,6 @@ def upgrade() -> None:
         PRIMARY KEY (trip_id, user_id),
         FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
-
     -- Itinerary Items
     CREATE TABLE IF NOT EXISTS itinerary_items (
         item_id VARCHAR(64) PRIMARY KEY,
@@ -83,7 +80,6 @@ def upgrade() -> None:
         updated_at TIMESTAMPTZ DEFAULT NOW(),
         FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
-
     -- Budget Entries
     CREATE TABLE IF NOT EXISTS budget_entries (
         entry_id VARCHAR(64) PRIMARY KEY,
@@ -98,7 +94,6 @@ def upgrade() -> None:
         updated_at TIMESTAMPTZ DEFAULT NOW(),
         FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
-
     -- Saved Items
     CREATE TABLE IF NOT EXISTS saved_items (
         saved_id VARCHAR(64) PRIMARY KEY,
@@ -110,7 +105,6 @@ def upgrade() -> None:
         tags JSONB DEFAULT '[]'::jsonb,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
-
     -- Travel Documents
     CREATE TABLE IF NOT EXISTS travel_documents (
         doc_id VARCHAR(64) PRIMARY KEY,
@@ -124,7 +118,6 @@ def upgrade() -> None:
         metadata JSONB DEFAULT '{}'::jsonb,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
-
     -- Notifications
     CREATE TABLE IF NOT EXISTS notifications (
         notification_id VARCHAR(64) PRIMARY KEY,
@@ -137,7 +130,6 @@ def upgrade() -> None:
         payload JSONB DEFAULT '{}'::jsonb,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
-
     -- User Feedback
     CREATE TABLE IF NOT EXISTS user_feedback (
         feedback_id VARCHAR(64) PRIMARY KEY,
@@ -149,7 +141,6 @@ def upgrade() -> None:
         generation_quality_score DOUBLE PRECISION,
         created_at TIMESTAMPTZ DEFAULT NOW()
     );
-
     -- Provider Data Provenance
     CREATE TABLE IF NOT EXISTS provider_provenance (
         provenance_id VARCHAR(64) PRIMARY KEY,

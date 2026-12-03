@@ -14,7 +14,6 @@ class TestCleanupExpiredData(unittest.TestCase):
             "status": "SCHEDULED",
         }
         self.assertEqual(deletion_schedule["status"], "SCHEDULED")
-
         # Cancel deletion
         deletion_schedule["status"] = "CANCELLED"
         self.assertEqual(deletion_schedule["status"], "CANCELLED")

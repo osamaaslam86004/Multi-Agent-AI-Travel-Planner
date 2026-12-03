@@ -12,7 +12,6 @@ revision: str = "005_phase3_rls_policies"
 down_revision: str | None = "004b_phase3_runtime_tables"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
-
 TENANT_TABLES = [
     "user_profiles",
     "trips",
@@ -36,7 +35,6 @@ TENANT_TABLES = [
 
 def upgrade() -> None:
     op.execute("SET lock_timeout = '5s';")
-
     # 1. Helper Stored Function
     op.execute("""
     CREATE OR REPLACE FUNCTION set_tenant_context(p_tenant_id VARCHAR(64))
@@ -49,7 +47,6 @@ def upgrade() -> None:
     END;
     $$ LANGUAGE plpgsql;
     """)
-
     # 2. Drop Legacy Policies
     op.execute("""
     DROP POLICY IF EXISTS tenant_isolation_trips ON trips;
@@ -58,7 +55,6 @@ def upgrade() -> None:
     DROP POLICY IF EXISTS tenant_isolation_outbox ON outbox;
     DROP POLICY IF EXISTS user_profiles_tenant_isolation ON user_profiles;
     """)
-
     # 3. Enable + FORCE RLS & Create Strict Policies with USING and WITH CHECK
     for tbl in TENANT_TABLES:
         op.execute(f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY;")

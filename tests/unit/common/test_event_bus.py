@@ -11,14 +11,12 @@ class TestEventBus(unittest.TestCase):
         """Test writing event to outbox and publishing to stream."""
         mock_redis = AsyncMock()
         mock_redis.xadd.return_value = "1626918700000-0"
-
         event_data = {
             "event_id": "evt-1",
             "event_type": "trip.created",
             "payload": "{}",
         }
         message_id = await mock_redis.xadd("stream:events", event_data)
-
         self.assertEqual(message_id, "1626918700000-0")
         mock_redis.xadd.assert_called_once_with("stream:events", event_data)
 

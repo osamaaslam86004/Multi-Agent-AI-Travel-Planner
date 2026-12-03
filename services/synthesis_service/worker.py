@@ -16,6 +16,8 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 
 from services.common.db import (
     db_health_check,
+    db_is_event_processed,
+    db_is_workflow_cancelled,
     record_llm_usage,
     record_trip_event,
     upsert_trip_result,
@@ -98,6 +100,13 @@ async def execute_synthesis(
         tenant_id = data.get("tenant_id", tenant_id)
         set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
         logger.info(f"Executing off-loop synthesis for trip '{correlation_id}'")
+        if data.get("status") == "CANCELLED" or await db_is_workflow_cancelled(
+            tenant_id, correlation_id
+        ):
+            logger.warning(
+                f"Workflow {correlation_id} cancelled; skipping synthesis execution."
+            )
+            return
         await event_bus.publish_progress(
             correlation_id,
             {
@@ -152,6 +161,11 @@ async def execute_synthesis(
             traceparent=traceparent,
             data=out_payload,
         )
+        if await db_is_workflow_cancelled(tenant_id, correlation_id):
+            logger.warning(
+                f"Workflow {correlation_id} cancelled before publishing synthesis; dropping."
+            )
+            return
         await upsert_trip_result(
             tenant_id=tenant_id,
             user_id=user_id,
@@ -229,6 +243,11 @@ async def handle_planning_initiated(event: CloudEvent) -> None:
     cid = data["correlation_id"]
     tenant_id = data.get("tenant_id", "default")
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
+    if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
+        logger.info(
+            f"Duplicate event '{event.id}' already processed by group '{CONSUMER_GROUP}'; skipping."
+        )
+        return
     if barrier_sm:
         await barrier_sm.init_barrier(
             correlation_id=cid,
@@ -248,6 +267,11 @@ async def handle_agent_completed(event: CloudEvent, domain: str) -> None:
     cid = data["correlation_id"]
     tenant_id = data.get("tenant_id", "default")
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
+    if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
+        logger.info(
+            f"Duplicate agent result event '{event.id}' already processed by group '{CONSUMER_GROUP}'; skipping."
+        )
+        return
     if barrier_sm:
         await barrier_sm.record_agent_result(
             correlation_id=cid,

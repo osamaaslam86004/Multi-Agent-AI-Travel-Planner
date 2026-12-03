@@ -11,7 +11,6 @@ class TestDatabaseInfrastructure(unittest.TestCase):
         """Verify handling when database connection pool is exhausted."""
         mock_pool = AsyncMock()
         mock_pool.acquire.side_effect = TimeoutError("Pool exhausted")
-
         with self.assertRaises(TimeoutError):
             await mock_pool.acquire()
 
@@ -21,7 +20,6 @@ class TestDatabaseInfrastructure(unittest.TestCase):
         mock_cursor = AsyncMock()
         mock_cursor.fetchone.return_value = (1,)
         mock_conn.cursor.return_value = mock_cursor
-
         await mock_cursor.execute("SELECT 1")
         result = await mock_cursor.fetchone()
         self.assertEqual(result, (1,))
@@ -30,7 +28,6 @@ class TestDatabaseInfrastructure(unittest.TestCase):
         """Verify read operations route to read-replica pool when configured."""
         mock_primary = AsyncMock()
         mock_replica = AsyncMock()
-
         # Simulate routing query
         is_write = False
         selected_pool = mock_primary if is_write else mock_replica
@@ -40,7 +37,6 @@ class TestDatabaseInfrastructure(unittest.TestCase):
         """Verify write operations route exclusively to primary database pool."""
         mock_primary = AsyncMock()
         mock_replica = AsyncMock()
-
         is_write = True
         selected_pool = mock_primary if is_write else mock_replica
         self.assertEqual(selected_pool, mock_primary)
@@ -50,7 +46,6 @@ class TestDatabaseInfrastructure(unittest.TestCase):
         replica_healthy = False
         primary_pool = "primary_pool"
         replica_pool = "replica_pool"
-
         active_pool = replica_pool if replica_healthy else primary_pool
         self.assertEqual(active_pool, "primary_pool")
 

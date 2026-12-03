@@ -32,7 +32,6 @@ except ImportError:
             return unittest.TestCase().assertRaises(*args)
 
     pytest = _MockPytest()
-
 SERVICE_ENTRYPOINTS = [
     "services.auth_service.main",
     "services.auth_service.security",

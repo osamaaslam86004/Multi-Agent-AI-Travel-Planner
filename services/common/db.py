@@ -2081,8 +2081,13 @@ async def db_can_access_trip(
                     allowed_levels = {
                         "read": {"read", "write", "admin"},
                         "write": {"write", "admin"},
-                        "share": {"admin"},
+                        "edit": {"write", "admin"},
+                        "plan": {"write", "admin"},
+                        "cancel": {"admin"},
                         "delete": {"admin"},
+                        "share": {"admin"},
+                        "archive": {"admin"},
+                        "restore": {"admin"},
                     }
                     if share and share[0] in allowed_levels.get(action, set()):
                         return True
@@ -2094,10 +2099,15 @@ async def db_can_access_trip(
                     if collab:
                         c_role = collab[0]
                         collab_allowed = {
-                            "read": {"viewer", "editor", "admin", "owner"},
-                            "write": {"editor", "admin", "owner"},
-                            "share": {"admin", "owner"},
-                            "delete": {"owner"},
+                            "read": {"viewer", "editor", "co_owner", "admin", "owner"},
+                            "write": {"editor", "co_owner", "admin", "owner"},
+                            "edit": {"editor", "co_owner", "admin", "owner"},
+                            "plan": {"editor", "co_owner", "admin", "owner"},
+                            "cancel": {"co_owner", "admin", "owner"},
+                            "share": {"co_owner", "admin", "owner"},
+                            "delete": {"owner", "admin"},
+                            "archive": {"co_owner", "admin", "owner"},
+                            "restore": {"co_owner", "admin", "owner"},
                         }
                         if c_role in collab_allowed.get(action, set()):
                             return True
@@ -3147,7 +3157,7 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
     trip_id = item_dict["trip_id"]
     tenant_id = item_dict.get("tenant_id", "default")
     day_number = item_dict["day_number"]
-    sort_order = item_dict.get("sort_order", 1)
+    sort_order = item_dict.get("sort_order") or 0
     title = item_dict["title"]
     description = item_dict.get("description")
     category = item_dict.get("category", "activity")
@@ -3159,19 +3169,41 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
     estimated_cost = item_dict.get("estimated_cost", 0.0)
     currency = item_dict.get("currency", "USD")
     booking_ref = item_dict.get("booking_reference")
-    metadata = json.dumps(item_dict.get("metadata", {}))
+    user_id = item_dict.get("user_id", "unknown")
+    meta = item_dict.get("metadata") or {}
+    if "edit" not in meta:
+        meta["edit"] = {
+            "is_user_edited": True,
+            "edited_by": user_id,
+            "edited_at": datetime.now(UTC).isoformat(),
+            "edit_source": "create",
+            "locked_from_regeneration": True,
+        }
+    metadata = json.dumps(meta)
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
+                        "SELECT trip_id FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        (trip_id, trip_id, tenant_id),
+                    )
+                    t_row = await cur.fetchone()
+                    real_trip_id = t_row[0] if t_row else trip_id
+                    if sort_order <= 0:
+                        await cur.execute(
+                            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
+                            (real_trip_id, tenant_id, day_number),
+                        )
+                        sort_order = (await cur.fetchone())[0]
+                    await cur.execute(
                         "INSERT INTO itinerary_items (item_id, trip_id, tenant_id, day_number, sort_order, title, description, "
                         "category, start_time, end_time, location_name, latitude, longitude, estimated_cost, currency, booking_reference, metadata) "
                         "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb);",
                         (
                             item_id,
-                            trip_id,
+                            real_trip_id,
                             tenant_id,
                             day_number,
                             sort_order,
@@ -3189,8 +3221,16 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
                             metadata,
                         ),
                     )
+                    await db_create_trip_version(
+                        tenant_id,
+                        real_trip_id,
+                        user_id,
+                        f"Added itinerary item '{title}'",
+                        conn=conn,
+                    )
                 return item_id
     item_dict["item_id"] = item_id
+    item_dict["sort_order"] = sort_order if sort_order > 0 else 1
     _in_memory_db["itinerary_items"].append(item_dict)
     return item_id
 
@@ -3552,41 +3592,75 @@ async def db_update_itinerary_item(
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
-                set_clauses: list[Any] = []
-                params = []
-                for k, v in effective_updates.items():
-                    if k not in _ITINERARY_UPDATABLE_COLS:
-                        continue
-                    col_ident = psycopg_sql.Identifier(k) if psycopg_sql else k
-                    if k == "metadata":
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT trip_id, day_number FROM itinerary_items WHERE item_id = %s AND tenant_id = %s;",
+                        (item_id, tenant_id),
+                    )
+                    item_row = await cur.fetchone()
+                    if not item_row:
+                        return False
+                    real_trip_id = item_row[0]
+                    set_clauses: list[Any] = []
+                    params = []
+                    for k, v in effective_updates.items():
+                        if k not in _ITINERARY_UPDATABLE_COLS:
+                            continue
+                        col_ident = psycopg_sql.Identifier(k) if psycopg_sql else k
+                        if k == "metadata":
+                            set_clauses.append(
+                                psycopg_sql.SQL("{} = %s::jsonb").format(col_ident)
+                                if psycopg_sql
+                                else f"{k} = %s::jsonb"
+                            )
+                            params.append(json.dumps(v))
+                        else:
+                            set_clauses.append(
+                                psycopg_sql.SQL("{} = %s").format(col_ident)
+                                if psycopg_sql
+                                else f"{k} = %s"
+                            )
+                            params.append(v)
+                    # Merge user edit metadata provenance
+                    edit_metadata = {
+                        "is_user_edited": True,
+                        "edited_by": user_id or "unknown",
+                        "edited_at": datetime.now(UTC).isoformat(),
+                        "edit_source": "update",
+                        "locked_from_regeneration": True,
+                    }
+                    if psycopg_sql:
                         set_clauses.append(
-                            psycopg_sql.SQL("{} = %s::jsonb").format(col_ident)
-                            if psycopg_sql
-                            else f"{k} = %s::jsonb"
+                            psycopg_sql.SQL(
+                                "metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{edit}', %s::jsonb)"
+                            )
                         )
-                        params.append(json.dumps(v))
                     else:
                         set_clauses.append(
-                            psycopg_sql.SQL("{} = %s").format(col_ident)
-                            if psycopg_sql
-                            else f"{k} = %s"
+                            "metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{edit}', %s::jsonb)"
                         )
-                        params.append(v)
-                if not set_clauses:
-                    return False
-                query: Any
-                if psycopg_sql:
-                    set_clauses.append(psycopg_sql.SQL("updated_at = NOW()"))
-                    query = psycopg_sql.SQL(
-                        "UPDATE itinerary_items SET {} WHERE item_id = %s;"
-                    ).format(psycopg_sql.SQL(", ").join(set_clauses))
-                else:
-                    set_clauses.append("updated_at = NOW()")
-                    query = f"UPDATE itinerary_items SET {', '.join(set_clauses)} WHERE item_id = %s;"
-                params.append(item_id)
-                async with conn.cursor() as cur:
+                    params.append(json.dumps(edit_metadata))
+
+                    if psycopg_sql:
+                        set_clauses.append(psycopg_sql.SQL("updated_at = NOW()"))
+                        query = psycopg_sql.SQL(
+                            "UPDATE itinerary_items SET {} WHERE item_id = %s AND tenant_id = %s;"
+                        ).format(psycopg_sql.SQL(", ").join(set_clauses))
+                    else:
+                        set_clauses.append("updated_at = NOW()")
+                        query = f"UPDATE itinerary_items SET {', '.join(set_clauses)} WHERE item_id = %s AND tenant_id = %s;"
+                    params.extend([item_id, tenant_id])
                     await cur.execute(query, tuple(params))
-                    return cur.rowcount > 0
+                    updated = cur.rowcount > 0
+                    if updated:
+                        await db_create_trip_version(
+                            tenant_id,
+                            real_trip_id,
+                            user_id or "user",
+                            f"Updated itinerary item '{item_id}'",
+                            conn=conn,
+                        )
+                    return updated
     for item in _in_memory_db["itinerary_items"]:
         if item.get("item_id") == item_id:
             item.update(
@@ -3611,11 +3685,44 @@ async def db_delete_itinerary_item(
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
-                async with conn.cursor() as cur:
+                async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "DELETE FROM itinerary_items WHERE item_id = %s;", (item_id,)
+                        "SELECT trip_id, day_number FROM itinerary_items WHERE item_id = %s AND tenant_id = %s;",
+                        (item_id, tenant_id),
                     )
-                    return cur.rowcount > 0
+                    row = await cur.fetchone()
+                    if not row:
+                        return False
+                    real_trip_id, day_num = row[0], row[1]
+                    await cur.execute(
+                        "DELETE FROM itinerary_items WHERE item_id = %s AND tenant_id = %s;",
+                        (item_id, tenant_id),
+                    )
+                    deleted = cur.rowcount > 0
+                    if deleted:
+                        # Rebalance sort order on remaining items
+                        await cur.execute(
+                            """
+                            WITH reordered AS (
+                                SELECT item_id, ROW_NUMBER() OVER (ORDER BY sort_order, created_at) AS new_sort
+                                FROM itinerary_items
+                                WHERE trip_id = %s AND tenant_id = %s AND day_number = %s
+                            )
+                            UPDATE itinerary_items i
+                            SET sort_order = r.new_sort, updated_at = NOW()
+                            FROM reordered r
+                            WHERE i.item_id = r.item_id;
+                            """,
+                            (real_trip_id, tenant_id, day_num),
+                        )
+                        await db_create_trip_version(
+                            tenant_id,
+                            real_trip_id,
+                            user_id or "user",
+                            f"Deleted itinerary item '{item_id}'",
+                            conn=conn,
+                        )
+                    return deleted
     before = len(_in_memory_db["itinerary_items"])
     _in_memory_db["itinerary_items"] = [
         i for i in _in_memory_db["itinerary_items"] if i.get("item_id") != item_id
@@ -4043,7 +4150,7 @@ async def db_archive_expired_trips(
                 if conn:
                     async with conn.cursor() as cur:
                         await cur.execute(
-                            "SELECT COUNT(*) FROM trips WHERE status = 'DONE' AND updated_at < NOW() - (%s || ' years')::INTERVAL;",
+                            "SELECT COUNT(*) FROM trips WHERE status IN ('COMPLETED', 'PARTIAL', 'DONE') AND updated_at < NOW() - (%s || ' years')::INTERVAL;",
                             (active_years,),
                         )
                         row = await cur.fetchone()
@@ -4057,7 +4164,7 @@ async def db_archive_expired_trips(
                     await cur.execute(
                         "WITH upd AS ("
                         "  SELECT trip_id FROM trips "
-                        "  WHERE status = 'DONE' AND updated_at < NOW() - (%s || ' years')::INTERVAL "
+                        "  WHERE status IN ('COMPLETED', 'PARTIAL', 'DONE') AND updated_at < NOW() - (%s || ' years')::INTERVAL "
                         "  LIMIT %s"
                         ") UPDATE trips SET status = 'ARCHIVED', archived_at = NOW(), updated_at = NOW() "
                         "WHERE trip_id IN (SELECT trip_id FROM upd);",
@@ -4071,7 +4178,7 @@ async def db_archive_expired_trips(
     cutoff = datetime.now(UTC) - timedelta(days=active_years * 365)
     archived_count = 0
     for trip in _in_memory_db["trips"].values():
-        if trip.get("status") == "DONE":
+        if trip.get("status") in ("COMPLETED", "PARTIAL", "DONE"):
             upd = trip.get("updated_at") or trip.get("created_at")
             if upd and str(upd) < cutoff.isoformat():
                 if not dry_run:
@@ -4701,13 +4808,15 @@ async def require_trip_permission(
                     if collab:
                         role = collab[0]
                         role_allowed = {
-                            "read": {"viewer", "editor", "co_owner", "owner"},
-                            "write": {"editor", "co_owner", "owner"},
-                            "plan": {"editor", "co_owner", "owner"},
-                            "cancel": {"co_owner", "owner"},
-                            "delete": {"owner"},
-                            "share": {"co_owner", "owner"},
-                            "archive": {"co_owner", "owner"},
+                            "read": {"viewer", "editor", "co_owner", "owner", "admin"},
+                            "write": {"editor", "co_owner", "owner", "admin"},
+                            "edit": {"editor", "co_owner", "owner", "admin"},
+                            "plan": {"editor", "co_owner", "owner", "admin"},
+                            "cancel": {"co_owner", "owner", "admin"},
+                            "delete": {"owner", "admin"},
+                            "share": {"co_owner", "owner", "admin"},
+                            "archive": {"co_owner", "owner", "admin"},
+                            "restore": {"co_owner", "owner", "admin"},
                         }
                         if role in role_allowed.get(action, set()):
                             return trip
@@ -5000,8 +5109,8 @@ async def db_is_event_processed(
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT 1 FROM processed_events WHERE event_id = %s AND tenant_id = %s;",
-                        (event_id, tenant_id),
+                        "SELECT 1 FROM processed_events WHERE event_id = %s AND tenant_id = %s AND consumer_group = %s;",
+                        (event_id, tenant_id, consumer_group),
                     )
                     return (await cur.fetchone()) is not None
     return False
@@ -5019,7 +5128,7 @@ async def db_mark_event_processed(
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "INSERT INTO processed_events (event_id, tenant_id, consumer_group, processed_at) VALUES (%s, %s, %s, NOW()) ON CONFLICT (event_id) DO NOTHING;",
+                        "INSERT INTO processed_events (event_id, tenant_id, consumer_group, processed_at) VALUES (%s, %s, %s, NOW()) ON CONFLICT (event_id, consumer_group) DO NOTHING;",
                         (event_id, tenant_id, consumer_group),
                     )
                     return True
@@ -5546,3 +5655,27 @@ async def db_move_itinerary_item(
                     )
                     return res
     raise KeyError(f"Trip '{trip_id}' not found")
+
+
+async def db_is_workflow_cancelled(tenant_id: str, correlation_id: str) -> bool:
+    """Checks if a trip or workflow attempt has been cancelled in PostgreSQL (Gap F)."""
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT status FROM trips WHERE (correlation_id = %s OR active_correlation_id = %s OR trip_id = %s) AND tenant_id = %s;",
+                        (correlation_id, correlation_id, correlation_id, tenant_id),
+                    )
+                    row = await cur.fetchone()
+                    if row and row[0] == "CANCELLED":
+                        return True
+                    await cur.execute(
+                        "SELECT status FROM trip_workflow_attempts WHERE (correlation_id = %s OR trip_id = %s) AND tenant_id = %s;",
+                        (correlation_id, correlation_id, tenant_id),
+                    )
+                    row2 = await cur.fetchone()
+                    if row2 and row2[0] == "CANCELLED":
+                        return True
+    return False

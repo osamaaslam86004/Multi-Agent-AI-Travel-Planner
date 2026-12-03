@@ -4,10 +4,8 @@ on:
     branches: [ "main", "master" ]
   pull_request:
     branches: [ "main", "master" ]
-
 permissions:
   contents: read
-
 jobs:
   lint-and-test:
     name: Linting, Type Check & Unit Tests
@@ -15,13 +13,11 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: 'pip'
-
       - name: Install Dependencies
         shell: bash
         run: |
@@ -30,29 +26,23 @@ jobs:
           if [ -f pyproject.toml ]; then
             uv pip install --system -e . || pip install -e .
           fi
-
       - name: Run Ruff Linter
         shell: bash
         run: ruff check .
-
       - name: Run Mypy Type Check
         shell: bash
         run: mypy services/ --ignore-missing-imports
-
       - name: Run Unit Tests
         shell: bash
         run: PYTHONPATH=. pytest tests/unit -v
-
   docker-build-and-scan:
     name: Build & Scan Docker Images
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-
       - name: Build BFF Gateway Image
         uses: docker/build-push-action@v5
         with:
@@ -61,7 +51,6 @@ jobs:
           push: false
           tags: tb-bff-gateway:latest
           load: true
-
       - name: Run Trivy Vulnerability Scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:

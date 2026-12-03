@@ -1,4 +1,9 @@
-from services.common.db import db_health_check
+from services.common.db import (
+    db_health_check,
+    db_is_event_processed,
+    db_is_workflow_cancelled,
+    db_mark_event_processed,
+)
 from services.core.config import get_settings
 
 """
@@ -93,6 +98,27 @@ async def handle_planning_initiated(
         else getattr(data, "user_id", "unknown")
     )
     set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
+    # Gap H: Idempotency check
+    if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
+        logger.info(
+            f"Duplicate event '{event.id}' already processed by group '{CONSUMER_GROUP}'; skipping."
+        )
+        return
+    # Gap F: Execution fencing before work
+    if await db_is_workflow_cancelled(tenant_id, correlation_id):
+        logger.warning(
+            f"Workflow {correlation_id} is cancelled in DB; aborting execution."
+        )
+        return
+    if event_bus.client:
+        b_status = await event_bus.client.hget(
+            f"tenant:{tenant_id}:barrier:{correlation_id}", "status"
+        )
+        if b_status == "CANCELLED":
+            logger.warning(
+                f"Workflow {correlation_id} cancelled in Redis; aborting execution."
+            )
+            return
     # Gap F: Cancellation check before work
     if event_bus.client:
         b_status = await event_bus.client.hget(
@@ -146,7 +172,24 @@ async def handle_planning_initiated(
                     cached=False,
                 ),
             )
+            # Gap F: Execution fencing before publish
+            if await db_is_workflow_cancelled(tenant_id, correlation_id):
+                logger.warning(
+                    f"Workflow {correlation_id} cancelled before publish; dropping result."
+                )
+                return
+            if event_bus.client:
+                b_status = await event_bus.client.hget(
+                    f"tenant:{tenant_id}:barrier:{correlation_id}", "status"
+                )
+                if b_status == "CANCELLED":
+                    logger.warning(
+                        f"Workflow {correlation_id} cancelled before publish; dropping result."
+                    )
+                    return
             await event_bus.publish(STREAM_OUT, out_event)
+            if event.id:
+                await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
             await event_bus.publish_progress(
                 correlation_id,
                 {
