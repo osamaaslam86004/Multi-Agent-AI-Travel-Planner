@@ -266,3 +266,135 @@ def normalize_synthesis_to_structured(
             }
         )
     return items, budgets
+
+
+def normalize_synthesis_output(
+    itinerary: str,
+    final_response: str,
+    flight_results: str = "",
+    hotel_results: str = "",
+    weather_results: str = "",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """
+    Normalizes multi-agent synthesis textual output into structured itinerary_items and budget_entries (Section 4.4).
+    """
+    items: list[dict[str, Any]] = []
+    budgets: list[dict[str, Any]] = []
+
+    text_to_parse = itinerary or final_response or ""
+    lines = text_to_parse.split("\n")
+
+    current_day = 1
+    sort_order = 1
+
+    for line in lines:
+        line_s = line.strip()
+        if not line_s:
+            continue
+
+        # Check for Day headers (e.g. ## Day 1, Day 2: Tokyo)
+        import re
+
+        day_match = re.search(r"Day\s+(\d+)", line_s, re.IGNORECASE)
+        if day_match:
+            try:
+                current_day = int(day_match.group(1))
+                sort_order = 1
+                continue
+            except ValueError:
+                pass
+
+        # Check for activity / bullet items
+        if line_s.startswith(
+            ("-", "*", "1.", "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9.")
+        ):
+            item_text = line_s.lstrip(r"-\*123456789. ")
+            if item_text:
+                cat = "activity"
+                if "flight" in item_text.lower() or "airline" in item_text.lower():
+                    cat = "flight"
+                elif (
+                    "hotel" in item_text.lower()
+                    or "check-in" in item_text.lower()
+                    or "resort" in item_text.lower()
+                ):
+                    cat = "hotel"
+                elif (
+                    "dinner" in item_text.lower()
+                    or "lunch" in item_text.lower()
+                    or "breakfast" in item_text.lower()
+                    or "restaurant" in item_text.lower()
+                ):
+                    cat = "meal"
+                elif (
+                    "train" in item_text.lower()
+                    or "taxi" in item_text.lower()
+                    or "transit" in item_text.lower()
+                    or "bus" in item_text.lower()
+                ):
+                    cat = "transit"
+
+                items.append(
+                    {
+                        "day_number": current_day,
+                        "sort_order": sort_order,
+                        "title": item_text[:250],
+                        "description": item_text,
+                        "category": cat,
+                        "estimated_cost": 0.0,
+                        "currency": "USD",
+                    }
+                )
+                sort_order += 1
+
+    # Fallback item if no bullets parsed
+    if not items:
+        items.append(
+            {
+                "day_number": 1,
+                "sort_order": 1,
+                "title": "Synthesized Travel Plan",
+                "description": text_to_parse[:500]
+                if text_to_parse
+                else "Multi-agent travel itinerary",
+                "category": "activity",
+                "estimated_cost": 0.0,
+                "currency": "USD",
+            }
+        )
+
+    # Default budget categories
+    budgets = [
+        {
+            "category": "flights",
+            "allocated_amount": 0.0,
+            "actual_amount": 0.0,
+            "currency": "USD",
+        },
+        {
+            "category": "lodging",
+            "allocated_amount": 0.0,
+            "actual_amount": 0.0,
+            "currency": "USD",
+        },
+        {
+            "category": "activities",
+            "allocated_amount": 0.0,
+            "actual_amount": 0.0,
+            "currency": "USD",
+        },
+        {
+            "category": "food",
+            "allocated_amount": 0.0,
+            "actual_amount": 0.0,
+            "currency": "USD",
+        },
+        {
+            "category": "transit",
+            "allocated_amount": 0.0,
+            "actual_amount": 0.0,
+            "currency": "USD",
+        },
+    ]
+
+    return items, budgets

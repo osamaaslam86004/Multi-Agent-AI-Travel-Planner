@@ -60,9 +60,16 @@ class TripPlanRequestV2(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=128)
 
 
+RetryDomain = Literal["flight", "hotel", "weather", "synthesis"]
+
+
+def _default_retry_domains() -> list[RetryDomain]:
+    return ["flight", "hotel", "weather", "synthesis"]
+
+
 class TripRetryRequest(BaseModel):
-    domains: list[Literal["flight", "hotel", "weather", "synthesis"]] = Field(
-        default_factory=lambda: ["flight", "hotel", "weather", "synthesis"],
+    domains: list[RetryDomain] = Field(
+        default_factory=_default_retry_domains,
         min_length=1,
     )
     idempotency_key: str | None = Field(default=None, max_length=128)
@@ -131,6 +138,31 @@ class BudgetEntryPatchRequest(BaseModel):
 
 class TripRestoreVersionRequest(BaseModel):
     change_summary: str | None = Field(default="Restored from snapshot")
+
+
+class PlanningStatusResponse(BaseModel):
+    trip_id: str
+    status: str
+    correlation_id: str
+    attempt_number: int = 1
+    started_at: str | None = None
+    deadline_at: str | None = None
+    last_heartbeat_at: str | None = None
+    domains: dict[str, Any] = Field(default_factory=dict)
+    cancellation_requested: bool = False
+    last_error_code: str | None = None
+    current_version_number: int = 1
+    events_url: str | None = None
+
+
+class VersionDiffResponse(BaseModel):
+    trip_id: str
+    version_number: int
+    against_version: str = "current"
+    added_items: list[dict[str, Any]] = Field(default_factory=list)
+    removed_items: list[dict[str, Any]] = Field(default_factory=list)
+    modified_items: list[dict[str, Any]] = Field(default_factory=list)
+    metadata_changes: dict[str, Any] = Field(default_factory=dict)
 
 
 class TripResponseV2(BaseModel):

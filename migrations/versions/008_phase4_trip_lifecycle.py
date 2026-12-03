@@ -25,12 +25,10 @@ def upgrade() -> None:
     ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS deleted_by VARCHAR(64),
     ADD COLUMN IF NOT EXISTS lock_version INTEGER NOT NULL DEFAULT 1;
-
     -- Backfill legacy statuses to Phase 4 authoritative states
     UPDATE trips SET status = 'PLANNING' WHERE status = 'GATHERING';
     UPDATE trips SET status = 'COMPLETED' WHERE status = 'DONE';
     UPDATE trips SET status = 'DRAFT' WHERE status IS NULL OR status = '';
-
     -- Add indexes for lifecycle performance
     CREATE INDEX IF NOT EXISTS idx_trips_tenant_status ON trips (tenant_id, status);
     CREATE INDEX IF NOT EXISTS idx_trips_tenant_user_updated ON trips (tenant_id, user_id, updated_at DESC);
@@ -44,7 +42,6 @@ def downgrade() -> None:
     DROP INDEX IF EXISTS idx_trips_tenant_correlation;
     DROP INDEX IF EXISTS idx_trips_tenant_user_updated;
     DROP INDEX IF EXISTS idx_trips_tenant_status;
-
     ALTER TABLE trips
     DROP COLUMN IF EXISTS lock_version,
     DROP COLUMN IF EXISTS deleted_by,

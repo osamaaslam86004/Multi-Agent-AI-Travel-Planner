@@ -1053,12 +1053,13 @@ async def create_invitation_route(
     org_id: str, req: InvitationCreateRequest, user: CurrentUserDep, reauth: ReauthDep
 ):
     _require_org_scope(user, org_id, "org:manage")
-    validate_role_assignment(
+    if not validate_role_assignment(
         user.roles,
         req.role,
         caller_org_id=user.org_id,
         target_org_id=org_id,
-    )
+    ):
+        raise HTTPException(status_code=403, detail="Role assignment permission denied")
     return await lifecycle_service.create_invitation(
         req.email, org_id, req.role, user.user_id, req.expires_in_days
     )
@@ -1804,12 +1805,13 @@ async def assign_role_route(
         "org:manage"
     ):
         raise HTTPException(status_code=403, detail="Role assignment permission denied")
-    validate_role_assignment(
+    if not validate_role_assignment(
         user.roles,
         req.role,
         caller_org_id=user.org_id,
         target_org_id=req.org_id,
-    )
+    ):
+        raise HTTPException(status_code=403, detail="Role assignment permission denied")
     target = await lifecycle_service.get_profile(req.user_id)
     if not target or target.tenant_id != req.tenant_id:
         raise HTTPException(status_code=404, detail="User not found in tenant")
@@ -2066,12 +2068,15 @@ async def set_idp_config_route(
                 detail=f"Domain '{d_clean}' must be verified for organization '{org_id}' before configuring SSO.",
             )
     for mapped_role in req.group_role_mappings.values():
-        validate_role_assignment(
+        if not validate_role_assignment(
             user.roles,
             mapped_role,
             caller_org_id=user.org_id,
             target_org_id=org_id,
-        )
+        ):
+            raise HTTPException(
+                status_code=403, detail="Role assignment permission denied"
+            )
         if (
             ROLES_CATALOG[mapped_role.lower().strip().replace(" ", "_")].scope
             != "organization"

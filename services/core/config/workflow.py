@@ -4,10 +4,10 @@ Workflow Orchestration & Timeout Settings.
 
 from pydantic import Field
 
-from services.core.config.base import BaseConfigSettings
+from services.core.config.base import BaseDomainSettings
 
 
-class WorkflowSettings(BaseConfigSettings):
+class WorkflowSettings(BaseDomainSettings):
     planning_timeout_seconds: float = Field(
         default=300.0, description="Overall workflow deadline in seconds"
     )
@@ -38,4 +38,4 @@ class WorkflowSettings(BaseConfigSettings):
 
     @classmethod
     def load(cls) -> "WorkflowSettings":
-        return cls()
+        return cls.load_from_env(prefix="WORKFLOW")

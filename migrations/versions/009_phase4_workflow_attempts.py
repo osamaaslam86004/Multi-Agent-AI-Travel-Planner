@@ -42,20 +42,15 @@ def upgrade() -> None:
         CONSTRAINT uq_attempt_tenant_correlation UNIQUE (tenant_id, correlation_id),
         FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
     );
-
     CREATE INDEX IF NOT EXISTS idx_trip_workflow_active
     ON trip_workflow_attempts (tenant_id, status, deadline_at)
     WHERE status IN ('QUEUED', 'RUNNING', 'CANCELLING');
-
     CREATE INDEX IF NOT EXISTS idx_trip_workflow_trip_created
     ON trip_workflow_attempts (tenant_id, trip_id, created_at DESC);
-
     ALTER TABLE trip_workflow_attempts ENABLE ROW LEVEL SECURITY;
-
     DROP POLICY IF EXISTS tenant_isolation_trip_workflow_attempts ON trip_workflow_attempts;
     CREATE POLICY tenant_isolation_trip_workflow_attempts ON trip_workflow_attempts
     FOR ALL USING (tenant_id = current_setting('app.current_tenant_id', true));
-
     -- Table for consumer idempotency tracking (Gap H)
     CREATE TABLE IF NOT EXISTS processed_events (
         event_id VARCHAR(128) PRIMARY KEY,
@@ -63,11 +58,8 @@ def upgrade() -> None:
         consumer_group VARCHAR(64) NOT NULL,
         processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-
     CREATE INDEX IF NOT EXISTS idx_processed_events_tenant ON processed_events (tenant_id, event_id);
-
     ALTER TABLE processed_events ENABLE ROW LEVEL SECURITY;
-
     DROP POLICY IF EXISTS tenant_isolation_processed_events ON processed_events;
     CREATE POLICY tenant_isolation_processed_events ON processed_events
     FOR ALL USING (tenant_id = current_setting('app.current_tenant_id', true));
@@ -79,7 +71,6 @@ def downgrade() -> None:
     op.execute("""
     DROP POLICY IF EXISTS tenant_isolation_processed_events ON processed_events;
     DROP TABLE IF EXISTS processed_events;
-
     DROP POLICY IF EXISTS tenant_isolation_trip_workflow_attempts ON trip_workflow_attempts;
     DROP INDEX IF EXISTS idx_trip_workflow_trip_created;
     DROP INDEX IF EXISTS idx_trip_workflow_active;

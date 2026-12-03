@@ -1,3 +1,16 @@
+from services.contracts.v2.schemas import (
+    ItineraryItemCreateRequest,
+    ItineraryItemPatchRequest,
+    ItineraryMoveRequest,
+    ItineraryReorderRequest,
+    TripCancelRequest,
+    TripCreateRequest,
+    TripPatchRequest,
+    TripPlanRequestV2,
+    TripRestoreVersionRequest,
+    TripRetryRequest,
+)
+
 """
 API Gateway / Backend For Frontend (BFF) Service.
 Handles OpenTelemetry distributed tracing, structured JSON logging, pre-flight FinOps budgets,
@@ -5,7 +18,6 @@ rate limiting per user/tenant, secure HTTP-only cookie sessions with rotation, a
 Idempotency-Key verification, trip access ACLs, Prometheus /metrics endpoint, and resilient SSE streaming.
 Integrates Phase 2 Enterprise Identity MFA challenges, provider linking, invitations, soft-deletion, and security events.
 """
-
 import asyncio
 import json
 import logging
@@ -32,24 +44,34 @@ from services.bff_gateway.session_manager import (
     SessionManager,
 )
 from services.common.db import (
-    db_can_access_trip,
+    db_archive_trip,
+    db_cancel_trip_planning,
+    db_create_draft_trip,
+    db_create_itinerary_item,
+    db_delete_itinerary_item,
+    db_duplicate_trip,
     db_get_login_history,
+    db_get_planning_status,
+    db_get_trip_versions,
     db_health_check,
     db_list_user_trips,
+    db_move_itinerary_item,
+    db_reorder_itinerary_items,
+    db_restore_trip,
+    db_restore_trip_version,
+    db_soft_delete_trip,
+    db_start_trip_planning,
+    db_update_itinerary_item,
+    db_update_trip_metadata,
     get_trip_by_id,
     relay_outbox,
-    write_outbox,
+    require_trip_permission,
 )
 from services.common.event_bus import EventBus
-from services.common.pii_redactor import redact_pii
-from services.common.schemas import CloudEvent, PlanningInitiatedPayload
 from services.common.telemetry import (
-    ACTIVE_SSE_CONNECTIONS_GAUGE,
     configure_structured_logging,
-    extract_traceparent,
     get_metrics_payload,
     get_tracer,
-    set_log_context,
     setup_telemetry,
 )
 from services.core.config import get_settings
@@ -662,62 +684,29 @@ async def proxy_logout_all(request: Request, response: Response):
     return {"status": "logged_out_all"}
 
 
-# Trip Planning & Outbox
-@app.post("/api/v1/trips/plan")
-@app.post("/api/v1/plan")
-async def initiate_trip_plan(
-    plan_req: TripPlanRequest, request: Request, response: Response
-):
+# ==============================================================================
+# Phase 4 Trip Lifecycle & Itinerary Management REST API Routes
+# ==============================================================================
+@app.post("/api/v1/trips", status_code=201)
+async def create_trip_draft(req: TripCreateRequest, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id = session["user_id"]
     tenant_id = session.get("tenant_id", "default")
-    raw_cid = (request.headers.get("X-Correlation-ID") or "").strip()
-    if (
-        raw_cid
-        and len(raw_cid) <= 48
-        and raw_cid.replace("_", "").replace("-", "").isalnum()
-    ):
-        correlation_id = (
-            raw_cid if raw_cid.startswith("cor_") else f"cor_{raw_cid[:40]}"
-        )
-    else:
-        correlation_id = f"cor_{uuid.uuid4().hex[:16]}"
-    set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
-    sanitized_query = redact_pii(plan_req.message)
-    event_payload = PlanningInitiatedPayload(
-        correlation_id=correlation_id,
+    draft = await db_create_draft_trip(
+        tenant_id=tenant_id,
         user_id=user_id,
-        tenant_id=tenant_id,
-        user_query=sanitized_query,
-        destination=plan_req.destination,
-        departure_city=plan_req.departure_city,
-        start_date=plan_req.start_date,
-        end_date=plan_req.end_date,
-        dates=plan_req.dates,
+        title=req.title,
+        user_query=req.user_query,
+        destination=req.destination,
+        departure_city=req.departure_city,
+        start_date=req.start_date,
+        end_date=req.end_date,
+        currency=req.currency,
+        metadata=req.metadata,
     )
-    CloudEvent(
-        source="bff-gateway",
-        type="travelbrain.planning.initiated",
-        subject=user_id,
-        traceparent=extract_traceparent(dict(request.headers)),
-        data=event_payload.model_dump(),
-    )
-    await write_outbox(
-        tenant_id=tenant_id,
-        correlation_id=correlation_id,
-        stream_name="stream:travel:planning:initiated",
-        event_type="travelbrain.planning.initiated",
-        payload=event_payload.model_dump(),
-    )
-    return {
-        "status": "accepted",
-        "correlation_id": correlation_id,
-        "sse_url": f"/api/v1/events/stream/{correlation_id}",
-        "stream_url": f"/api/v1/events/stream/{correlation_id}",
-    }
+    return draft
 
 
-# Trip CRUD & Access Control Routes
 @app.get("/api/v1/trips")
 async def list_trips(request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
@@ -726,24 +715,421 @@ async def list_trips(request: Request):
     return {"trips": trips}
 
 
-@app.get("/api/v1/trips/{correlation_id}")
-async def get_trip(correlation_id: str, request: Request):
+@app.get("/api/v1/trips/{trip_id}/planning-status")
+async def get_planning_status(trip_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    if not await db_can_access_trip(user_id, correlation_id, tenant_id, action="read"):
-        raise HTTPException(status_code=404, detail="Trip not found or access denied")
-    trip = await get_trip_by_id(correlation_id, tenant_id=tenant_id)
-    return trip
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
+    )
+    status_data = await db_get_planning_status(tenant_id=tenant_id, trip_id=trip_id)
+    return status_data
+
+
+@app.get("/api/v1/trips/{trip_id}/versions/{version_number}/diff")
+async def get_version_diff(trip_id: str, version_number: int, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=False)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
+    )
+    trip = await get_trip_by_id(trip_id, tenant_id=tenant_id)
+    if not trip:
+        raise HTTPException(status_code=404, detail=f"Trip '{trip_id}' not found")
+    versions = await db_get_trip_versions(tenant_id=tenant_id, trip_id=trip_id)
+    snap = next(
+        (v for v in versions if v.get("version_number") == version_number), None
+    )
+    if not snap:
+        raise HTTPException(
+            status_code=404, detail=f"Version {version_number} not found"
+        )
+    return {
+        "trip_id": trip_id,
+        "version_number": version_number,
+        "against_version": "current",
+        "snapshot": snap.get("snapshot_payload"),
+        "current_status": trip.get("status"),
+    }
+
+
+@app.post("/api/v1/trips/{trip_id}/versions/{version_number}/restore")
+async def restore_trip_version(
+    trip_id: str, version_number: int, req: TripRestoreVersionRequest, request: Request
+):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
+    )
+    try:
+        res = await db_restore_trip_version(
+            tenant_id=tenant_id,
+            trip_id=trip_id,
+            user_id=user_id,
+            version_number=version_number,
+        )
+        return res
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/v1/trips/{trip_id}/versions")
+async def list_trip_versions(trip_id: str, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=False)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
+    )
+    versions = await db_get_trip_versions(tenant_id=tenant_id, trip_id=trip_id)
+    return {"trip_id": trip_id, "versions": versions}
+
+
+@app.post("/api/v1/trips/{trip_id}/plan", status_code=202)
+async def plan_existing_trip(
+    trip_id: str, plan_req: TripPlanRequestV2, request: Request
+):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="plan"
+    )
+    idempotency_key = plan_req.idempotency_key or f"idem_{uuid.uuid4().hex[:16]}"
+    query = plan_req.user_query or plan_req.query or ""
+    try:
+        res = await db_start_trip_planning(
+            tenant_id=tenant_id,
+            trip_id=trip_id,
+            user_id=user_id,
+            mode=plan_req.mode,
+            idempotency_key=idempotency_key,
+            user_query=query,
+            target_day=plan_req.target_day,
+            target_section=plan_req.target_section,
+            preserve_user_edits=plan_req.preserve_user_edits,
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/v1/trips/{trip_id}/cancel")
+async def cancel_trip_workflow(
+    trip_id: str, cancel_req: TripCancelRequest, request: Request
+):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="cancel"
+    )
+    res = await db_cancel_trip_planning(
+        tenant_id=tenant_id,
+        trip_id=trip_id,
+        user_id=user_id,
+        reason=cancel_req.reason,
+    )
+    return res
+
+
+@app.post("/api/v1/trips/{trip_id}/retry", status_code=202)
+async def retry_trip_domains(
+    trip_id: str, retry_req: TripRetryRequest, request: Request
+):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="plan"
+    )
+    idempotency_key = retry_req.idempotency_key or f"retry_{uuid.uuid4().hex[:12]}"
+    res = await db_start_trip_planning(
+        tenant_id=tenant_id,
+        trip_id=trip_id,
+        user_id=user_id,
+        mode="full",
+        idempotency_key=idempotency_key,
+        user_query="Retry failed domains",
+    )
+    return res
+
+
+@app.post("/api/v1/trips/{trip_id}/archive")
+async def archive_trip(trip_id: str, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="archive"
+    )
+    try:
+        res = await db_archive_trip(
+            tenant_id=tenant_id, trip_id=trip_id, user_id=user_id
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/v1/trips/{trip_id}/restore")
+async def restore_archived_trip(trip_id: str, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="restore"
+    )
+    try:
+        res = await db_restore_trip(
+            tenant_id=tenant_id, trip_id=trip_id, user_id=user_id
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/v1/trips/{trip_id}/duplicate", status_code=201)
+async def duplicate_trip(trip_id: str, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
+    )
+    try:
+        res = await db_duplicate_trip(
+            tenant_id=tenant_id, trip_id=trip_id, user_id=user_id
+        )
+        return res
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/v1/trips/{trip_id}/itinerary-items/reorder")
+async def reorder_itinerary_items(
+    trip_id: str, req: ItineraryReorderRequest, request: Request
+):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
+    )
+    try:
+        res = await db_reorder_itinerary_items(
+            tenant_id=tenant_id,
+            trip_id=trip_id,
+            user_id=user_id,
+            day_number=req.day_number,
+            ordered_item_ids=req.ordered_item_ids,
+        )
+        return {"items": res}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/v1/trips/{trip_id}/itinerary-items/{item_id}/move")
+async def move_itinerary_item(
+    trip_id: str, item_id: str, req: ItineraryMoveRequest, request: Request
+):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
+    )
+    try:
+        res = await db_move_itinerary_item(
+            tenant_id=tenant_id,
+            trip_id=trip_id,
+            user_id=user_id,
+            item_id=item_id,
+            target_day_number=req.target_day_number,
+            target_sort_order=req.target_sort_order,
+        )
+        return res
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/v1/trips/{trip_id}/itinerary-items", status_code=201)
+async def add_itinerary_item(
+    trip_id: str, req: ItineraryItemCreateRequest, request: Request
+):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
+    )
+    item_dict = req.model_dump()
+    item_dict["trip_id"] = trip_id
+    item_dict["tenant_id"] = tenant_id
+    item_dict["user_id"] = user_id
+    item_id = await db_create_itinerary_item(item_dict)
+    return {"item_id": item_id, "status": "created"}
+
+
+@app.patch("/api/v1/trips/{trip_id}/itinerary-items/{item_id}")
+async def patch_itinerary_item(
+    trip_id: str, item_id: str, req: ItineraryItemPatchRequest, request: Request
+):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
+    )
+    patch_dict = {k: v for k, v in req.model_dump().items() if v is not None}
+    res = await db_update_itinerary_item(
+        tenant_id=tenant_id,
+        trip_id=trip_id,
+        user_id=user_id,
+        item_id=item_id,
+        patch_dict=patch_dict,
+    )
+    return res
+
+
+@app.delete("/api/v1/trips/{trip_id}/itinerary-items/{item_id}")
+async def delete_itinerary_item(trip_id: str, item_id: str, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
+    )
+    await db_delete_itinerary_item(
+        tenant_id=tenant_id, trip_id=trip_id, user_id=user_id, item_id=item_id
+    )
+    return {"status": "deleted", "item_id": item_id}
+
+
+@app.post("/api/v1/trips/{trip_id}/itinerary/regenerate", status_code=202)
+async def regenerate_itinerary(trip_id: str, req: TripPlanRequestV2, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="plan"
+    )
+    idempotency_key = req.idempotency_key or f"regen_{uuid.uuid4().hex[:12]}"
+    res = await db_start_trip_planning(
+        tenant_id=tenant_id,
+        trip_id=trip_id,
+        user_id=user_id,
+        mode=req.mode,
+        idempotency_key=idempotency_key,
+        user_query=req.user_query or "Targeted regeneration",
+        target_day=req.target_day,
+        target_section=req.target_section,
+        preserve_user_edits=req.preserve_user_edits,
+    )
+    return res
+
+
+@app.post("/api/v1/trips/plan")
+@app.post("/api/v1/plan")
+async def initiate_trip_plan(
+    plan_req: TripPlanRequest, request: Request, response: Response
+):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id = session["user_id"]
+    tenant_id = session.get("tenant_id", "default")
+    draft = await db_create_draft_trip(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        title=plan_req.destination or "New Trip Plan",
+        user_query=plan_req.message,
+        destination=plan_req.destination,
+        departure_city=plan_req.departure_city,
+        start_date=plan_req.start_date,
+        end_date=plan_req.end_date,
+    )
+    trip_id = draft["trip_id"]
+    idempotency_key = f"plan_{uuid.uuid4().hex[:16]}"
+    plan_res = await db_start_trip_planning(
+        tenant_id=tenant_id,
+        trip_id=trip_id,
+        user_id=user_id,
+        mode="full",
+        idempotency_key=idempotency_key,
+        user_query=plan_req.message,
+    )
+    return plan_res
+
+
+@app.get("/api/v1/trips/{correlation_id}/stream")
+@app.get("/api/v1/events/stream/{correlation_id}")
+async def stream_planning_events(correlation_id: str, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=False)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=correlation_id, tenant_id=tenant_id, action="read"
+    )
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        channel_name = f"travel:tenant_{tenant_id}:events"
+        pubsub = None
+        if event_bus.client:
+            pubsub = event_bus.client.pubsub()
+            await pubsub.subscribe(channel_name)
+        yield (
+            "data: "
+            + json.dumps({"stage": "connected", "correlation_id": correlation_id})
+            + "\n\n"
+        )
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                if pubsub:
+                    msg = await pubsub.get_message(
+                        ignore_subscribe_messages=True, timeout=1.0
+                    )
+                    if msg and msg.get("type") == "message":
+                        data_str = msg.get("data")
+                        if data_str:
+                            try:
+                                parsed = json.loads(data_str)
+                                msg_cid = parsed.get("correlation_id") or parsed.get(
+                                    "data", {}
+                                ).get("correlation_id")
+                                if msg_cid in (
+                                    correlation_id,
+                                    f"trip_{correlation_id}",
+                                ):
+                                    yield f"data: {json.dumps(parsed)}\n\n"
+                                    if parsed.get("status") in (
+                                        "COMPLETED",
+                                        "PARTIAL",
+                                        "FAILED",
+                                        "CANCELLED",
+                                    ):
+                                        break
+                            except json.JSONDecodeError:
+                                yield f"data: {data_str}\n\n"
+                await asyncio.sleep(0.5)
+        finally:
+            if pubsub:
+                await pubsub.unsubscribe(channel_name)
+                await pubsub.close()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/api/v1/trips/{correlation_id}/share")
 async def share_trip(correlation_id: str, req: TripShareWebRequest, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    if not await db_can_access_trip(user_id, correlation_id, tenant_id, action="share"):
-        raise HTTPException(status_code=403, detail="Trip sharing permission denied")
-    async with httpx.AsyncClient() as client:
-        resp = await client.post(
+    await require_trip_permission(
+        user_id=user_id, trip_id=correlation_id, tenant_id=tenant_id, action="share"
+    )
+    async with httpx.AsyncClient() as c:
+        resp = await c.post(
             f"{AUTH_SERVICE_URL}/api/v1/trips/share",
             json={
                 "trip_id": correlation_id,
@@ -761,65 +1147,53 @@ async def share_trip(correlation_id: str, req: TripShareWebRequest, request: Req
     return resp.json()
 
 
-# SSE Streaming Route
-@app.get("/api/v1/trips/{correlation_id}/stream")
-@app.get("/api/v1/events/stream/{correlation_id}")
-async def stream_planning_events(correlation_id: str, request: Request):
+@app.patch("/api/v1/trips/{trip_id}")
+async def patch_trip_metadata(
+    trip_id: str, patch_req: TripPatchRequest, request: Request
+):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
+    )
+    try:
+        res = await db_update_trip_metadata(
+            tenant_id=tenant_id,
+            trip_id=trip_id,
+            user_id=user_id,
+            patch_dict=patch_req.model_dump(),
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/v1/trips/{trip_id}")
+async def soft_delete_trip(trip_id: str, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="delete"
+    )
+    await db_soft_delete_trip(tenant_id=tenant_id, trip_id=trip_id, user_id=user_id)
+    return {"status": "deleted", "trip_id": trip_id}
+
+
+@app.get("/api/v1/trips/{trip_id}")
+async def get_trip_detail(trip_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    if not await db_can_access_trip(user_id, correlation_id, tenant_id, action="read"):
-        raise HTTPException(status_code=404, detail="Trip not found or access denied")
-
-    async def event_generator() -> AsyncGenerator[str, None]:
-        ACTIVE_SSE_CONNECTIONS_GAUGE.inc()
-        try:
-            pubsub = await event_bus.subscribe(
-                f"tenant:{tenant_id}:events:{correlation_id}"
-            )
-            yield f"data: {json.dumps({'stage': 'connected', 'message': 'SSE Stream Established'})}\n\n"
-            async for msg in pubsub.listen():
-                if msg["type"] == "message":
-                    raw_data = msg["data"]
-                    yield f"data: {raw_data}\n\n"
-                    try:
-                        parsed = json.loads(raw_data)
-                        if (
-                            parsed.get("stage") in ("completed", "synthesis_completed")
-                            or parsed.get("percentage") == 100
-                        ):
-                            break
-                    except (
-                        json.JSONDecodeError,
-                        ValueError,
-                        AttributeError,
-                        TypeError,
-                    ) as exc:
-                        logger.debug("Failed parsing SSE payload JSON: %s", exc)
-        except (
-            asyncio.CancelledError,
-            RuntimeError,
-            ValueError,
-            OSError,
-            ConnectionError,
-            AttributeError,
-        ) as exc:
-            logger.error(f"SSE stream error for trip {correlation_id}: {exc}")
-            yield f"data: {json.dumps({'stage': 'error', 'message': str(exc)})}\n\n"
-        finally:
-            ACTIVE_SSE_CONNECTIONS_GAUGE.dec()
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
     )
+    trip = await get_trip_by_id(trip_id, tenant_id=tenant_id)
+    if not trip:
+        raise HTTPException(status_code=404, detail=f"Trip '{trip_id}' not found")
+    return trip
 
 
-# --- Added P0 Comprehensive Identity & Auth BFF Proxies ---
 @app.get("/api/v1/auth/profile")
 async def bff_get_profile(request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)

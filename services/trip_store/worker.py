@@ -11,7 +11,13 @@ import signal
 
 from aiohttp import web
 
-from services.common.db import db_health_check, record_trip_event, upsert_trip_result
+from services.common.db import (
+    db_health_check,
+    db_is_event_processed,
+    db_mark_event_processed,
+    record_trip_event,
+    upsert_trip_result,
+)
 from services.common.event_bus import EventBus
 from services.common.schemas import CloudEvent
 from services.common.telemetry import (
@@ -64,12 +70,26 @@ async def start_health_server():
 
 async def handle_synthesis_completed(event: CloudEvent) -> None:
     data = event.data if isinstance(event.data, dict) else event.data.model_dump()
-    cid = data["correlation_id"]
+    cid = data.get("correlation_id") or event.subject
+    if not cid:
+        logger.warning(
+            "Synthesis completed event missing correlation_id/subject; dropping."
+        )
+        return
     user_id = data.get("user_id", "guest")
     raw_tenant = data.get("tenant_id")
     tenant_id = (
         raw_tenant if raw_tenant and str(raw_tenant).strip() else "default"
     ).strip()
+    set_log_context(correlation_id=cid, tenant_id=tenant_id)
+
+    # Gap H: Idempotency check
+    if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
+        logger.info(
+            f"Duplicate event '{event.id}' already processed by group '{CONSUMER_GROUP}'; skipping."
+        )
+        return
+
     user_query = data.get("user_query", "")
     flight_results = data.get("flight_results", "")
     hotel_results = data.get("hotel_results", "")
@@ -79,9 +99,13 @@ async def handle_synthesis_completed(event: CloudEvent) -> None:
     flight_degraded = data.get("flight_degraded", False)
     hotel_degraded = data.get("hotel_degraded", False)
     weather_degraded = data.get("weather_degraded", False)
-    set_log_context(correlation_id=cid, tenant_id=tenant_id)
+    mode = data.get("mode", "full")
+    target_day = data.get("target_day")
+    target_section = data.get("target_section")
+    preserve_user_edits = data.get("preserve_user_edits", True)
+
     logger.info(f"Trip store worker persisting completed trip '{cid}'")
-    await upsert_trip_result(
+    res = await upsert_trip_result(
         tenant_id=tenant_id,
         user_id=user_id,
         correlation_id=cid,
@@ -94,7 +118,15 @@ async def handle_synthesis_completed(event: CloudEvent) -> None:
         flight_degraded=flight_degraded,
         hotel_degraded=hotel_degraded,
         weather_degraded=weather_degraded,
+        mode=mode,
+        target_day=target_day,
+        target_section=target_section,
+        preserve_user_edits=preserve_user_edits,
     )
+
+    if res and event.id:
+        await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+
     await record_trip_event(
         tenant_id=tenant_id,
         correlation_id=cid,

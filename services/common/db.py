@@ -1803,29 +1803,96 @@ async def upsert_trip_result(
     flight_degraded: bool = False,
     hotel_degraded: bool = False,
     weather_degraded: bool = False,
-    status: str = "DONE",
-) -> None:
-    trip_id = f"trip_{correlation_id}"
+    status: str | None = None,
+    mode: str = "full",
+    target_day: int | None = None,
+    target_section: str | None = None,
+    preserve_user_edits: bool = True,
+) -> dict[str, Any] | None:
+    """
+    Fenced Trip Store completion and persistence handler (Gaps B, C, D).
+    Checks active correlation ID, verifies non-CANCELLED status, normalizes synthesis output,
+    preserves user-edited itinerary items, maps status to COMPLETED or PARTIAL (never 'DONE'),
+    creates immutable trip_versions snapshot, and appends completion outbox record.
+    """
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "INSERT INTO trips (trip_id, tenant_id, user_id, correlation_id, user_query, flight_results, "
-                        "hotel_results, weather_results, itinerary, final_response, flight_degraded, hotel_degraded, "
-                        "weather_degraded, status) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-                        "ON CONFLICT (correlation_id) DO UPDATE SET "
-                        "flight_results = EXCLUDED.flight_results, hotel_results = EXCLUDED.hotel_results, "
-                        "weather_results = EXCLUDED.weather_results, itinerary = EXCLUDED.itinerary, "
-                        "final_response = EXCLUDED.final_response, flight_degraded = EXCLUDED.flight_degraded, "
-                        "hotel_degraded = EXCLUDED.hotel_degraded, weather_degraded = EXCLUDED.weather_degraded, "
-                        "status = EXCLUDED.status, updated_at = NOW();",
+                        "SELECT trip_id, user_id, status, active_correlation_id, lock_version FROM trips WHERE (correlation_id = %s OR trip_id = %s OR active_correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        (correlation_id, correlation_id, correlation_id, tenant_id),
+                    )
+                    t_row = await cur.fetchone()
+                    if not t_row:
+                        logger.warning(
+                            f"Trip not found for correlation '{correlation_id}'; creating fallback completion row."
+                        )
+                        real_trip_id = f"trip_{correlation_id}"
+                    else:
                         (
-                            trip_id,
+                            real_trip_id,
+                            _owner_id,
+                            current_status,
+                            active_cid,
+                            _current_lock,
+                        ) = t_row[0], t_row[1], t_row[2], t_row[3], t_row[4]
+                        if current_status in ("CANCELLED", "ARCHIVED"):
+                            logger.warning(
+                                f"Trip '{real_trip_id}' is in terminal status '{current_status}'; ignoring synthesis completion."
+                            )
+                            return None
+                        if active_cid and active_cid != correlation_id:
+                            logger.warning(
+                                f"Stale synthesis output for correlation '{correlation_id}'; active is '{active_cid}'. Ignoring."
+                            )
+                            return None
+                    # Compute Phase 4 status mapping
+                    if status and status in (
+                        "COMPLETED",
+                        "PARTIAL",
+                        "FAILED",
+                        "DRAFT",
+                        "PLANNING",
+                        "EDITING",
+                    ):
+                        final_status = status
+                    else:
+                        if flight_degraded or hotel_degraded or weather_degraded:
+                            final_status = "PARTIAL"
+                        else:
+                            final_status = "COMPLETED"
+                    # Update trips record
+                    await cur.execute(
+                        """
+                        INSERT INTO trips (
+                            trip_id, tenant_id, user_id, correlation_id, active_correlation_id,
+                            user_query, flight_results, hotel_results, weather_results,
+                            itinerary, final_response, flight_degraded, hotel_degraded,
+                            weather_degraded, status, last_planned_at, lock_version, created_at, updated_at
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), 1, NOW(), NOW())
+                        ON CONFLICT (trip_id, tenant_id) DO UPDATE SET
+                            flight_results = EXCLUDED.flight_results,
+                            hotel_results = EXCLUDED.hotel_results,
+                            weather_results = EXCLUDED.weather_results,
+                            itinerary = EXCLUDED.itinerary,
+                            final_response = EXCLUDED.final_response,
+                            flight_degraded = EXCLUDED.flight_degraded,
+                            hotel_degraded = EXCLUDED.hotel_degraded,
+                            weather_degraded = EXCLUDED.weather_degraded,
+                            status = EXCLUDED.status,
+                            last_planned_at = NOW(),
+                            updated_at = NOW(),
+                            lock_version = trips.lock_version + 1
+                        RETURNING trip_id, tenant_id, user_id, correlation_id, status, lock_version;
+                        """,
+                        (
+                            real_trip_id,
                             tenant_id,
                             user_id,
+                            correlation_id,
                             correlation_id,
                             user_query,
                             flight_results,
@@ -1836,26 +1903,156 @@ async def upsert_trip_result(
                             flight_degraded,
                             hotel_degraded,
                             weather_degraded,
-                            status,
+                            final_status,
                         ),
                     )
-                return
-    _in_memory_db["trips"][correlation_id] = {
-        "trip_id": trip_id,
-        "tenant_id": tenant_id,
-        "user_id": user_id,
-        "correlation_id": correlation_id,
-        "user_query": user_query,
-        "flight_results": flight_results,
-        "hotel_results": hotel_results,
-        "weather_results": weather_results,
-        "itinerary": itinerary,
-        "final_response": final_response,
-        "flight_degraded": flight_degraded,
-        "hotel_degraded": hotel_degraded,
-        "weather_degraded": weather_degraded,
-        "status": status,
-    }
+                    res_row = await cur.fetchone()
+                    # Simple normalization for items
+                    from services.synthesis_service.synthesizer import (
+                        normalize_synthesis_output,
+                    )
+
+                    gen_items, _gen_budgets = normalize_synthesis_output(
+                        itinerary,
+                        final_response,
+                        flight_results,
+                        hotel_results,
+                        weather_results,
+                    )
+                    # Preserve user edits
+                    await cur.execute(
+                        "SELECT item_id, day_number, category, metadata FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s;",
+                        (real_trip_id, tenant_id),
+                    )
+                    existing_items = await cur.fetchall()
+                    user_edited_ids = set()
+                    for item_row in existing_items:
+                        iid, _day_num, _cat, meta = (
+                            item_row[0],
+                            item_row[1],
+                            item_row[2],
+                            item_row[3] or {},
+                        )
+                        is_edited = False
+                        if isinstance(meta, dict):
+                            edit_info = meta.get("edit", {})
+                            if isinstance(edit_info, dict) and edit_info.get(
+                                "is_user_edited"
+                            ):
+                                is_edited = True
+                            if meta.get("locked_from_regeneration"):
+                                is_edited = True
+                        if is_edited:
+                            user_edited_ids.add(iid)
+                    # Delete non-edited items in scope
+                    if mode == "day" and target_day:
+                        await cur.execute(
+                            "DELETE FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s AND NOT (metadata #>> '{edit,is_user_edited}' = 'true');",
+                            (real_trip_id, tenant_id, target_day),
+                        )
+                    elif mode == "section" and target_section:
+                        await cur.execute(
+                            "DELETE FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND category = %s AND NOT (metadata #>> '{edit,is_user_edited}' = 'true');",
+                            (real_trip_id, tenant_id, target_section),
+                        )
+                    elif mode == "full":
+                        if preserve_user_edits:
+                            await cur.execute(
+                                "DELETE FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND NOT (metadata #>> '{edit,is_user_edited}' = 'true');",
+                                (real_trip_id, tenant_id),
+                            )
+                        else:
+                            await cur.execute(
+                                "DELETE FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s;",
+                                (real_trip_id, tenant_id),
+                            )
+                    # Insert generated items
+                    for item in gen_items:
+                        item_id = f"item_{uuid.uuid4().hex[:12]}"
+                        await cur.execute(
+                            """
+                            INSERT INTO itinerary_items (
+                                item_id, trip_id, tenant_id, day_number, sort_order, title,
+                                description, category, start_time, end_time, location_name,
+                                estimated_cost, currency, metadata, created_at, updated_at
+                            )
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, NOW(), NOW());
+                            """,
+                            (
+                                item_id,
+                                real_trip_id,
+                                tenant_id,
+                                item.get("day_number", 1),
+                                item.get("sort_order", 1),
+                                item.get("title", "Generated Activity"),
+                                item.get("description", ""),
+                                item.get("category", "activity"),
+                                item.get("start_time"),
+                                item.get("end_time"),
+                                item.get("location_name"),
+                                item.get("estimated_cost", 0.0),
+                                item.get("currency", "USD"),
+                                json.dumps(
+                                    {
+                                        "edit": {"is_user_edited": False},
+                                        "generation": {
+                                            "correlation_id": correlation_id
+                                        },
+                                    }
+                                ),
+                            ),
+                        )
+                    # Create Version Snapshot
+                    await db_create_trip_version(
+                        tenant_id,
+                        real_trip_id,
+                        "system:trip-store",
+                        f"AI synthesis completed ({final_status})",
+                        conn=conn,
+                    )
+                    # Update workflow attempts
+                    await cur.execute(
+                        "UPDATE trip_workflow_attempts SET status = %s, completed_at = NOW(), updated_at = NOW() WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s;",
+                        (final_status, real_trip_id, correlation_id, tenant_id),
+                    )
+                    # Record outbox completion event
+                    evt_id = f"evt_{uuid.uuid4().hex[:12]}"
+                    payload_dict = {
+                        "trip_id": real_trip_id,
+                        "correlation_id": correlation_id,
+                        "status": final_status,
+                        "flight_degraded": flight_degraded,
+                        "hotel_degraded": hotel_degraded,
+                        "weather_degraded": weather_degraded,
+                    }
+                    ce_payload = {
+                        "specversion": "1.0",
+                        "id": evt_id,
+                        "source": "/services/trip-store",
+                        "type": "com.travelbrain.trip.synthesis.completed.v1",
+                        "subject": correlation_id,
+                        "datacontenttype": "application/json",
+                        "data": payload_dict,
+                    }
+                    await cur.execute(
+                        "INSERT INTO outbox (tenant_id, correlation_id, stream_name, event_type, payload) VALUES (%s, %s, %s, %s, %s::jsonb);",
+                        (
+                            tenant_id,
+                            correlation_id,
+                            "stream:travel:synthesis:completed",
+                            "com.travelbrain.trip.synthesis.completed.v1",
+                            json.dumps(ce_payload),
+                        ),
+                    )
+                    return {
+                        "trip_id": res_row[0],
+                        "tenant_id": res_row[1],
+                        "user_id": res_row[2],
+                        "correlation_id": res_row[3],
+                        "status": res_row[4],
+                        "lock_version": res_row[5],
+                    }
+    return None
 
 
 async def db_can_access_trip(
@@ -3343,15 +3540,21 @@ _ITINERARY_UPDATABLE_COLS = frozenset(
 
 
 async def db_update_itinerary_item(
-    item_id: str, updates: dict[str, Any], tenant_id: str
+    item_id: str,
+    updates: dict[str, Any] | None = None,
+    tenant_id: str = "default",
+    trip_id: str | None = None,
+    user_id: str | None = None,
+    patch_dict: dict[str, Any] | None = None,
 ) -> bool:
+    effective_updates = patch_dict if patch_dict is not None else (updates or {})
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 set_clauses: list[Any] = []
                 params = []
-                for k, v in updates.items():
+                for k, v in effective_updates.items():
                     if k not in _ITINERARY_UPDATABLE_COLS:
                         continue
                     col_ident = psycopg_sql.Identifier(k) if psycopg_sql else k
@@ -3387,14 +3590,23 @@ async def db_update_itinerary_item(
     for item in _in_memory_db["itinerary_items"]:
         if item.get("item_id") == item_id:
             item.update(
-                {k: v for k, v in updates.items() if k in _ITINERARY_UPDATABLE_COLS}
+                {
+                    k: v
+                    for k, v in effective_updates.items()
+                    if k in _ITINERARY_UPDATABLE_COLS
+                }
             )
             item["updated_at"] = datetime.now(UTC).isoformat()
             return True
     return False
 
 
-async def db_delete_itinerary_item(item_id: str, tenant_id: str) -> bool:
+async def db_delete_itinerary_item(
+    item_id: str,
+    tenant_id: str = "default",
+    trip_id: str | None = None,
+    user_id: str | None = None,
+) -> bool:
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -3423,15 +3635,19 @@ _BUDGET_UPDATABLE_COLS = frozenset(
 
 
 async def db_update_budget_entry(
-    entry_id: str, updates: dict[str, Any], tenant_id: str
+    entry_id: str,
+    updates: dict[str, Any] | None = None,
+    tenant_id: str = "default",
+    patch_dict: dict[str, Any] | None = None,
 ) -> bool:
+    effective_updates = patch_dict if patch_dict is not None else (updates or {})
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 set_clauses: list[Any] = []
                 params = []
-                for k, v in updates.items():
+                for k, v in effective_updates.items():
                     if k not in _BUDGET_UPDATABLE_COLS:
                         continue
                     col_ident = psycopg_sql.Identifier(k) if psycopg_sql else k
@@ -3459,7 +3675,11 @@ async def db_update_budget_entry(
     for entry in _in_memory_db["budget_entries"]:
         if entry.get("entry_id") == entry_id:
             entry.update(
-                {k: v for k, v in updates.items() if k in _BUDGET_UPDATABLE_COLS}
+                {
+                    k: v
+                    for k, v in effective_updates.items()
+                    if k in _BUDGET_UPDATABLE_COLS
+                }
             )
             entry["updated_at"] = datetime.now(UTC).isoformat()
             return True
@@ -4206,12 +4426,19 @@ async def db_start_trip_planning(
     tenant_id: str,
     user_id: str,
     trip_id: str,
-    correlation_id: str,
-    idempotency_key: str,
+    correlation_id: str | None = None,
+    idempotency_key: str | None = None,
     mode: str = "full",
     user_query: str | None = None,
     metadata: dict[str, Any] | None = None,
+    target_day: int | None = None,
+    target_section: str | None = None,
+    preserve_user_edits: bool = True,
 ) -> dict[str, Any]:
+    if not correlation_id:
+        correlation_id = f"cid_{uuid.uuid4().hex[:12]}"
+    if not idempotency_key:
+        idempotency_key = f"idem_{uuid.uuid4().hex[:12]}"
     """
     Transitions trip to PLANNING and inserts outbox + trip_events + workflow_attempts
     atomically in a single PostgreSQL transaction before any planning event is emitted (Gap A).
@@ -4565,7 +4792,6 @@ async def db_create_trip_version(
                     return v_id
         _in_memory_db["trip_versions"].append(version_dict)
         return v_id
-
     tenant_id = tenant_id_or_dict
     assert trip_id is not None
     assert created_by is not None
@@ -4798,3 +5024,525 @@ async def db_mark_event_processed(
                     )
                     return True
     return True
+
+
+async def db_get_planning_status(tenant_id: str, trip_id: str) -> dict[str, Any]:
+    """
+    Returns long-running planning workflow status directly from PostgreSQL (Gap G / Section 3.5 & 6.10).
+    Works independently of Redis availability.
+    """
+    trip = await get_trip_by_id(trip_id, tenant_id=tenant_id)
+    if not trip:
+        raise KeyError(f"Trip '{trip_id}' not found")
+    canonical_trip_id = trip.get("trip_id") or trip_id
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        """
+                        SELECT attempt_id, correlation_id, mode, status, requested_domains, domain_states,
+                               attempt_number, started_at, deadline_at, last_heartbeat_at, error_code, error_message
+                        FROM trip_workflow_attempts
+                        WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s
+                        ORDER BY created_at DESC LIMIT 1;
+                        """,
+                        (canonical_trip_id, canonical_trip_id, tenant_id),
+                    )
+                    attempt = await cur.fetchone()
+                    await cur.execute(
+                        "SELECT MAX(version_number) FROM trip_versions WHERE trip_id = %s AND tenant_id = %s;",
+                        (canonical_trip_id, tenant_id),
+                    )
+                    v_row = await cur.fetchone()
+                    version_num = v_row[0] if v_row and v_row[0] else 1
+                    if attempt:
+                        return {
+                            "trip_id": canonical_trip_id,
+                            "status": trip.get("status", "PLANNING"),
+                            "correlation_id": attempt[1],
+                            "attempt_number": attempt[6],
+                            "started_at": str(attempt[7]) if attempt[7] else None,
+                            "deadline_at": str(attempt[8]) if attempt[8] else None,
+                            "last_heartbeat_at": str(attempt[9])
+                            if attempt[9]
+                            else None,
+                            "domains": attempt[5]
+                            if isinstance(attempt[5], dict)
+                            else {},
+                            "cancellation_requested": trip.get("status") == "CANCELLED",
+                            "last_error_code": attempt[10],
+                            "current_version_number": version_num,
+                            "events_url": f"/api/v1/trips/{attempt[1]}/stream",
+                        }
+    return {
+        "trip_id": canonical_trip_id,
+        "status": trip.get("status", "DRAFT"),
+        "correlation_id": trip.get("correlation_id", canonical_trip_id),
+        "attempt_number": 1,
+        "domains": {},
+        "cancellation_requested": trip.get("status") == "CANCELLED",
+        "current_version_number": trip.get("lock_version", 1),
+        "events_url": f"/api/v1/trips/{trip.get('correlation_id', canonical_trip_id)}/stream",
+    }
+
+
+async def db_archive_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[str, Any]:
+    """
+    Archives a trip, recording its pre-archive status (Section 3.5).
+    """
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT status, archived_from_status FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        (trip_id, trip_id, tenant_id),
+                    )
+                    row = await cur.fetchone()
+                    if not row:
+                        raise KeyError(f"Trip '{trip_id}' not found")
+                    current_status = row[0]
+                    if current_status in ("PLANNING", "EDITING"):
+                        raise ValueError(
+                            f"Cannot archive trip while in state '{current_status}'"
+                        )
+                    await cur.execute(
+                        """
+                        UPDATE trips
+                        SET status = 'ARCHIVED',
+                            archived_from_status = %s,
+                            archived_at = NOW(),
+                            updated_at = NOW(),
+                            lock_version = lock_version + 1
+                        WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s
+                        RETURNING trip_id, correlation_id, status, lock_version;
+                        """,
+                        (current_status, trip_id, trip_id, tenant_id),
+                    )
+                    res = await cur.fetchone()
+                    real_trip_id = res[0]
+                    await db_create_trip_version(
+                        tenant_id,
+                        real_trip_id,
+                        user_id,
+                        f"Archived trip from status {current_status}",
+                        conn=conn,
+                    )
+                    return {
+                        "trip_id": res[0],
+                        "correlation_id": res[1],
+                        "status": res[2],
+                        "lock_version": res[3],
+                    }
+    raise KeyError(f"Trip '{trip_id}' not found")
+
+
+async def db_restore_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[str, Any]:
+    """
+    Restores an archived trip to its prior status or DRAFT (Section 3.5).
+    """
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT status, archived_from_status FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        (trip_id, trip_id, tenant_id),
+                    )
+                    row = await cur.fetchone()
+                    if not row:
+                        raise KeyError(f"Trip '{trip_id}' not found")
+                    if row[0] != "ARCHIVED":
+                        raise ValueError(
+                            f"Trip is not archived (current status: '{row[0]}')"
+                        )
+                    restore_status = row[1] or "DRAFT"
+                    if restore_status in ("PLANNING", "EDITING"):
+                        restore_status = "PARTIAL"
+                    await cur.execute(
+                        """
+                        UPDATE trips
+                        SET status = %s,
+                            archived_from_status = NULL,
+                            archived_at = NULL,
+                            updated_at = NOW(),
+                            lock_version = lock_version + 1
+                        WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s
+                        RETURNING trip_id, correlation_id, status, lock_version;
+                        """,
+                        (restore_status, trip_id, trip_id, tenant_id),
+                    )
+                    res = await cur.fetchone()
+                    real_trip_id = res[0]
+                    await db_create_trip_version(
+                        tenant_id,
+                        real_trip_id,
+                        user_id,
+                        f"Restored trip to status {restore_status}",
+                        conn=conn,
+                    )
+                    return {
+                        "trip_id": res[0],
+                        "correlation_id": res[1],
+                        "status": res[2],
+                        "lock_version": res[3],
+                    }
+    raise KeyError(f"Trip '{trip_id}' not found")
+
+
+async def db_duplicate_trip(
+    tenant_id: str, trip_id: str, user_id: str
+) -> dict[str, Any]:
+    """
+    Deep clones a trip as a new DRAFT (Section 3.5).
+    """
+    source_trip = await get_trip_by_id(trip_id, tenant_id=tenant_id)
+    if not source_trip:
+        raise KeyError(f"Trip '{trip_id}' not found")
+    new_cid = f"cid_{uuid.uuid4().hex[:12]}"
+    new_trip_id = f"trip_{new_cid}"
+    new_title = f"{source_trip.get('title', 'Trip')} (Copy)"
+    draft = await db_create_draft_trip(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        title=new_title,
+        user_query=source_trip.get("user_query", ""),
+        destination=source_trip.get("destination"),
+        departure_city=source_trip.get("departure_city"),
+        start_date=source_trip.get("start_date"),
+        end_date=source_trip.get("end_date"),
+        currency=source_trip.get("currency", "USD"),
+        metadata={"source_trip_id": source_trip.get("trip_id") or trip_id},
+    )
+    source_canonical_id = source_trip.get("trip_id") or trip_id
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        """
+                        INSERT INTO itinerary_items (item_id, trip_id, tenant_id, day_number, sort_order, title, description, category, start_time, end_time, location_name, latitude, longitude, estimated_cost, currency, booking_reference, metadata, created_at, updated_at)
+                        SELECT f'item_{uuid.uuid4().hex[:12]}', %s, tenant_id, day_number, sort_order, title, description, category, start_time, end_time, location_name, latitude, longitude, estimated_cost, currency, booking_reference, metadata, NOW(), NOW()
+                        FROM itinerary_items
+                        WHERE trip_id = %s AND tenant_id = %s;
+                        """,
+                        (new_trip_id, source_canonical_id, tenant_id),
+                    )
+                    await cur.execute(
+                        """
+                        INSERT INTO budget_entries (entry_id, trip_id, tenant_id, category, allocated_amount, actual_amount, currency, notes, created_at, updated_at)
+                        SELECT f'bud_{uuid.uuid4().hex[:12]}', %s, tenant_id, category, allocated_amount, actual_amount, currency, notes, NOW(), NOW()
+                        FROM budget_entries
+                        WHERE trip_id = %s AND tenant_id = %s;
+                        """,
+                        (new_trip_id, source_canonical_id, tenant_id),
+                    )
+                    await db_create_trip_version(
+                        tenant_id,
+                        new_trip_id,
+                        user_id,
+                        f"Duplicated from trip {source_canonical_id}",
+                        conn=conn,
+                    )
+    return draft
+
+
+async def db_update_trip_metadata(
+    tenant_id: str, trip_id: str, user_id: str, patch_dict: dict[str, Any]
+) -> dict[str, Any]:
+    """
+    Updates trip metadata with lock_version validation and snapshot creation (Section 3.5).
+    """
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT trip_id, lock_version FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        (trip_id, trip_id, tenant_id),
+                    )
+                    row = await cur.fetchone()
+                    if not row:
+                        raise KeyError(f"Trip '{trip_id}' not found")
+                    real_trip_id, current_lock = row[0], row[1]
+                    expected_lock = patch_dict.get("expected_lock_version")
+                    if expected_lock is not None and expected_lock != current_lock:
+                        raise ValueError(
+                            f"Lock version conflict: expected {expected_lock}, current is {current_lock}"
+                        )
+                    updates, vals = [], []
+                    if "title" in patch_dict and patch_dict["title"] is not None:
+                        updates.append("title = %s")
+                        vals.append(patch_dict["title"])
+                    if "destination" in patch_dict:
+                        updates.append("destination = %s")
+                        vals.append(patch_dict["destination"])
+                    if "departure_city" in patch_dict:
+                        updates.append("departure_city = %s")
+                        vals.append(patch_dict["departure_city"])
+                    if "start_date" in patch_dict:
+                        updates.append("start_date = %s")
+                        vals.append(patch_dict["start_date"])
+                    if "end_date" in patch_dict:
+                        updates.append("end_date = %s")
+                        vals.append(patch_dict["end_date"])
+                    if "currency" in patch_dict and patch_dict["currency"] is not None:
+                        updates.append("currency = %s")
+                        vals.append(patch_dict["currency"])
+                    if "metadata" in patch_dict and patch_dict["metadata"] is not None:
+                        updates.append("metadata = %s::jsonb")
+                        vals.append(json.dumps(patch_dict["metadata"]))
+                    if updates:
+                        updates.append("updated_at = NOW()")
+                        updates.append("lock_version = lock_version + 1")
+                        sql = f"UPDATE trips SET {', '.join(updates)} WHERE trip_id = %s AND tenant_id = %s RETURNING trip_id;"
+                        vals.extend([real_trip_id, tenant_id])
+                        await cur.execute(sql, tuple(vals))
+                    await db_create_trip_version(
+                        tenant_id,
+                        real_trip_id,
+                        user_id,
+                        "Updated trip metadata",
+                        conn=conn,
+                    )
+                    res_trip = await get_trip_by_id(real_trip_id, tenant_id=tenant_id)
+                    if res_trip is None:
+                        raise KeyError(f"Trip '{trip_id}' not found")
+                    return res_trip
+    raise KeyError(f"Trip '{trip_id}' not found")
+
+
+async def db_soft_delete_trip(tenant_id: str, trip_id: str, user_id: str) -> bool:
+    """
+    Soft-deletes a trip (Section 3.5).
+    """
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE trips SET deleted_at = NOW(), deleted_by = %s WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s;",
+                        (user_id, trip_id, trip_id, tenant_id),
+                    )
+                    return True
+    return False
+
+
+async def db_restore_trip_version(
+    tenant_id: str, trip_id: str, user_id: str, version_number: int
+) -> dict[str, Any]:
+    """
+    Restores trip state from an immutable snapshot by creating a NEW version snapshot for the rollback (Section 5.6).
+    """
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT trip_id FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        (trip_id, trip_id, tenant_id),
+                    )
+                    t_row = await cur.fetchone()
+                    if not t_row:
+                        raise KeyError(f"Trip '{trip_id}' not found")
+                    real_trip_id = t_row[0]
+                    await cur.execute(
+                        "SELECT snapshot_payload FROM trip_versions WHERE trip_id = %s AND tenant_id = %s AND version_number = %s;",
+                        (real_trip_id, tenant_id, version_number),
+                    )
+                    v_row = await cur.fetchone()
+                    if not v_row:
+                        raise KeyError(
+                            f"Version {version_number} not found for trip '{trip_id}'"
+                        )
+                    snap = (
+                        v_row[0] if isinstance(v_row[0], dict) else json.loads(v_row[0])
+                    )
+                    snap_trip = snap.get("trip", {})
+                    snap_items = snap.get("itinerary_items", [])
+                    snap_budgets = snap.get("budget_entries", [])
+                    # Restore trip metadata
+                    await cur.execute(
+                        """
+                        UPDATE trips
+                        SET user_query = %s,
+                            flight_results = %s,
+                            hotel_results = %s,
+                            weather_results = %s,
+                            itinerary = %s,
+                            final_response = %s,
+                            status = %s,
+                            updated_at = NOW(),
+                            lock_version = lock_version + 1
+                        WHERE trip_id = %s AND tenant_id = %s;
+                        """,
+                        (
+                            snap_trip.get("user_query", ""),
+                            snap_trip.get("flight_results", ""),
+                            snap_trip.get("hotel_results", ""),
+                            snap_trip.get("weather_results", ""),
+                            snap_trip.get("itinerary", ""),
+                            snap_trip.get("final_response", ""),
+                            snap_trip.get("status", "COMPLETED"),
+                            real_trip_id,
+                            tenant_id,
+                        ),
+                    )
+                    # Restore items
+                    await cur.execute(
+                        "DELETE FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s;",
+                        (real_trip_id, tenant_id),
+                    )
+                    for item in snap_items:
+                        await cur.execute(
+                            """
+                            INSERT INTO itinerary_items (item_id, trip_id, tenant_id, day_number, sort_order, title, description, category, start_time, end_time, location_name, latitude, longitude, estimated_cost, currency, booking_reference, metadata, created_at, updated_at)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, NOW(), NOW());
+                            """,
+                            (
+                                item.get("item_id", f"item_{uuid.uuid4().hex[:12]}"),
+                                real_trip_id,
+                                tenant_id,
+                                item.get("day_number", 1),
+                                item.get("sort_order", 1),
+                                item.get("title", "Untitled"),
+                                item.get("description"),
+                                item.get("category", "activity"),
+                                item.get("start_time"),
+                                item.get("end_time"),
+                                item.get("location_name"),
+                                item.get("latitude"),
+                                item.get("longitude"),
+                                item.get("estimated_cost", 0.0),
+                                item.get("currency", "USD"),
+                                item.get("booking_reference"),
+                                json.dumps(item.get("metadata", {})),
+                            ),
+                        )
+                    # Restore budgets
+                    await cur.execute(
+                        "DELETE FROM budget_entries WHERE trip_id = %s AND tenant_id = %s;",
+                        (real_trip_id, tenant_id),
+                    )
+                    for b in snap_budgets:
+                        await cur.execute(
+                            """
+                            INSERT INTO budget_entries (entry_id, trip_id, tenant_id, category, allocated_amount, actual_amount, currency, notes, created_at, updated_at)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW());
+                            """,
+                            (
+                                b.get("entry_id", f"bud_{uuid.uuid4().hex[:12]}"),
+                                real_trip_id,
+                                tenant_id,
+                                b.get("category", "misc"),
+                                b.get("allocated_amount", 0.0),
+                                b.get("actual_amount", 0.0),
+                                b.get("currency", "USD"),
+                                b.get("notes"),
+                            ),
+                        )
+                    # Create NEW version snapshot representing the rollback
+                    new_version = await db_create_trip_version(
+                        tenant_id,
+                        real_trip_id,
+                        user_id,
+                        f"Restored snapshot from version {version_number}",
+                        conn=conn,
+                    )
+                    return {
+                        "trip_id": real_trip_id,
+                        "restored_version": version_number,
+                        "new_version": new_version,
+                    }
+    raise KeyError(f"Trip '{trip_id}' not found")
+
+
+async def db_move_itinerary_item(
+    tenant_id: str,
+    trip_id: str,
+    user_id: str,
+    item_id: str,
+    target_day_number: int,
+    target_sort_order: int | None = None,
+) -> dict[str, Any]:
+    """
+    Moves an item to another day and updates sort orders (Section 4.2).
+    """
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT trip_id FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        (trip_id, trip_id, tenant_id),
+                    )
+                    t_row = await cur.fetchone()
+                    if not t_row:
+                        raise KeyError(f"Trip '{trip_id}' not found")
+                    real_trip_id = t_row[0]
+                    if target_sort_order is None:
+                        await cur.execute(
+                            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
+                            (real_trip_id, tenant_id, target_day_number),
+                        )
+                        target_sort_order = (await cur.fetchone())[0]
+                    await cur.execute(
+                        """
+                        UPDATE itinerary_items
+                        SET day_number = %s,
+                            sort_order = %s,
+                            updated_at = NOW(),
+                            metadata = jsonb_set(
+                                COALESCE(metadata, '{}'::jsonb),
+                                '{edit}',
+                                jsonb_build_object(
+                                    'is_user_edited', true,
+                                    'edited_by', %s,
+                                    'edited_at', NOW(),
+                                    'edit_source', 'move',
+                                    'locked_from_regeneration', true
+                                )
+                            )
+                        WHERE item_id = %s AND trip_id = %s AND tenant_id = %s
+                        RETURNING item_id, day_number, sort_order, title, category, metadata;
+                        """,
+                        (
+                            target_day_number,
+                            target_sort_order,
+                            user_id,
+                            item_id,
+                            real_trip_id,
+                            tenant_id,
+                        ),
+                    )
+                    row = await cur.fetchone()
+                    if not row:
+                        raise KeyError(
+                            f"Item '{item_id}' not found on trip '{trip_id}'"
+                        )
+                    res = {
+                        "item_id": row[0],
+                        "day_number": row[1],
+                        "sort_order": row[2],
+                        "title": row[3],
+                        "category": row[4],
+                        "metadata": row[5],
+                    }
+                    await db_create_trip_version(
+                        tenant_id,
+                        real_trip_id,
+                        user_id,
+                        f"Moved item {item_id} to day {target_day_number}",
+                        conn=conn,
+                    )
+                    return res
+    raise KeyError(f"Trip '{trip_id}' not found")

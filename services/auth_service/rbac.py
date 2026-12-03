@@ -6,8 +6,6 @@ role rank hierarchy, escalation ceiling checks, and trip resource access control
 
 import logging
 
-from fastapi import HTTPException, status
-
 from services.auth_service.models import RoleDefinition
 
 logger = logging.getLogger("travelbrain.auth.rbac")
@@ -75,61 +73,85 @@ ROLES_CATALOG: dict[str, RoleDefinition] = {
         scope="tenant",
         description="Personal trip planner & member resources",
         permissions=[
-            "trips:create_own",
-            "trips:read_own",
-            "trips:edit_own",
-            "trips:delete_own",
+            "trips:create",
+            "trips:edit",
+            "trips:read",
+            "profile:edit",
         ],
     ),
-    "viewer": RoleDefinition(
-        name="Viewer",
+    "guest": RoleDefinition(
+        name="Guest",
+        scope="tenant",
+        description="Read-only shared trip access",
+        permissions=["trips:read"],
+    ),
+    "owner": RoleDefinition(
+        name="Trip Owner",
         scope="resource",
-        description="Read-only access to shared resources",
-        permissions=["trips:read_shared"],
+        description="Trip owner with full administrative rights",
+        permissions=[
+            "trips:read",
+            "trips:edit",
+            "trips:plan",
+            "trips:cancel",
+            "trips:archive",
+            "trips:restore",
+            "trips:delete",
+            "trips:share",
+        ],
     ),
-    "traveler": RoleDefinition(
-        name="Traveler",
-        scope="tenant",
-        description="Default user role",
-        permissions=["trips:create_own", "trips:read_own"],
+    "co_owner": RoleDefinition(
+        name="Trip Co-Owner",
+        scope="resource",
+        description="Co-owner with owner-equivalent management rights",
+        permissions=[
+            "trips:read",
+            "trips:edit",
+            "trips:plan",
+            "trips:cancel",
+            "trips:archive",
+            "trips:restore",
+            "trips:delete",
+            "trips:share",
+        ],
     ),
-    "admin": RoleDefinition(
-        name="Admin",
-        scope="platform",
-        description="Legacy admin role",
-        permissions=["platform:admin", "trips:manage"],
+    "editor": RoleDefinition(
+        name="Trip Editor",
+        scope="resource",
+        description="Editor with trip editing, planning, and regeneration rights",
+        permissions=["trips:read", "trips:edit", "trips:plan", "trips:retry"],
     ),
-    "google_verified": RoleDefinition(
-        name="Google Verified",
-        scope="tenant",
-        description="OIDC verified identity",
-        permissions=[],
+    "viewer": RoleDefinition(
+        name="Trip Viewer",
+        scope="resource",
+        description="Viewer with read-only access to trip details and stream",
+        permissions=["trips:read"],
     ),
 }
-ROLE_RANKS: dict[str, int] = {
+ROLE_RANK_HIERARCHY: dict[str, int] = {
     "platform_owner": 100,
-    "platform_administrator": 80,
-    "admin": 80,
-    "organization_owner": 70,
-    "organization_administrator": 60,
+    "platform_administrator": 90,
+    "organization_owner": 80,
+    "organization_administrator": 70,
     "travel_manager": 50,
     "travel_planner": 40,
     "member": 20,
-    "traveler": 20,
-    "viewer": 10,
-    "google_verified": 10,
+    "guest": 10,
+    "owner": 60,
+    "co_owner": 55,
+    "editor": 35,
+    "viewer": 15,
 }
 
 
 def get_role_rank(role_name: str) -> int:
-    r_clean = role_name.lower().strip().replace(" ", "_")
-    return ROLE_RANKS.get(r_clean, 0)
+    return ROLE_RANK_HIERARCHY.get(role_name.lower().strip(), 0)
 
 
 def get_max_caller_rank(caller_roles: list[str]) -> int:
     if not caller_roles:
         return 0
-    return max([get_role_rank(r) for r in caller_roles])
+    return max(get_role_rank(r) for r in caller_roles)
 
 
 def validate_role_assignment(
@@ -137,85 +159,35 @@ def validate_role_assignment(
     target_role: str,
     caller_org_id: str | None = None,
     target_org_id: str | None = None,
-) -> None:
-    """
-    Enforces role catalog, role scope, caller scope, target rank, and escalation ceiling.
-    Raises HTTPException(400) if role invalid, or HTTPException(403) if authorization check fails.
-    """
-    r_clean = target_role.lower().strip().replace(" ", "_")
-    if r_clean not in ROLES_CATALOG:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Role '{target_role}' does not exist in the role catalog.",
-        )
-    caller_max_rank = get_max_caller_rank(caller_roles)
-    target_rank = get_role_rank(r_clean)
-    # Escalation ceiling check
-    if caller_max_rank < target_rank:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Privilege escalation blocked: caller rank ({caller_max_rank}) is lower than target role rank ({target_rank}).",
-        )
-    role_def = ROLES_CATALOG[r_clean]
-    # Scope check
-    if role_def.scope == "platform":
-        is_platform_admin = any(
-            r.lower() in ("platform_owner", "platform_administrator", "admin")
-            for r in caller_roles
-        )
-        if not is_platform_admin:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Assigning platform-scoped roles requires platform administrator privileges.",
-            )
-    elif role_def.scope == "organization":
-        is_org_admin = any(
-            r.lower()
-            in (
-                "platform_owner",
-                "platform_administrator",
-                "admin",
-                "organization_owner",
-                "organization_administrator",
-            )
-            for r in caller_roles
-        )
-        if not is_org_admin:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Assigning organization-scoped roles requires organization administrator privileges.",
-            )
-        if caller_org_id and target_org_id and caller_org_id != target_org_id:
-            is_platform_admin = any(
-                r.lower() in ("platform_owner", "platform_administrator", "admin")
-                for r in caller_roles
-            )
-            if not is_platform_admin:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Cross-organization role assignment is prohibited.",
-                )
+) -> bool:
+    caller_rank = get_max_caller_rank(caller_roles)
+    target_rank = get_role_rank(target_role)
+    if "platform_owner" in [r.lower() for r in caller_roles]:
+        return True
+    if (
+        caller_org_id
+        and target_org_id
+        and caller_org_id != target_org_id
+        and "platform_administrator" not in [r.lower() for r in caller_roles]
+    ):
+        return False
+    return caller_rank > target_rank
 
 
 class AuthorizationPolicyRegistry:
-    """Policy engine for role hierarchy, permission expansion, and resource access evaluation."""
-
     def __init__(self):
         self.roles = ROLES_CATALOG
 
     def resolve_effective_permissions(self, user_roles: list[str]) -> set[str]:
         effective: set[str] = set()
-        visited: set[str] = set()
 
         def _expand(role_key: str):
-            r_clean = role_key.lower().strip().replace(" ", "_")
-            if r_clean in visited:
-                return
-            visited.add(r_clean)
+            r_clean = role_key.lower().strip()
             role_def = self.roles.get(r_clean)
             if not role_def:
                 return
-            effective.update(role_def.permissions)
+            for p in role_def.permissions:
+                effective.add(p)
             for parent in role_def.inherits:
                 _expand(parent)
 
@@ -224,13 +196,13 @@ class AuthorizationPolicyRegistry:
         return effective
 
     def has_permission(self, user_roles: list[str], required_permission: str) -> bool:
-        effective = self.resolve_effective_permissions(user_roles)
-        if "*" in effective:
+        perms = self.resolve_effective_permissions(user_roles)
+        if "*" in perms:
             return True
-        if required_permission in effective:
+        if required_permission in perms:
             return True
-        domain_prefix = required_permission.split(":")[0]
-        return f"{domain_prefix}:*" in effective
+        domain_wildcard = required_permission.split(":")[0] + ":*"
+        return domain_wildcard in perms
 
     def can_access_trip(
         self,
@@ -247,13 +219,30 @@ class AuthorizationPolicyRegistry:
         if user_id == trip_owner_id:
             return True
         if shared_permissions and user_id in shared_permissions:
-            perm_level = shared_permissions[user_id]
-            if required_action == "read":
-                return perm_level in ["read", "write", "admin"]
-            elif required_action in ["write", "edit"]:
-                return perm_level in ["write", "admin"]
-            elif required_action == "admin":
-                return perm_level == "admin"
+            perm_level = shared_permissions[user_id].lower().strip()
+            action = required_action.lower().strip()
+            action_mapping = {
+                "read": {
+                    "read",
+                    "viewer",
+                    "write",
+                    "editor",
+                    "admin",
+                    "co_owner",
+                    "owner",
+                },
+                "edit": {"write", "editor", "admin", "co_owner", "owner"},
+                "plan": {"write", "editor", "admin", "co_owner", "owner"},
+                "retry": {"write", "editor", "admin", "co_owner", "owner"},
+                "cancel": {"admin", "co_owner", "owner"},
+                "archive": {"admin", "co_owner", "owner"},
+                "restore": {"admin", "co_owner", "owner"},
+                "delete": {"admin", "owner"},
+                "share": {"admin", "co_owner", "owner"},
+            }
+            allowed_roles = action_mapping.get(action, {"admin", "co_owner", "owner"})
+            if perm_level in allowed_roles:
+                return True
         return False
 
 
