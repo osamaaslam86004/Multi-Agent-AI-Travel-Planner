@@ -3640,7 +3640,7 @@ async def db_update_itinerary_item(
                             "metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{edit}', %s::jsonb)"
                         )
                     params.append(json.dumps(edit_metadata))
-
+                    query: Any
                     if psycopg_sql:
                         set_clauses.append(psycopg_sql.SQL("updated_at = NOW()"))
                         query = psycopg_sql.SQL(

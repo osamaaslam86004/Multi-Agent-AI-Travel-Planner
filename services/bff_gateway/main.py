@@ -832,13 +832,20 @@ async def cancel_trip_workflow(
     )
     target_cid = res.get("correlation_id") or trip_id
     try:
+        if not event_bus.client:
+            await event_bus.connect()
         from services.synthesis_service.barrier import BarrierStateMachine
 
-        barrier_sm = BarrierStateMachine(redis_url=REDIS_URL, password=REDIS_PASSWORD)
-        await barrier_sm.connect()
+        barrier_sm = BarrierStateMachine(event_bus.client)
         await barrier_sm.cancel_barrier(target_cid, tenant_id=tenant_id)
-        await barrier_sm.close()
-    except Exception as exc:
+    except (
+        RuntimeError,
+        ValueError,
+        OSError,
+        ConnectionError,
+        AttributeError,
+        TimeoutError,
+    ) as exc:
         logger.warning(f"Failed to cancel Redis barrier for '{target_cid}': {exc}")
     try:
         await event_bus.publish_progress(
@@ -850,7 +857,14 @@ async def cancel_trip_workflow(
             },
             tenant_id=tenant_id,
         )
-    except Exception as exc:
+    except (
+        RuntimeError,
+        ValueError,
+        OSError,
+        ConnectionError,
+        AttributeError,
+        TimeoutError,
+    ) as exc:
         logger.warning(
             f"Failed to publish cancellation progress for '{target_cid}': {exc}"
         )
