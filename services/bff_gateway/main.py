@@ -186,6 +186,7 @@ class TripPlanRequest(BaseModel):
     start_date: str | None = Field(None, max_length=50)
     end_date: str | None = Field(None, max_length=50)
     dates: str | None = Field(None, max_length=100)
+    idempotency_key: str | None = Field(None, max_length=128)
 
 
 class LoginRequest(BaseModel):
@@ -885,7 +886,12 @@ async def plan_existing_trip(
     await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="plan"
     )
-    idempotency_key = plan_req.idempotency_key or f"idem_{uuid.uuid4().hex[:16]}"
+    idempotency_key = (
+        plan_req.idempotency_key
+        or request.headers.get("X-Idempotency-Key")
+        or request.headers.get("Idempotency-Key")
+        or f"idem_{uuid.uuid4().hex[:16]}"
+    )
     temp_cid = f"cid_{uuid.uuid4().hex[:12]}"
     if not await acquire_workflow_lock(tenant_id, trip_id, temp_cid):
         raise HTTPException(
@@ -977,7 +983,12 @@ async def retry_trip_domains(
     await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="plan"
     )
-    idempotency_key = retry_req.idempotency_key or f"retry_{uuid.uuid4().hex[:12]}"
+    idempotency_key = (
+        retry_req.idempotency_key
+        or request.headers.get("X-Idempotency-Key")
+        or request.headers.get("Idempotency-Key")
+        or f"retry_{uuid.uuid4().hex[:12]}"
+    )
     res = await db_start_trip_planning(
         tenant_id=tenant_id,
         trip_id=trip_id,
@@ -1143,7 +1154,12 @@ async def regenerate_itinerary(trip_id: str, req: TripPlanRequestV2, request: Re
     await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="plan"
     )
-    idempotency_key = req.idempotency_key or f"regen_{uuid.uuid4().hex[:12]}"
+    idempotency_key = (
+        req.idempotency_key
+        or request.headers.get("X-Idempotency-Key")
+        or request.headers.get("Idempotency-Key")
+        or f"regen_{uuid.uuid4().hex[:12]}"
+    )
     res = await db_start_trip_planning(
         tenant_id=tenant_id,
         trip_id=trip_id,
@@ -1166,7 +1182,12 @@ async def initiate_trip_plan(
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id = session["user_id"]
     tenant_id = session.get("tenant_id", "default")
-    idempotency_key = f"plan_{uuid.uuid4().hex[:16]}"
+    idempotency_key = (
+        plan_req.idempotency_key
+        or request.headers.get("X-Idempotency-Key")
+        or request.headers.get("Idempotency-Key")
+        or f"plan_{uuid.uuid4().hex[:16]}"
+    )
     plan_res = await db_create_and_start_trip_plan(
         tenant_id=tenant_id,
         user_id=user_id,
