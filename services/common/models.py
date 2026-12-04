@@ -19,6 +19,7 @@ TripStatus = Literal[
     "CANCELLED",
     "ARCHIVED",
 ]
+
 ALLOWED_TRIP_TRANSITIONS: dict[str, set[str]] = {
     "DRAFT": {"PLANNING", "CANCELLED", "ARCHIVED"},
     "PLANNING": {"PARTIAL", "COMPLETED", "FAILED", "CANCELLED"},
@@ -29,6 +30,7 @@ ALLOWED_TRIP_TRANSITIONS: dict[str, set[str]] = {
     "CANCELLED": {"PLANNING", "ARCHIVED"},
     "ARCHIVED": {"DRAFT", "PARTIAL", "COMPLETED", "FAILED", "CANCELLED"},
 }
+
 WorkflowAttemptStatus = Literal[
     "QUEUED",
     "RUNNING",
@@ -45,6 +47,7 @@ class Trip(BaseModel):
     """Persistent Trip Lifecycle Domain Model."""
 
     model_config = ConfigDict(from_attributes=True)
+
     trip_id: str = Field(..., description="Unique canonical trip identifier")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
     user_id: str = Field(..., description="Owner user identifier")
@@ -61,6 +64,10 @@ class Trip(BaseModel):
     departure_city: str | None = Field(None, description="Departure origin city")
     start_date: date | str | None = None
     end_date: date | str | None = None
+    currency: str = Field(default="USD", description="Base currency code")
+    metadata: dict[str, Any] = Field(
+        default_factory=dict, description="Metadata dictionary"
+    )
     planning_attempt_count: int = Field(
         default=0, ge=0, description="Total planning execution attempts"
     )
@@ -71,6 +78,7 @@ class Trip(BaseModel):
     archived_at: datetime | str | None = None
     archived_from_status: str | None = None
     deleted_at: datetime | str | None = None
+    deleted_by: str | None = None
     last_error_code: str | None = None
     last_error_message: str | None = None
     lock_version: int = Field(
@@ -85,6 +93,7 @@ class TripWorkflowAttempt(BaseModel):
     """Durable Workflow Attempt Ledger Entry."""
 
     model_config = ConfigDict(from_attributes=True)
+
     attempt_id: str = Field(..., description="Unique attempt identifier")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
     trip_id: str = Field(..., description="Foreign key referencing trips")
@@ -111,6 +120,7 @@ class UserPreferences(BaseModel):
     """User Travel Preferences & Customization Profile."""
 
     model_config = ConfigDict(from_attributes=True)
+
     preference_id: str = Field(..., description="Unique preference identifier")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -129,6 +139,7 @@ class TripVersion(BaseModel):
     """Immutable Itinerary Snapshot & Version Record."""
 
     model_config = ConfigDict(from_attributes=True)
+
     version_id: str = Field(..., description="Unique version identifier")
     trip_id: str = Field(..., description="Foreign key referencing trips")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -143,6 +154,7 @@ class TripCollaborator(BaseModel):
     """Trip Collaboration & Shared Permission Entry."""
 
     model_config = ConfigDict(from_attributes=True)
+
     trip_id: str = Field(..., description="Foreign key referencing trips")
     user_id: str = Field(..., description="User granted collaborator permissions")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -157,6 +169,7 @@ class ItineraryItem(BaseModel):
     """Structured Itinerary Item Entry."""
 
     model_config = ConfigDict(from_attributes=True)
+
     item_id: str = Field(..., description="Unique itinerary item identifier")
     trip_id: str = Field(..., description="Foreign key referencing trips")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -184,6 +197,7 @@ class BudgetEntry(BaseModel):
     """Structured Budget Allocation & Actual Expense Entry."""
 
     model_config = ConfigDict(from_attributes=True)
+
     entry_id: str = Field(..., description="Unique budget entry identifier")
     trip_id: str = Field(..., description="Foreign key referencing trips")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -200,6 +214,7 @@ class SavedItem(BaseModel):
     """Saved Destination, Accommodation, or Flight Bookmark."""
 
     model_config = ConfigDict(from_attributes=True)
+
     saved_id: str = Field(..., description="Unique saved item identifier")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -214,6 +229,7 @@ class TravelDocument(BaseModel):
     """Passport, Visa, Travel Insurance, or Booking Document Record."""
 
     model_config = ConfigDict(from_attributes=True)
+
     doc_id: str = Field(..., description="Unique document identifier")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     trip_id: str | None = Field(None, description="Optional link to specific trip")
@@ -230,6 +246,7 @@ class Notification(BaseModel):
     """User Notification & Alert Entry."""
 
     model_config = ConfigDict(from_attributes=True)
+
     notification_id: str = Field(..., description="Unique notification identifier")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
@@ -245,6 +262,7 @@ class UserFeedback(BaseModel):
     """Trip Planning & AI Generation Feedback Entry."""
 
     model_config = ConfigDict(from_attributes=True)
+
     feedback_id: str = Field(..., description="Unique feedback identifier")
     user_id: str = Field(..., description="Foreign key referencing user_profiles")
     trip_id: str | None = Field(None, description="Optional link to trip")
@@ -259,6 +277,7 @@ class ProviderProvenance(BaseModel):
     """External Data Provider Audit & Provenance Record."""
 
     model_config = ConfigDict(from_attributes=True)
+
     provenance_id: str = Field(..., description="Unique provenance record identifier")
     trip_id: str = Field(..., description="Foreign key referencing trips")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
