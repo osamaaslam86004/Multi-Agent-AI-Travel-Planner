@@ -836,6 +836,45 @@ async def list_trip_versions(trip_id: str, request: Request):
     return {"trip_id": trip_id, "versions": versions}
 
 
+async def acquire_workflow_lock(
+    tenant_id: str, trip_id: str, correlation_id: str, lease_seconds: int = 300
+) -> bool:
+    """Acquires tenant-scoped Redis fast-path workflow lock (Section 6.4)."""
+    if not event_bus.client:
+        return True
+    lock_key = f"tenant:{tenant_id}:trip:{trip_id}:workflow-lock"
+    try:
+        acquired = await event_bus.client.set(
+            lock_key, correlation_id, nx=True, ex=lease_seconds
+        )
+        return bool(acquired)
+    except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+        logger.warning(
+            f"Failed to acquire Redis lock '{lock_key}': {exc}. Falling back to DB authority."
+        )
+        return True
+
+
+async def release_workflow_lock(
+    tenant_id: str, trip_id: str, correlation_id: str
+) -> None:
+    """Releases tenant-scoped Redis fast-path workflow lock via Lua script (Section 6.4)."""
+    if not event_bus.client:
+        return
+    lock_key = f"tenant:{tenant_id}:trip:{trip_id}:workflow-lock"
+    lua_script = """
+    if redis.call('GET', KEYS[1]) == ARGV[1] then
+        return redis.call('DEL', KEYS[1])
+    else
+        return 0
+    end
+    """
+    try:
+        await event_bus.client.eval(lua_script, 1, lock_key, correlation_id)
+    except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+        logger.warning(f"Failed to release Redis lock '{lock_key}': {exc}")
+
+
 @app.post("/api/v1/trips/{trip_id}/plan", status_code=202)
 async def plan_existing_trip(
     trip_id: str, plan_req: TripPlanRequestV2, request: Request
@@ -846,6 +885,12 @@ async def plan_existing_trip(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="plan"
     )
     idempotency_key = plan_req.idempotency_key or f"idem_{uuid.uuid4().hex[:16]}"
+    temp_cid = f"cid_{uuid.uuid4().hex[:12]}"
+    if not await acquire_workflow_lock(tenant_id, trip_id, temp_cid):
+        raise HTTPException(
+            status_code=409,
+            detail=f"A planning workflow is already in progress for trip '{trip_id}'.",
+        )
     query = plan_req.user_query or plan_req.query or ""
     try:
         res = await db_start_trip_planning(
@@ -1132,6 +1177,12 @@ async def initiate_trip_plan(
     )
     trip_id = draft["trip_id"]
     idempotency_key = f"plan_{uuid.uuid4().hex[:16]}"
+    temp_cid = f"cid_{uuid.uuid4().hex[:12]}"
+    if not await acquire_workflow_lock(tenant_id, trip_id, temp_cid):
+        raise HTTPException(
+            status_code=409,
+            detail=f"A planning workflow is already in progress for trip '{trip_id}'.",
+        )
     plan_res = await db_start_trip_planning(
         tenant_id=tenant_id,
         trip_id=trip_id,
@@ -1154,10 +1205,12 @@ async def stream_planning_events(correlation_id: str, request: Request):
 
     async def event_generator() -> AsyncGenerator[str, None]:
         channel_name = f"travel:tenant_{tenant_id}:events"
+        pubsub_compat = f"tenant:{tenant_id}:events:{correlation_id}"
+        pubsub_canon = f"trip:stream:{tenant_id}:{correlation_id}"
         pubsub = None
         if event_bus.client:
             pubsub = event_bus.client.pubsub()
-            await pubsub.subscribe(channel_name)
+            await pubsub.subscribe(channel_name, pubsub_compat, pubsub_canon)
         yield (
             "data: "
             + json.dumps({"stage": "connected", "correlation_id": correlation_id})

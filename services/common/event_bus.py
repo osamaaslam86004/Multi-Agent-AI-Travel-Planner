@@ -1,8 +1,6 @@
-import asyncio
+"""Production Redis Streams Event Bus supporting Consumer Groups, PubSub & CloudEvents."""
 
-"""
-Production Redis Streams Event Bus supporting Consumer Groups, PubSub & CloudEvents.
-"""
+import asyncio
 import json
 import logging
 from typing import Any
@@ -12,6 +10,7 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
+
 from services.common.schemas import CloudEvent
 from services.core.config import get_settings
 
@@ -31,7 +30,7 @@ class EventBus:
 
     @property
     def is_connected(self) -> bool:
-        """Step 1 (A-3): Read-only property returning connection readiness."""
+        """Read-only property returning connection readiness."""
         return self.client is not None
 
     async def connect(self) -> None:
@@ -65,6 +64,7 @@ class EventBus:
             event.subject = event.data.get("correlation_id")
         elif not event.subject and hasattr(event.data, "correlation_id"):
             event.subject = event.data.correlation_id
+
         payload = event.model_dump()
         message_id = await self.client.xadd(
             stream_name,
@@ -72,10 +72,10 @@ class EventBus:
             maxlen=maxlen,
             approximate=True,
         )
-        return message_id
+        return str(message_id)
 
     async def subscribe(self, channel_name: str) -> Any:
-        """Step 1 (A-3): Subscribe to PubSub channel for real-time SSE streaming."""
+        """Subscribe to PubSub channel for real-time SSE streaming."""
         if not self.client:
             await self.connect()
         if not self.client:
@@ -100,6 +100,7 @@ class EventBus:
         update["percentage"] = mono_pct
         update["correlation_id"] = cid
         msg_payload = json.dumps(update)
+
         msg_id = await self.client.xadd(
             stream_name,
             {"data": msg_payload},
@@ -107,9 +108,49 @@ class EventBus:
             approximate=True,
         )
         await self.client.expire(stream_name, 86400)
-        pubsub_channel = f"tenant:{tenant_id}:events:{cid}"
-        await self.client.publish(pubsub_channel, msg_payload)
-        return msg_id
+
+        # Parallel SSE channel publishing (Section 6.5)
+        # 1. Compatibility channel
+        pubsub_channel_compat = f"tenant:{tenant_id}:events:{cid}"
+        await self.client.publish(pubsub_channel_compat, msg_payload)
+
+        # 2. Canonical tenant-scoped channel
+        pubsub_channel_canonical = f"trip:stream:{tenant_id}:{cid}"
+        await self.client.publish(pubsub_channel_canonical, msg_payload)
+
+        return str(msg_id)
+
+    async def claim_pending_entries(
+        self,
+        stream_name: str,
+        group_name: str,
+        consumer_name: str,
+        min_idle_time_ms: int = 60000,
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Recovers unacknowledged pending messages via XAUTOCLAIM / XPENDING (Section 6.8)."""
+        if not self.client:
+            return []
+        claimed_msgs = []
+        try:
+            res = await self.client.xautoclaim(
+                stream_name,
+                group_name,
+                consumer_name,
+                min_idle_time=min_idle_time_ms,
+                start_id="0-0",
+                count=10,
+            )
+            if res and len(res) >= 2:
+                messages = res[1]
+                for msg in messages:
+                    if isinstance(msg, (tuple, list)) and len(msg) >= 2:
+                        msg_id, fields = msg[0], msg[1]
+                        claimed_msgs.append((msg_id, fields))
+        except (AttributeError, aioredis.RedisError, RuntimeError) as exc:
+            logger.debug(
+                f"XAUTOCLAIM fallback check on {stream_name}/{group_name}: {exc}"
+            )
+        return claimed_msgs
 
     async def consume(
         self,
@@ -119,12 +160,13 @@ class EventBus:
         handler: Any,
         stop_event: Any = None,
     ) -> None:
-        """Consume messages from Redis stream using Consumer Groups with XACK & DLQ support."""
+        """Consume messages from Redis stream using Consumer Groups with XACK, XAUTOCLAIM pending recovery, & DLQ support."""
         if not self.client:
             await self.connect()
         if not self.client:
             logger.warning("Redis client unavailable; consume loop exiting.")
             return
+
         try:
             await self.client.xgroup_create(
                 stream_name, group_name, id="0", mkstream=True
@@ -135,11 +177,66 @@ class EventBus:
                 group_name,
                 exc,
             )
+
         logger.info(
             f"Consumer '{consumer_name}' started listening on '{stream_name}' (group: '{group_name}')"
         )
+
+        last_claim_ts = 0.0
+
         while stop_event is None or not stop_event.is_set():
             try:
+                loop_now = asyncio.get_running_loop().time()
+                # Run XAUTOCLAIM pending entry recovery every 30 seconds
+                if loop_now - last_claim_ts > 30.0:
+                    last_claim_ts = loop_now
+                    claimed_entries = await self.claim_pending_entries(
+                        stream_name, group_name, consumer_name
+                    )
+                    for msg_id, fields in claimed_entries:
+                        raw_event = fields.get("event") or fields.get("data")
+                        try:
+                            if raw_event:
+                                event_dict = (
+                                    json.loads(raw_event)
+                                    if isinstance(raw_event, str)
+                                    else raw_event
+                                )
+                                if (
+                                    isinstance(event_dict, dict)
+                                    and "specversion" in event_dict
+                                ):
+                                    ce = CloudEvent[Any](**event_dict)
+                                else:
+                                    ce = CloudEvent[Any](
+                                        data=event_dict,
+                                        source=stream_name,
+                                        type="custom",
+                                    )
+                                await handler(ce)
+                            await self.client.xack(stream_name, group_name, msg_id)
+                        except (
+                            RuntimeError,
+                            ValueError,
+                            KeyError,
+                            TypeError,
+                            AttributeError,
+                            OSError,
+                        ) as exc:
+                            logger.error(
+                                f"Error handling claimed pending message {msg_id} on {stream_name}: {exc}"
+                            )
+                            await self.client.xadd(
+                                DLQ_STREAM,
+                                {
+                                    "original_stream": stream_name,
+                                    "msg_id": msg_id,
+                                    "error": str(exc),
+                                    "event": str(raw_event),
+                                },
+                            )
+                            await self.client.xack(stream_name, group_name, msg_id)
+
                 entries = await self.client.xreadgroup(
                     groupname=group_name,
                     consumername=consumer_name,
@@ -149,6 +246,7 @@ class EventBus:
                 )
                 if not entries:
                     continue
+
                 for _, messages in entries:
                     for msg_id, fields in messages:
                         raw_event = fields.get("event") or fields.get("data")
@@ -159,8 +257,6 @@ class EventBus:
                                     if isinstance(raw_event, str)
                                     else raw_event
                                 )
-                                from services.common.schemas import CloudEvent
-
                                 if (
                                     isinstance(event_dict, dict)
                                     and "specversion" in event_dict
@@ -185,7 +281,6 @@ class EventBus:
                             logger.error(
                                 f"Error handling message {msg_id} on {stream_name}: {exc}"
                             )
-                            # Send to DLQ
                             await self.client.xadd(
                                 DLQ_STREAM,
                                 {

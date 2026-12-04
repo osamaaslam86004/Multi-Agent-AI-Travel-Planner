@@ -1,6 +1,6 @@
-"""
-Scatter-Gather Barrier State Machine for Synthesis Service.
-State Transitions: GATHERING -> SYNTHESIZING -> DONE.
+"""Scatter-Gather Barrier State Machine for Synthesis Service.
+
+State Transitions: GATHERING -> SYNTHESIZING -> DONE (or CANCELLED).
 Uses atomic Lua claims, deadline ZSET tracking, and Janitor-driven partial synthesis on expiration.
 """
 
@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 logger = logging.getLogger("travelbrain.barrier")
+
 CLAIM_BARRIER_LUA = """
 local barrier_key = KEYS[1]
 local deadline_zset = KEYS[2]
@@ -34,10 +35,31 @@ end
 return 0
 """
 
+CANCEL_BARRIER_LUA = """
+local barrier_key = KEYS[1]
+local deadline_zset = KEYS[2]
+local member = ARGV[1]
+local now_str = ARGV[2]
+local reason = ARGV[3]
+
+local status = redis.call('HGET', barrier_key, 'status')
+if status == 'DONE' then
+    return 'DONE'
+end
+
+redis.call('HSET', barrier_key, 'status', 'CANCELLED')
+redis.call('HSET', barrier_key, 'cancelled_at', now_str)
+if reason and reason ~= '' then
+    redis.call('HSET', barrier_key, 'cancel_reason', reason)
+end
+redis.call('ZREM', deadline_zset, member)
+return 'CANCELLED'
+"""
+
 
 class BarrierStateMachine:
-    """
-    Scatter-Gather state machine orchestrating multi-agent synchronization
+    """Scatter-Gather state machine orchestrating multi-agent synchronization
+
     with deadline timeouts and partial degradation support.
     """
 
@@ -67,7 +89,7 @@ class BarrierStateMachine:
             return
         barrier_key = self._barrier_key(correlation_id, tenant_id)
         existing_status = await self.redis.hget(barrier_key, "status")
-        if existing_status in ("DONE", "SYNTHESIZING"):
+        if existing_status in ("DONE", "SYNTHESIZING", "CANCELLED"):
             return
         timeout = deadline_seconds or self.deadline_seconds
         deadline_ts = time.time() + timeout
@@ -115,8 +137,8 @@ class BarrierStateMachine:
         force_partial: bool = False,
         tenant_id: str = "default",
     ) -> bool:
-        """
-        Atomically transition state from GATHERING -> SYNTHESIZING via Lua script.
+        """Atomically transition state from GATHERING -> SYNTHESIZING via Lua script.
+
         Returns True if claim succeeded.
         """
         if not self.redis:
@@ -148,8 +170,8 @@ class BarrierStateMachine:
         return data
 
     async def check_expired_barriers(self) -> list[tuple[str, str]]:
-        """
-        Janitor scan: finds barriers whose deadline_ts score <= current_time,
+        """Janitor scan: finds barriers whose deadline_ts score <= current_time,
+
         marks missing agent domains as degraded, and returns list of (tenant_id, correlation_id) ready for synthesis.
         Also recovers stale SYNTHESIZING barriers stuck > 60s.
         """
@@ -220,14 +242,27 @@ class BarrierStateMachine:
             self.deadline_zset, self._deadline_member(correlation_id, tenant_id)
         )
 
-    async def cancel_barrier(
-        self, correlation_id: str, tenant_id: str = "default"
-    ) -> None:
-        """Atomically sets barrier status to CANCELLED and removes deadline score (Gap F)."""
+    async def cancel(
+        self, correlation_id: str, tenant_id: str = "default", reason: str | None = None
+    ) -> str:
+        """Atomically sets barrier status to CANCELLED and removes deadline score via Lua script (Gap F / Section 6.5)."""
         if not self.redis:
-            return
+            return "CANCELLED"
         barrier_key = self._barrier_key(correlation_id, tenant_id)
-        await self.redis.hset(barrier_key, "status", "CANCELLED")
-        await self.redis.zrem(
-            self.deadline_zset, self._deadline_member(correlation_id, tenant_id)
+        now_str = str(time.time())
+        res = await self.redis.eval(
+            CANCEL_BARRIER_LUA,
+            2,
+            barrier_key,
+            self.deadline_zset,
+            self._deadline_member(correlation_id, tenant_id),
+            now_str,
+            reason or "cancelled",
         )
+        return str(res)
+
+    async def cancel_barrier(
+        self, correlation_id: str, tenant_id: str = "default", reason: str | None = None
+    ) -> None:
+        """Alias for cancel() for backward compatibility."""
+        await self.cancel(correlation_id, tenant_id=tenant_id, reason=reason)

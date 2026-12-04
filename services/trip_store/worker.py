@@ -1,19 +1,20 @@
-from services.core.config import get_settings
-
-"""
-Trip Store Persistence Worker subscribing to synthesis completion events
+"""Trip Store Persistence Worker subscribing to synthesis completion events
 and maintaining read models and audit logs.
 """
+
 import asyncio
 import logging
 import os
 import signal
+from typing import Any
 
 from aiohttp import web
 
 from services.common.db import (
     db_health_check,
     db_is_event_processed,
+    db_is_workflow_cancelled,
+    db_is_workflow_current,
     db_mark_event_processed,
     record_trip_event,
     upsert_trip_result,
@@ -25,25 +26,28 @@ from services.common.telemetry import (
     set_log_context,
     setup_telemetry,
 )
+from services.core.config import get_settings
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.trip_store_worker")
+
 REDIS_URL = get_settings().redis.url
 STREAM_IN = "stream:travel:synthesis:completed"
 CONSUMER_GROUP = "cg-trip-store"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"trip-store-{HOSTNAME}-{os.getpid()}"
+
 setup_telemetry(service_name="trip-store-service")
 event_bus = EventBus(redis_url=REDIS_URL)
 stop_event = asyncio.Event()
 is_healthy = True
 
 
-async def handle_liveness(request):
+async def handle_liveness(request: web.Request) -> web.Response:
     return web.json_response({"status": "UP", "service": "trip-store-worker"})
 
 
-async def handle_readiness(request):
+async def handle_readiness(request: web.Request) -> web.Response:
     db_ok = await db_health_check(service_name="trip_store")
     env = get_settings().app.environment.lower()
     if not db_ok and env in ("production", "staging"):
@@ -57,7 +61,7 @@ async def handle_readiness(request):
     return web.json_response({"status": "DRAINING"}, status=503)
 
 
-async def start_health_server():
+async def start_health_server() -> None:
     app = web.Application()
     app.router.add_get("/health/live", handle_liveness)
     app.router.add_get("/health/ready", handle_readiness)
@@ -68,7 +72,7 @@ async def start_health_server():
     logger.info("Trip store worker health probe server listening on port 8080")
 
 
-async def handle_synthesis_completed(event: CloudEvent) -> None:
+async def handle_synthesis_completed(event: CloudEvent[Any]) -> None:
     data = event.data if isinstance(event.data, dict) else event.data.model_dump()
     cid = data.get("correlation_id") or event.subject
     if not cid:
@@ -81,13 +85,30 @@ async def handle_synthesis_completed(event: CloudEvent) -> None:
     tenant_id = (
         raw_tenant if raw_tenant and str(raw_tenant).strip() else "default"
     ).strip()
+    raw_trip_id = data.get("trip_id")
+    trip_id: str = str(raw_trip_id) if raw_trip_id is not None else str(cid)
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
+
     # Gap H: Idempotency check
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         logger.info(
             f"Duplicate event '{event.id}' already processed by group '{CONSUMER_GROUP}'; skipping."
         )
         return
+
+    # Section 6.6: Persistence fencing check
+    if await db_is_workflow_cancelled(tenant_id, cid):
+        logger.warning(
+            f"Workflow '{cid}' is cancelled; ignoring stale synthesis completion."
+        )
+        return
+
+    if not await db_is_workflow_current(tenant_id, trip_id, cid):
+        logger.warning(
+            f"Workflow '{cid}' is no longer active correlation for trip '{trip_id}'; ignoring superseded synthesis completion."
+        )
+        return
+
     user_query = data.get("user_query", "")
     flight_results = data.get("flight_results", "")
     hotel_results = data.get("hotel_results", "")
@@ -101,6 +122,7 @@ async def handle_synthesis_completed(event: CloudEvent) -> None:
     target_day = data.get("target_day")
     target_section = data.get("target_section")
     preserve_user_edits = data.get("preserve_user_edits", True)
+
     logger.info(f"Trip store worker persisting completed trip '{cid}'")
     res = await upsert_trip_result(
         tenant_id=tenant_id,
@@ -122,6 +144,7 @@ async def handle_synthesis_completed(event: CloudEvent) -> None:
     )
     if res and event.id:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+
     await record_trip_event(
         tenant_id=tenant_id,
         correlation_id=cid,
@@ -130,11 +153,11 @@ async def handle_synthesis_completed(event: CloudEvent) -> None:
     )
 
 
-async def main():
+async def main() -> None:
     await event_bus.connect()
     loop = asyncio.get_running_loop()
 
-    def handle_shutdown():
+    def handle_shutdown() -> None:
         logger.info("SIGTERM/SIGINT received. Initiating trip store worker drain...")
         stop_event.set()
 
@@ -143,7 +166,9 @@ async def main():
             loop.add_signal_handler(sig, handle_shutdown)
         except NotImplementedError:
             pass
+
     asyncio.create_task(start_health_server())
+
     try:
         await event_bus.consume(
             stream_name=STREAM_IN,

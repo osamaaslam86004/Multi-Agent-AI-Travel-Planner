@@ -4763,7 +4763,7 @@ async def db_start_trip_planning(
                             workflow_mode, status, requested_domains, attempt_number,
                             started_at, deadline_at, created_by, created_at, updated_at
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s, 'RUNNING', %s::jsonb, %s, NOW(), NOW() + INTERVAL '300 seconds', %s, NOW(), NOW())
+                        VALUES (%s, %s, %s, %s, %s, %s, 'RUNNING', %s::jsonb, %s, NOW(), NOW() + (COALESCE(%s, '300') || ' seconds')::interval, %s, NOW(), NOW())
                         ON CONFLICT (tenant_id, correlation_id) DO UPDATE
                         SET status = 'RUNNING', updated_at = NOW();
                         """,
@@ -6151,7 +6151,7 @@ async def db_move_itinerary_item(
 async def db_is_workflow_cancelled(
     tenant_id: str, correlation_id: str, replica: bool = True
 ) -> bool:
-    """Checks if a trip or workflow attempt has been cancelled in PostgreSQL (Gap F)."""
+    """Checks if a trip or workflow attempt has been cancelled in PostgreSQL (Gap F / Section 6.5)."""
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id, replica=replica) as conn:
@@ -6171,6 +6171,93 @@ async def db_is_workflow_cancelled(
                     row2 = await cur.fetchone()
                     if row2 and row2[0] == "CANCELLED":
                         return True
+    return False
+
+
+workflow_is_cancelled = db_is_workflow_cancelled
+
+
+async def db_is_workflow_current(
+    tenant_id: str, trip_id: str, correlation_id: str, replica: bool = True
+) -> bool:
+    """Checks if a workflow attempt is the current active execution for a trip (Section 6.6)."""
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT status, active_correlation_id FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s;",
+                        (trip_id, trip_id, tenant_id),
+                    )
+                    row = await cur.fetchone()
+                    if not row:
+                        return False
+                    status, active_cid = row[0], row[1]
+                    if status in ("CANCELLED", "FAILED", "ARCHIVED"):
+                        return False
+                    if (
+                        active_cid
+                        and active_cid != correlation_id
+                        and correlation_id != trip_id
+                    ):
+                        return False
+                    await cur.execute(
+                        "SELECT status FROM trip_workflow_attempts WHERE (correlation_id = %s OR trip_id = %s) AND tenant_id = %s ORDER BY created_at DESC LIMIT 1;",
+                        (correlation_id, correlation_id, tenant_id),
+                    )
+                    row2 = await cur.fetchone()
+                    if row2 and row2[0] in ("CANCELLED", "FAILED"):
+                        return not (row2 and row2[0] in ("CANCELLED", "FAILED"))
+    return True
+
+
+workflow_is_current = db_is_workflow_current
+
+
+async def db_update_domain_attempt_state(
+    tenant_id: str,
+    correlation_id: str,
+    domain: str,
+    status: str,
+    attempt_count: int = 1,
+    error_code: str | None = None,
+    retryable: bool = True,
+) -> bool:
+    """Updates domain_states JSONB payload in trip_workflow_attempts (Section 6.1)."""
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    state_obj = {
+                        "status": status,
+                        "attempt_count": attempt_count,
+                        "last_error_code": error_code,
+                        "retryable": retryable,
+                        "updated_at": datetime.now(UTC).isoformat(),
+                    }
+                    await cur.execute(
+                        """
+                        UPDATE trip_workflow_attempts
+                        SET domain_states = jsonb_set(
+                                COALESCE(domain_states, '{}'::jsonb),
+                                ARRAY[%s],
+                                %s::jsonb
+                            ),
+                            last_heartbeat_at = NOW(),
+                            updated_at = NOW()
+                        WHERE (correlation_id = %s OR trip_id = %s) AND tenant_id = %s;
+                        """,
+                        (
+                            domain,
+                            json.dumps(state_obj),
+                            correlation_id,
+                            correlation_id,
+                            tenant_id,
+                        ),
+                    )
+                    return True
     return False
 
 

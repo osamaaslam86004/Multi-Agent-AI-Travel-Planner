@@ -1,6 +1,6 @@
-"""
-DLQ Replay Tool: Admin CLI utility for inspecting and replaying failed messages
-from the Dead Letter Queue ('stream:travel:dlq') back to their original target streams (Gap G).
+"""DLQ Replay Tool: Admin CLI utility for inspecting and replaying failed messages
+
+from the Dead Letter Queue ('stream:travel:dlq') back to their original target streams (Gap G / Section 6.8).
 Supports tenant/trip filtering, dry-run inspection, and database eligibility checks.
 """
 
@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+from datetime import UTC, datetime
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -18,6 +19,7 @@ from services.common.schemas import CloudEvent
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("dlq_replay")
+
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "")
 DLQ_STREAM = "stream:travel:dlq"
@@ -39,28 +41,31 @@ async def replay_dlq(
     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
         logger.error(f"Failed to connect to Redis at {REDIS_URL}: {exc}")
         return 0
+
     messages = await r.xrange(DLQ_STREAM, count=limit)
     if not messages:
         logger.info("No messages found in DLQ.")
         await r.close()
         return 0
+
     logger.info(
         f"Found {len(messages)} messages in DLQ stream '{DLQ_STREAM}' (dry_run={dry_run}, trip_filter={trip_id}). Starting scan..."
     )
     replayed_count = 0
+
     for msg_id, data in messages:
         orig_stream = data.get("original_stream")
         raw_event_data = data.get("event") or data.get("data")
         if not orig_stream or not raw_event_data:
             logger.warning(f"Skipping malformed DLQ message {msg_id}")
             continue
+
         try:
             event_dict = (
                 json.loads(raw_event_data)
                 if isinstance(raw_event_data, str)
                 else raw_event_data
             )
-            # Extract correlation ID / trip ID
             msg_cid = None
             if isinstance(event_dict, dict):
                 msg_cid = event_dict.get("subject") or (
@@ -68,18 +73,24 @@ async def replay_dlq(
                     if isinstance(event_dict.get("data"), dict)
                     else None
                 )
+
             if trip_id and msg_cid != trip_id:
                 logger.debug(
                     f"Skipping msg {msg_id}: correlation '{msg_cid}' does not match target '{trip_id}'"
                 )
                 continue
-            # Eligibility check against PostgreSQL
+
+            # Eligibility check against PostgreSQL (Section 6.8)
             if eligibility_check and msg_cid:
                 try:
                     trip = await get_trip_by_id(msg_cid, tenant_id=tenant_id)
-                    if trip and trip.get("status") in ("CANCELLED", "ARCHIVED"):
+                    if trip and trip.get("status") in (
+                        "CANCELLED",
+                        "ARCHIVED",
+                        "DELETED",
+                    ):
                         logger.warning(
-                            f"Skipping replay for msg {msg_id}: trip '{msg_cid}' is in terminal/cancelled status '{trip.get('status')}'"
+                            f"Skipping replay for msg {msg_id}: trip '{msg_cid}' is in terminal status '{trip.get('status')}'"
                         )
                         continue
                 except (
@@ -91,13 +102,19 @@ async def replay_dlq(
                     AttributeError,
                 ) as exc:
                     logger.debug(f"Eligibility lookup exception for {msg_cid}: {exc}")
+
             if dry_run:
                 logger.info(
                     f"[DRY-RUN] Would replay msg {msg_id} -> {orig_stream} (CID: {msg_cid})"
                 )
                 replayed_count += 1
                 continue
-            # Perform actual replay
+
+            # Perform actual replay preserving event ID and adding replay metadata
+            if isinstance(event_dict, dict):
+                event_dict["replayed_at"] = datetime.now(UTC).isoformat()
+                event_dict["replayed_by"] = "operator_dlq_replay"
+
             ce = (
                 CloudEvent[Any](**event_dict)
                 if isinstance(event_dict, dict) and "specversion" in event_dict
@@ -127,12 +144,13 @@ async def replay_dlq(
             json.JSONDecodeError,
         ) as exc:
             logger.error(f"Failed replaying message {msg_id}: {exc}")
+
     await r.close()
     logger.info(f"DLQ Replay finish: {replayed_count} messages processed.")
     return replayed_count
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         description="TravelBrain AI Dead Letter Queue (DLQ) Replay Utility"
     )

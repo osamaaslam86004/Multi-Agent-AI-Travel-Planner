@@ -1,6 +1,4 @@
-"""
-Workflow Orchestration & Timeout Settings.
-"""
+"""Workflow Orchestration & Timeout Settings."""
 
 from pydantic import Field
 

@@ -1,5 +1,5 @@
-"""
-Stale Workflow Reconciler & Consumer Pending-Entry Recovery Worker (Gap G).
+"""Stale Workflow Reconciler & Consumer Pending-Entry Recovery Worker (Gap G / Section 6.7).
+
 Scans for stale QUEUED/RUNNING workflow attempts, reconciles DB execution state
 against Redis scatter-gather barriers, recovers pending consumer stream entries via XAUTOCLAIM,
 and transitions timed-out attempts to FAILED or PARTIAL.
@@ -24,16 +24,18 @@ from services.core.config import get_settings
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.trip_store_recovery")
+
 REDIS_URL = get_settings().redis.url
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-recovery"
+
 setup_telemetry(service_name="trip-store-recovery")
 event_bus = EventBus(redis_url=REDIS_URL)
 stop_event = asyncio.Event()
 
 
 async def reconcile_stale_workflows() -> int:
-    """
-    Scans PostgreSQL trip_workflow_attempts for RUNNING or QUEUED attempts
+    """Scans PostgreSQL trip_workflow_attempts for RUNNING or QUEUED attempts
+
     where last_heartbeat_at / started_at is older than stale_workflow_seconds (default 60s).
     Reconciles status with Redis barrier and transitions trip to FAILED if unrecoverable.
     """
@@ -72,7 +74,6 @@ async def reconcile_stale_workflows() -> int:
                 logger.warning(
                     f"Reconciler found stale attempt '{attempt_id}' for trip '{trip_id}' (correlation: '{correlation_id}')"
                 )
-                # Check Redis barrier state
                 if event_bus.client:
                     barrier_key = f"tenant:{tenant_id}:barrier:{correlation_id}"
                     b_data = await event_bus.client.hgetall(barrier_key)
@@ -92,7 +93,7 @@ async def reconcile_stale_workflows() -> int:
                         )
                         reconciled_count += 1
                         continue
-                # Mark attempt FAILED if deadline exceeded
+
                 await cur.execute(
                     """
                     UPDATE trip_workflow_attempts
@@ -129,8 +130,8 @@ async def reconcile_stale_workflows() -> int:
 
 
 async def recover_pending_stream_entries() -> int:
-    """
-    Consumer pending-entry recovery using XPENDING / XAUTOCLAIM (Gap G).
+    """Consumer pending-entry recovery using XPENDING / XAUTOCLAIM (Gap G).
+
     Reclaims stuck messages in consumer groups that were not acknowledged after worker crash.
     """
     if not event_bus.client:
@@ -145,10 +146,8 @@ async def recover_pending_stream_entries() -> int:
     ]
     for stream_name, group_name in streams_and_groups:
         try:
-            # Check pending entries
             pending = await event_bus.client.xpending(stream_name, group_name)
             if pending and pending.get("pending", 0) > 0:
-                # XAUTOCLAIM min_idle_time = 60000ms (60s)
                 autoclaim_res = await event_bus.client.xautoclaim(
                     stream_name,
                     group_name,
@@ -176,7 +175,7 @@ async def recover_pending_stream_entries() -> int:
     return reclaimed_total
 
 
-async def recovery_loop():
+async def recovery_loop() -> None:
     logger.info("Stale workflow reconciler & consumer recovery loop started.")
     while not stop_event.is_set():
         try:
@@ -198,22 +197,22 @@ async def recovery_loop():
         await asyncio.sleep(15.0)
 
 
-async def handle_liveness(request):
+async def handle_liveness(request: web.Request) -> web.Response:
     return web.json_response({"status": "UP", "service": "trip-store-recovery"})
 
 
-async def handle_readiness(request):
+async def handle_readiness(request: web.Request) -> web.Response:
     db_ok = await db_health_check(service_name="trip_store_recovery")
     if db_ok and not stop_event.is_set():
         return web.json_response({"status": "READY", "database": "connected"})
     return web.json_response({"status": "UNHEALTHY"}, status=503)
 
 
-async def main():
+async def main() -> None:
     await event_bus.connect()
     loop = asyncio.get_running_loop()
 
-    def handle_shutdown():
+    def handle_shutdown() -> None:
         logger.info("SIGTERM/SIGINT received. Shutting down recovery worker...")
         stop_event.set()
 
@@ -222,6 +221,7 @@ async def main():
             loop.add_signal_handler(sig, handle_shutdown)
         except NotImplementedError:
             pass
+
     app = web.Application()
     app.router.add_get("/health/live", handle_liveness)
     app.router.add_get("/health/ready", handle_readiness)
@@ -229,6 +229,7 @@ async def main():
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", 8089)
     await site.start()
+
     rec_task = asyncio.create_task(recovery_loop())
     try:
         while not stop_event.is_set():

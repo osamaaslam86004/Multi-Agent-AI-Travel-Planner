@@ -319,3 +319,66 @@ spec:
             limits:
               cpu: 1000m
               memory: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trip-store-recovery
+  namespace: travelbrain
+  labels:
+    app: trip-store-recovery
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: trip-store-recovery
+  template:
+    metadata:
+      labels:
+        app: trip-store-recovery
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: recovery-worker
+          image: ghcr.io/travelbrain/domain-worker:v2.0.0
+          command: ["python", "-m", "services.trip_store.recovery"]
+          ports:
+            - containerPort: 8089
+              name: health
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8089
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8089
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          envFrom:
+            - configMapRef:
+                name: travelbrain-config
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: REDIS_PASSWORD
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: POSTGRES_PASSWORD
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
