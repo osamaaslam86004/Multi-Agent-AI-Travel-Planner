@@ -1,6 +1,4 @@
-"""
-Unified Exception Hierarchy and FastAPI Global Exception Handlers.
-"""
+"""Unified Exception Hierarchy and FastAPI Global Exception Handlers."""
 
 import logging
 from typing import Any
@@ -65,6 +63,26 @@ class ServiceUnavailableError(TravelBrainError):
         self, message: str = "Service unavailable", code: str = "SERVICE_UNAVAILABLE"
     ):
         super().__init__(message, code=code, status_code=503)
+
+
+class TripStateConflictError(TravelBrainError):
+    def __init__(
+        self,
+        message: str = "Trip state changed or transition precondition failed",
+        code: str = "TRIP_STATE_CONFLICT",
+        details: Any = None,
+    ):
+        super().__init__(message, code=code, status_code=409, details=details)
+
+
+class OptimisticLockError(TravelBrainError):
+    def __init__(
+        self,
+        message: str = "Resource lock_version mismatch (optimistic concurrency error)",
+        code: str = "OPTIMISTIC_LOCK_CONFLICT",
+        details: Any = None,
+    ):
+        super().__init__(message, code=code, status_code=409, details=details)
 
 
 def register_exception_handlers(app: FastAPI) -> None:

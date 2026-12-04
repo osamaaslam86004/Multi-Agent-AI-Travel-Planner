@@ -4,7 +4,7 @@ Shared CloudEvents schemas and Pydantic models for inter-service communication.
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -40,11 +40,21 @@ class PlanningInitiatedPayload(BaseModel):
     user_id: str
     tenant_id: str = "default"
     user_query: str
+    trip_id: str | None = None
+    attempt_id: str | None = None
+    planning_attempt_count: int = 1
     destination: str | None = None
     departure_city: str | None = None
     start_date: str | None = None
     end_date: str | None = None
     dates: str | None = None
+    workflow_mode: Literal["full", "day", "section"] = "full"
+    target_day: int | None = None
+    target_section: str | None = None
+    requested_domains: list[str] | None = None
+    preserve_user_edits: bool = True
+    expected_version_number: int | None = None
+    idempotency_key: str | None = None
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
@@ -100,6 +110,10 @@ class SynthesisCompletedPayload(BaseModel):
     flight_degraded: bool = False
     hotel_degraded: bool = False
     weather_degraded: bool = False
+    workflow_mode: str = "full"
+    target_day: int | None = None
+    target_section: str | None = None
+    preserve_user_edits: bool = True
     llm_calls: int = 1
     completed_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 

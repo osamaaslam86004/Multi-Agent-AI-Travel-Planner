@@ -52,7 +52,9 @@ from services.common.db import (
     db_duplicate_trip,
     db_get_login_history,
     db_get_planning_status,
+    db_get_trip_detail,
     db_get_trip_versions,
+    db_get_version_diff,
     db_health_check,
     db_list_user_trips,
     db_move_itinerary_item,
@@ -63,7 +65,6 @@ from services.common.db import (
     db_start_trip_planning,
     db_update_itinerary_item,
     db_update_trip_metadata,
-    get_trip_by_id,
     relay_outbox,
     require_trip_permission,
 )
@@ -76,7 +77,11 @@ from services.common.telemetry import (
 )
 from services.core.config import get_settings
 from services.core.lifecycle import lifespan_manager
-from services.shared.exceptions import register_exception_handlers
+from services.shared.exceptions import (
+    NotFoundError,
+    TripStateConflictError,
+    register_exception_handlers,
+)
 from services.shared.http_client import get_httpx_client
 
 configure_structured_logging()
@@ -708,11 +713,54 @@ async def create_trip_draft(req: TripCreateRequest, request: Request):
 
 
 @app.get("/api/v1/trips")
-async def list_trips(request: Request):
+async def list_trips(
+    request: Request,
+    limit: int = 20,
+    cursor: str | None = None,
+    status: str | None = None,
+):
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    trips = await db_list_user_trips(user_id, tenant_id=tenant_id)
-    return {"trips": trips}
+    res = await db_list_user_trips(
+        user_id,
+        tenant_id=tenant_id,
+        limit=limit,
+        cursor=cursor,
+        status=status,
+        replica=True,
+    )
+    return res
+
+
+@app.get("/api/v1/trips/{trip_id}")
+async def get_trip_detail(trip_id: str, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=False)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
+    )
+    try:
+        detail = await db_get_trip_detail(
+            trip_id=trip_id, tenant_id=tenant_id, replica=True
+        )
+        return detail
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/v1/trips/{trip_id}")
+async def delete_trip(trip_id: str, request: Request):
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    await require_trip_permission(
+        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="delete"
+    )
+    deleted = await db_soft_delete_trip(
+        tenant_id=tenant_id, trip_id=trip_id, user_id=user_id
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Trip '{trip_id}' not found")
+    return {"status": "deleted", "trip_id": trip_id}
 
 
 @app.get("/api/v1/trips/{trip_id}/planning-status")
@@ -727,30 +775,22 @@ async def get_planning_status(trip_id: str, request: Request):
 
 
 @app.get("/api/v1/trips/{trip_id}/versions/{version_number}/diff")
-async def get_version_diff(trip_id: str, version_number: int, request: Request):
+async def get_version_diff(
+    trip_id: str, version_number: int, request: Request, against: str = "current"
+):
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
     await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
     )
-    trip = await get_trip_by_id(trip_id, tenant_id=tenant_id)
-    if not trip:
-        raise HTTPException(status_code=404, detail=f"Trip '{trip_id}' not found")
-    versions = await db_get_trip_versions(tenant_id=tenant_id, trip_id=trip_id)
-    snap = next(
-        (v for v in versions if v.get("version_number") == version_number), None
+    res = await db_get_version_diff(
+        tenant_id=tenant_id,
+        trip_id=trip_id,
+        version_number=version_number,
+        against=against,
+        replica=True,
     )
-    if not snap:
-        raise HTTPException(
-            status_code=404, detail=f"Version {version_number} not found"
-        )
-    return {
-        "trip_id": trip_id,
-        "version_number": version_number,
-        "against_version": "current",
-        "snapshot": snap.get("snapshot_payload"),
-        "current_status": trip.get("status"),
-    }
+    return res
 
 
 @app.post("/api/v1/trips/{trip_id}/versions/{version_number}/restore")
@@ -762,16 +802,27 @@ async def restore_trip_version(
     await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
+    if_match = request.headers.get("If-Match")
+    expected_lock = req.expected_lock_version
+    if if_match and expected_lock is None:
+        try:
+            expected_lock = int(if_match.strip('"'))
+        except ValueError:
+            pass
     try:
         res = await db_restore_trip_version(
             tenant_id=tenant_id,
             trip_id=trip_id,
             user_id=user_id,
             version_number=version_number,
+            expected_lock_version=expected_lock,
+            change_summary=req.change_summary,
         )
         return res
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except (ValueError, TripStateConflictError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.get("/api/v1/trips/{trip_id}/versions")
@@ -1194,57 +1245,21 @@ async def patch_trip_metadata(
     await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
-    try:
-        res = await db_update_trip_metadata(
-            tenant_id=tenant_id,
-            trip_id=trip_id,
-            user_id=user_id,
-            patch_dict=patch_req.model_dump(),
-        )
-        return res
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-
-
-@app.delete("/api/v1/trips/{trip_id}")
-async def soft_delete_trip(trip_id: str, request: Request):
-    session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
-        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="delete"
+    if_match = request.headers.get("If-Match")
+    expected_lock = patch_req.expected_lock_version
+    if if_match and expected_lock is None:
+        try:
+            expected_lock = int(if_match.strip('"'))
+        except ValueError:
+            pass
+    res = await db_update_trip_metadata(
+        tenant_id=tenant_id,
+        trip_id=trip_id,
+        user_id=user_id,
+        patch_dict=patch_req.model_dump(),
+        expected_lock_version=expected_lock,
     )
-    await db_soft_delete_trip(tenant_id=tenant_id, trip_id=trip_id, user_id=user_id)
-    return {"status": "deleted", "trip_id": trip_id}
-
-
-@app.get("/api/v1/trips/{trip_id}")
-async def get_trip_detail(trip_id: str, request: Request):
-    session = await session_manager.validate_request(request, check_csrf=False)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
-        user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
-    )
-    trip = await get_trip_by_id(trip_id, tenant_id=tenant_id)
-    if not trip:
-        raise HTTPException(status_code=404, detail=f"Trip '{trip_id}' not found")
-    return trip
-
-
-@app.get("/api/v1/auth/profile")
-async def bff_get_profile(request: Request):
-    session = await session_manager.validate_request(request, check_csrf=False)
-    headers = {"Authorization": f"Bearer {session['jwt']}"}
-    if "x-sudo-token" in request.headers:
-        headers["X-Sudo-Token"] = request.headers["x-sudo-token"]
-    resp = await http_client.get(f"{AUTH_SERVICE_URL}/api/v1/users/me", headers=headers)
-    if resp.status_code != 200:
-        raise HTTPException(
-            status_code=resp.status_code,
-            detail=resp.json().get("detail", "Profile fetch failed"),
-        )
-    return resp.json()
+    return res
 
 
 @app.put("/api/v1/auth/profile")

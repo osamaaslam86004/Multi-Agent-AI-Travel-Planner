@@ -31,7 +31,12 @@ except ImportError:
     PoolTimeout = Exception  # type: ignore[assignment, misc, no-redef]
     _PSYCOPG_ERRORS = ()
 from services.core.config import get_settings
-from services.shared.exceptions import ServiceUnavailableError
+from services.shared.exceptions import (
+    AuthorizationError,
+    NotFoundError,
+    ServiceUnavailableError,
+    TripStateConflictError,
+)
 
 
 class DatabasePoolExhaustedError(ServiceUnavailableError):
@@ -245,7 +250,7 @@ async def init_identity_schema(conn: Any) -> None:
         flight_degraded BOOLEAN DEFAULT FALSE,
         hotel_degraded BOOLEAN DEFAULT FALSE,
         weather_degraded BOOLEAN DEFAULT FALSE,
-        status VARCHAR(32) NOT NULL DEFAULT 'GATHERING',
+        status VARCHAR(32) NOT NULL DEFAULT 'DRAFT',
         created_at TIMESTAMPTZ DEFAULT NOW(),
         updated_at TIMESTAMPTZ DEFAULT NOW()
     );
@@ -1883,7 +1888,8 @@ async def upsert_trip_result(
                             hotel_degraded = EXCLUDED.hotel_degraded,
                             weather_degraded = EXCLUDED.weather_degraded,
                             status = EXCLUDED.status,
-                            last_planned_at = NOW(),
+                            planning_completed_at = NOW(),
+                            active_correlation_id = NULL,
                             updated_at = NOW(),
                             lock_version = trips.lock_version + 1
                         RETURNING trip_id, tenant_id, user_id, correlation_id, status, lock_version;
@@ -2159,18 +2165,41 @@ async def db_can_access_trip(
     return False
 
 
-async def get_trip_by_id(correlation_id: str, tenant_id: str) -> dict[str, Any] | None:
-    pool = await init_db_pool()
+async def get_trip_by_id(
+    correlation_id: str,
+    tenant_id: str,
+    replica: bool = False,
+    include_deleted: bool = False,
+) -> dict[str, Any] | None:
+    try:
+        pool = await init_db_pool()
+    except Exception:  # noqa: BLE001
+        pool = None
     if pool is not None:
-        async with get_tenant_conn(tenant_id) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT trip_id, tenant_id, user_id, correlation_id, user_query, flight_results, "
-                        "hotel_results, weather_results, itinerary, final_response, flight_degraded, hotel_degraded, "
-                        "weather_degraded, status, created_at, updated_at "
-                        "FROM trips WHERE (correlation_id = %s OR trip_id = %s) AND tenant_id = %s;",
-                        (correlation_id, correlation_id, tenant_id),
+                        """
+                        SELECT trip_id, tenant_id, user_id, correlation_id, active_correlation_id,
+                               user_query, title, destination, departure_city, start_date, end_date,
+                               currency, flight_results, hotel_results, weather_results, itinerary,
+                               final_response, flight_degraded, hotel_degraded, weather_degraded, status,
+                               planning_attempt_count, planning_started_at, planning_completed_at,
+                               last_failed_at, cancelled_at, archived_at, archived_from_status, deleted_at,
+                               last_error_code, last_error_message, lock_version, updated_by, created_at, updated_at
+                        FROM trips
+                        WHERE (correlation_id = %s OR trip_id = %s OR active_correlation_id = %s)
+                          AND tenant_id = %s
+                          AND (deleted_at IS NULL OR %s = TRUE);
+                        """,
+                        (
+                            correlation_id,
+                            correlation_id,
+                            correlation_id,
+                            tenant_id,
+                            include_deleted,
+                        ),
                     )
                     row = await cur.fetchone()
                     if row:
@@ -2179,47 +2208,88 @@ async def get_trip_by_id(correlation_id: str, tenant_id: str) -> dict[str, Any] 
                             "tenant_id": row[1],
                             "user_id": row[2],
                             "correlation_id": row[3],
-                            "user_query": row[4],
-                            "flight_results": row[5],
-                            "hotel_results": row[6],
-                            "weather_results": row[7],
-                            "itinerary": row[8],
-                            "final_response": row[9],
-                            "flight_degraded": row[10],
-                            "hotel_degraded": row[11],
-                            "weather_degraded": row[12],
-                            "status": row[13],
-                            "created_at": str(row[14]),
-                            "updated_at": str(row[15]),
+                            "active_correlation_id": row[4],
+                            "user_query": row[5] or "",
+                            "title": row[6] or f"Trip {row[0][-6:]}",
+                            "destination": row[7],
+                            "departure_city": row[8],
+                            "start_date": str(row[9]) if row[9] else None,
+                            "end_date": str(row[10]) if row[10] else None,
+                            "currency": row[11] or "USD",
+                            "flight_results": row[12] or "",
+                            "hotel_results": row[13] or "",
+                            "weather_results": row[14] or "",
+                            "itinerary": row[15] or "",
+                            "final_response": row[16] or "",
+                            "flight_degraded": bool(row[17]),
+                            "hotel_degraded": bool(row[18]),
+                            "weather_degraded": bool(row[19]),
+                            "status": row[20],
+                            "planning_attempt_count": row[21] or 0,
+                            "planning_started_at": str(row[22]) if row[22] else None,
+                            "planning_completed_at": str(row[23]) if row[23] else None,
+                            "last_failed_at": str(row[24]) if row[24] else None,
+                            "cancelled_at": str(row[25]) if row[25] else None,
+                            "archived_at": str(row[26]) if row[26] else None,
+                            "archived_from_status": row[27],
+                            "deleted_at": str(row[28]) if row[28] else None,
+                            "last_error_code": row[29],
+                            "last_error_message": row[30],
+                            "lock_version": row[31] or 1,
+                            "updated_by": row[32],
+                            "created_at": str(row[33]),
+                            "updated_at": str(row[34]) if row[34] else str(row[33]),
                         }
                     return None
-    trip = _in_memory_db["trips"].get(correlation_id)
-    if not trip:
-        for t in _in_memory_db["trips"].values():
-            if t.get("trip_id") == correlation_id:
-                trip = t
-                break
-    if trip and trip.get("tenant_id") == tenant_id:
-        return trip
+    # In-memory fallback
+    for t in _in_memory_db["trips"].values():
+        if (
+            (
+                t.get("trip_id") == correlation_id
+                or t.get("correlation_id") == correlation_id
+                or t.get("active_correlation_id") == correlation_id
+            )
+            and t.get("tenant_id") == tenant_id
+            and (include_deleted or t.get("deleted_at") is None)
+        ):
+            return t
     return None
 
 
-async def db_list_user_trips(user_id: str, tenant_id: str) -> list[dict[str, Any]]:
-    trips = []
+async def db_list_user_trips(
+    user_id: str,
+    tenant_id: str,
+    limit: int | None = None,
+    cursor: str | None = None,
+    status: str | None = None,
+    replica: bool = True,
+) -> dict[str, Any] | list[dict[str, Any]]:
+    trips: list[dict[str, Any]] = []
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
-                    await cur.execute(
+                    query = (
                         "SELECT trip_id, tenant_id, user_id, correlation_id, user_query, status, created_at "
                         "FROM trips WHERE ("
                         "user_id = %s "
                         "OR trip_id IN (SELECT trip_id FROM trip_shares WHERE grantee_id = %s AND (expires_at IS NULL OR expires_at > NOW())) "
                         "OR trip_id IN (SELECT trip_id FROM trip_collaborators WHERE user_id = %s)"
-                        ") AND tenant_id = %s ORDER BY created_at DESC;",
-                        (user_id, user_id, user_id, tenant_id),
+                        ") AND tenant_id = %s AND deleted_at IS NULL"
                     )
+                    params: list[Any] = [user_id, user_id, user_id, tenant_id]
+                    if status:
+                        query += " AND status = %s"
+                        params.append(status.upper())
+                    if cursor:
+                        query += " AND created_at < %s"
+                        params.append(cursor)
+                    query += " ORDER BY created_at DESC"
+                    if limit:
+                        query += " LIMIT %s"
+                        params.append(limit)
+                    await cur.execute(query, tuple(params))
                     rows = await cur.fetchall()
                     for r in rows:
                         trips.append(
@@ -2233,14 +2303,33 @@ async def db_list_user_trips(user_id: str, tenant_id: str) -> list[dict[str, Any
                                 "created_at": str(r[6]),
                             }
                         )
-                    return trips
+                    next_cursor = (
+                        str(trips[-1]["created_at"])
+                        if (limit and len(trips) == limit and trips)
+                        else None
+                    )
+                    if limit is not None or cursor is not None or status is not None:
+                        return {
+                            "trips": trips,
+                            "items": trips,
+                            "next_cursor": next_cursor,
+                        }
+                    return {"trips": trips}
     for t in _in_memory_db["trips"].values():
         if (
-            t.get("user_id") == user_id
-            or db_can_access_trip_sync_memory(user_id, t.get("trip_id"))
-        ) and t.get("tenant_id") == tenant_id:
+            (
+                t.get("user_id") == user_id
+                or db_can_access_trip_sync_memory(user_id, t.get("trip_id"))
+            )
+            and t.get("tenant_id") == tenant_id
+            and t.get("deleted_at") is None
+        ):
+            if status and t.get("status") != status.upper():
+                continue
             trips.append(t)
-    return trips
+    if limit is not None or cursor is not None or status is not None:
+        return {"trips": trips, "items": trips, "next_cursor": None}
+    return {"trips": trips}
 
 
 def db_can_access_trip_sync_memory(user_id: str, trip_id: str) -> bool:
@@ -2396,7 +2485,7 @@ async def write_outbox(
                     trip_id = f"trip_{correlation_id}"
                     await cur.execute(
                         "INSERT INTO trips (trip_id, tenant_id, user_id, correlation_id, user_query, status) "
-                        "VALUES (%s, %s, %s, %s, %s, 'GATHERING') "
+                        "VALUES (%s, %s, %s, %s, %s, 'PLANNING') "
                         "ON CONFLICT (correlation_id) DO NOTHING;",
                         (trip_id, tenant_id, user_id, correlation_id, query),
                     )
@@ -2430,7 +2519,7 @@ async def write_outbox(
         "tenant_id": tenant_id,
         "user_id": payload.get("user_id", "guest"),
         "user_query": payload.get("user_query", ""),
-        "status": "GATHERING",
+        "status": "PLANNING",
     }
     return correlation_id
 
@@ -3041,11 +3130,11 @@ async def db_get_user_preferences(
 
 # Legacy db_create_trip_version integrated into unified definition below
 async def db_get_trip_versions(
-    trip_id: str, tenant_id: str = "default"
+    trip_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -3103,11 +3192,11 @@ async def db_add_trip_collaborator(
 
 
 async def db_get_trip_collaborators(
-    trip_id: str, tenant_id: str = "default"
+    trip_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -3236,11 +3325,11 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
 
 
 async def db_get_itinerary_items(
-    trip_id: str, tenant_id: str = "default"
+    trip_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -3316,11 +3405,11 @@ async def db_add_budget_entry(entry_dict: dict[str, Any]) -> str:
 
 
 async def db_get_budget_entries(
-    trip_id: str, tenant_id: str = "default"
+    trip_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -3374,11 +3463,11 @@ async def db_create_saved_item(item_dict: dict[str, Any]) -> str:
 
 
 async def db_get_saved_items(
-    user_id: str, tenant_id: str = "default"
+    user_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -3526,11 +3615,11 @@ async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
 
 # --- Phase 3.3 Domain Model Extended CRUD & Query Helpers ---
 async def db_get_trip_version(
-    trip_id: str, version_number: int, tenant_id: str = "default"
+    trip_id: str, version_number: int, tenant_id: str = "default", replica: bool = True
 ) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -3833,11 +3922,14 @@ async def db_delete_saved_item(
 
 
 async def db_list_travel_documents(
-    user_id: str, trip_id: str | None = None, tenant_id: str = "default"
+    user_id: str,
+    trip_id: str | None = None,
+    tenant_id: str = "default",
+    replica: bool = True,
 ) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     if trip_id:
@@ -3901,11 +3993,14 @@ async def db_delete_travel_document(
 
 
 async def db_list_user_notifications(
-    user_id: str, unread_only: bool = False, tenant_id: str = "default"
+    user_id: str,
+    unread_only: bool = False,
+    tenant_id: str = "default",
+    replica: bool = True,
 ) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     if unread_only:
@@ -3966,11 +4061,11 @@ async def db_mark_notification_read(
 
 
 async def db_list_trip_feedback(
-    trip_id: str | None = None, tenant_id: str = "default"
+    trip_id: str | None = None, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     if trip_id:
@@ -4006,11 +4101,11 @@ async def db_list_trip_feedback(
 
 
 async def db_list_trip_provenance(
-    trip_id: str, tenant_id: str = "default"
+    trip_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -4342,50 +4437,114 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
 async def transition_trip(
     tenant_id: str,
     trip_id: str,
-    from_statuses: list[str],
-    to_status: str,
-    active_correlation_id: str | None = None,
+    expected_status: str | list[str] | set[str] | None = None,
+    new_status: str | None = None,
+    actor_user_id: str = "system",
+    correlation_id: str | None = None,
+    event_type: str = "com.travelbrain.trip.status_changed.v1",
+    event_payload: dict[str, Any] | None = None,
     archived_from_status: str | None = None,
-    actor_id: str = "system",
+    error_code: str | None = None,
+    error_message: str | None = None,
     conn: Any = None,
+    *,
+    from_statuses: list[str] | set[str] | str | None = None,
+    to_status: str | None = None,
+    active_correlation_id: str | None = None,
+    actor_id: str | None = None,
 ) -> dict[str, Any]:
+    """Atomic compare-and-swap (CAS) transition for persistent trip lifecycle state machine.
+    Enforces ALLOWED_TRIP_TRANSITIONS matrix, updates lifecycle fields and timestamps,
+    and appends a trip_events record atomically in the same PostgreSQL transaction.
     """
-    Atomic compare-and-swap (CAS) transition for trips.status.
-    Ensures state machine constraints and appends a trip_events record atomically.
-    """
+    target_new_status = new_status or to_status
+    if not target_new_status:
+        raise ValueError("new_status (or to_status) is required for trip transition")
+    raw_expected = expected_status if expected_status is not None else from_statuses
+    if isinstance(raw_expected, str):
+        source_states = [raw_expected]
+    elif isinstance(raw_expected, (list, set, tuple)):
+        source_states = list(raw_expected)
+    else:
+        source_states = list(ALLOWED_TRIP_TRANSITIONS.keys())
+    # Validate against state transition matrix
+    invalid_sources = [
+        s
+        for s in source_states
+        if target_new_status not in ALLOWED_TRIP_TRANSITIONS.get(s, set())
+    ]
+    if len(invalid_sources) == len(source_states):
+        raise ValueError(
+            f"Invalid trip transition from {source_states} to '{target_new_status}'"
+        )
+    target_correlation_id = correlation_id or active_correlation_id
+    target_actor = actor_id if actor_id is not None else actor_user_id
+    payload = event_payload or {}
     pool = await init_db_pool()
     if pool is not None:
 
-        async def _exec(c):
+        async def _exec_transition(c: Any) -> dict[str, Any]:
             async with c.cursor() as cur:
                 await cur.execute(
                     """
                     UPDATE trips
                     SET status = %s,
-                        active_correlation_id = COALESCE(%s, active_correlation_id),
-                        archived_from_status = COALESCE(%s, archived_from_status),
                         updated_at = NOW(),
-                        lock_version = lock_version + 1
+                        updated_by = %s,
+                        lock_version = lock_version + 1,
+                        active_correlation_id = CASE
+                            WHEN %s = 'PLANNING' THEN COALESCE(%s, active_correlation_id)
+                            WHEN %s IN ('COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED') THEN NULL
+                            ELSE active_correlation_id
+                        END,
+                        archived_from_status = CASE
+                            WHEN %s = 'ARCHIVED' THEN COALESCE(%s, status)
+                            WHEN %s IN ('DRAFT', 'PLANNING', 'PARTIAL', 'COMPLETED', 'FAILED', 'CANCELLED') THEN NULL
+                            ELSE archived_from_status
+                        END,
+                        planning_started_at = CASE WHEN %s = 'PLANNING' THEN NOW() ELSE planning_started_at END,
+                        planning_completed_at = CASE WHEN %s IN ('COMPLETED', 'PARTIAL') THEN NOW() ELSE planning_completed_at END,
+                        last_failed_at = CASE WHEN %s = 'FAILED' THEN NOW() ELSE last_failed_at END,
+                        cancelled_at = CASE WHEN %s = 'CANCELLED' THEN NOW() ELSE cancelled_at END,
+                        archived_at = CASE WHEN %s = 'ARCHIVED' THEN NOW() ELSE archived_at END,
+                        last_error_code = CASE WHEN %s = 'FAILED' THEN %s ELSE last_error_code END,
+                        last_error_message = CASE WHEN %s = 'FAILED' THEN %s ELSE last_error_message END
                     WHERE (trip_id = %s OR correlation_id = %s)
                       AND tenant_id = %s
                       AND status = ANY(%s)
+                      AND deleted_at IS NULL
                     RETURNING trip_id, tenant_id, user_id, correlation_id, active_correlation_id,
                               user_query, status, lock_version, created_at, updated_at;
                     """,
                     (
-                        to_status,
-                        active_correlation_id,
+                        target_new_status,
+                        target_actor,
+                        target_new_status,
+                        target_correlation_id,
+                        target_new_status,
+                        target_new_status,
                         archived_from_status,
+                        target_new_status,
+                        target_new_status,
+                        target_new_status,
+                        target_new_status,
+                        target_new_status,
+                        target_new_status,
+                        target_new_status,
+                        error_code,
+                        target_new_status,
+                        error_message,
                         trip_id,
                         trip_id,
                         tenant_id,
-                        from_statuses,
+                        source_states,
                     ),
                 )
                 row = await cur.fetchone()
                 if not row:
-                    raise ValueError(
-                        f"State transition conflict: trip '{trip_id}' status is not in allowed source states {from_statuses}"
+                    raise TripStateConflictError(
+                        f"Trip '{trip_id}' state changed or transition precondition failed "
+                        f"(expected state in {source_states}, target '{target_new_status}')"
                     )
                 t_dict = {
                     "trip_id": row[0],
@@ -4399,52 +4558,58 @@ async def transition_trip(
                     "created_at": str(row[8]),
                     "updated_at": str(row[9]),
                 }
-                # Record status change event
+                # Record status change event in trip_events table
+                evt_id = f"evt_{uuid.uuid4().hex[:12]}"
+                event_data = {
+                    **payload,
+                    "trip_id": t_dict["trip_id"],
+                    "from_statuses": source_states,
+                    "to_status": target_new_status,
+                    "actor_user_id": target_actor,
+                }
                 await cur.execute(
                     """
-                    INSERT INTO trip_events (event_id, tenant_id, correlation_id, event_type, payload)
+                    INSERT INTO trip_events (id, tenant_id, correlation_id, event_type, payload)
                     VALUES (%s, %s, %s, %s, %s::jsonb);
                     """,
                     (
-                        f"evt_{uuid.uuid4().hex[:12]}",
+                        evt_id,
                         tenant_id,
-                        t_dict["correlation_id"] or trip_id,
-                        "com.travelbrain.trip.status_changed.v1",
-                        json.dumps(
-                            {
-                                "trip_id": t_dict["trip_id"],
-                                "from_statuses": from_statuses,
-                                "to_status": to_status,
-                                "actor_id": actor_id,
-                            }
-                        ),
+                        t_dict["active_correlation_id"]
+                        or t_dict["correlation_id"]
+                        or trip_id,
+                        event_type,
+                        json.dumps(event_data),
                     ),
                 )
                 return t_dict
 
         if conn is not None:
-            return await _exec(conn)
+            return await _exec_transition(conn)
         else:
             async with get_tenant_conn(tenant_id) as c:
                 if c:
-                    return await _exec(c)
+                    async with c.transaction():
+                        return await _exec_transition(c)
     # In-memory fallback
     for t in _in_memory_db["trips"]:
         if (
             (t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id)
             and t.get("tenant_id") == tenant_id
-            and t.get("status") in from_statuses
+            and t.get("status") in source_states
         ):
-            t["status"] = to_status
-            if active_correlation_id:
-                t["active_correlation_id"] = active_correlation_id
+            t["status"] = target_new_status
+            if target_correlation_id:
+                t["active_correlation_id"] = target_correlation_id
             if archived_from_status:
                 t["archived_from_status"] = archived_from_status
-            t["lock_version"] = t.get("lock_version", 1) + 1
+            t["lock_version"] = t.get("lock_version", 0) + 1
+            t["updated_by"] = target_actor
             t["updated_at"] = datetime.now(UTC).isoformat()
             return t
-    raise ValueError(
-        f"State transition conflict: trip '{trip_id}' not found or not in {from_statuses}"
+    raise TripStateConflictError(
+        f"Trip '{trip_id}' state changed or transition precondition failed "
+        f"(expected state in {source_states}, target '{target_new_status}')"
     )
 
 
@@ -4542,42 +4707,52 @@ async def db_start_trip_planning(
     target_section: str | None = None,
     preserve_user_edits: bool = True,
 ) -> dict[str, Any]:
+    """Transitions trip to PLANNING and inserts outbox + trip_events + workflow_attempts
+    atomically in a single PostgreSQL transaction before any planning event is emitted (Gap A).
+    """
     if not correlation_id:
         correlation_id = f"cid_{uuid.uuid4().hex[:12]}"
     if not idempotency_key:
         idempotency_key = f"idem_{uuid.uuid4().hex[:12]}"
-    """
-    Transitions trip to PLANNING and inserts outbox + trip_events + workflow_attempts
-    atomically in a single PostgreSQL transaction before any planning event is emitted (Gap A).
-    """
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
-                    # 1. CAS transition to PLANNING
+                    # 1. CAS transition to PLANNING (Section 2.7 atomic query)
                     await cur.execute(
                         """
                         UPDATE trips
                         SET status = 'PLANNING',
-                            active_correlation_id = %s,
                             planning_attempt_count = planning_attempt_count + 1,
-                            last_planned_at = NOW(),
+                            planning_started_at = NOW(),
+                            active_correlation_id = %s,
+                            last_error_code = NULL,
+                            last_error_message = NULL,
                             updated_at = NOW(),
+                            updated_by = %s,
                             lock_version = lock_version + 1
                         WHERE (trip_id = %s OR correlation_id = %s)
                           AND tenant_id = %s
-                          AND status IN ('DRAFT', 'COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED', 'EDITING')
-                        RETURNING trip_id, correlation_id, user_query, user_id;
+                          AND status IN ('DRAFT', 'PARTIAL', 'COMPLETED', 'FAILED', 'CANCELLED', 'EDITING')
+                          AND deleted_at IS NULL
+                        RETURNING trip_id, correlation_id, user_query, user_id, planning_attempt_count, lock_version;
                         """,
-                        (correlation_id, trip_id, trip_id, tenant_id),
+                        (correlation_id, user_id, trip_id, trip_id, tenant_id),
                     )
                     row = await cur.fetchone()
                     if not row:
-                        raise ValueError(
-                            f"Cannot plan trip '{trip_id}': not in plan-eligible status"
+                        raise TripStateConflictError(
+                            f"Cannot plan trip '{trip_id}': trip not found, soft-deleted, or not in plan-eligible status"
                         )
-                    real_trip_id, _orig_cid, existing_query, _trip_owner = row
+                    (
+                        real_trip_id,
+                        _orig_cid,
+                        existing_query,
+                        _trip_owner,
+                        attempt_count,
+                        lock_ver,
+                    ) = row
                     effective_query = user_query or existing_query or ""
                     attempt_id = f"att_{uuid.uuid4().hex[:12]}"
                     # 2. Insert workflow attempt record
@@ -4588,7 +4763,7 @@ async def db_start_trip_planning(
                             workflow_mode, status, requested_domains, attempt_number,
                             started_at, deadline_at, created_by, created_at, updated_at
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s, 'RUNNING', %s::jsonb, 1, NOW(), NOW() + INTERVAL '300 seconds', %s, NOW(), NOW())
+                        VALUES (%s, %s, %s, %s, %s, %s, 'RUNNING', %s::jsonb, %s, NOW(), NOW() + INTERVAL '300 seconds', %s, NOW(), NOW())
                         ON CONFLICT (tenant_id, correlation_id) DO UPDATE
                         SET status = 'RUNNING', updated_at = NOW();
                         """,
@@ -4600,6 +4775,7 @@ async def db_start_trip_planning(
                             idempotency_key,
                             mode,
                             json.dumps(["flight", "hotel", "weather", "synthesis"]),
+                            attempt_count,
                             user_id,
                         ),
                     )
@@ -4613,61 +4789,74 @@ async def db_start_trip_planning(
                         "user_query": effective_query,
                         "mode": mode,
                         "idempotency_key": idempotency_key,
+                        "planning_attempt_count": attempt_count,
                     }
                     await cur.execute(
                         """
-                        INSERT INTO trip_events (event_id, tenant_id, correlation_id, event_type, payload)
+                        INSERT INTO trip_events (id, tenant_id, correlation_id, event_type, payload)
                         VALUES (%s, %s, %s, %s, %s::jsonb);
                         """,
                         (
                             evt_id,
                             tenant_id,
                             correlation_id,
-                            "com.travelbrain.trip.plan.initiated.v1",
+                            "com.travelbrain.trip.planning_initiated.v1",
                             json.dumps(payload_dict),
                         ),
                     )
-                    # 4. Write CloudEvent outbox record
-                    ce_payload = {
-                        "specversion": "1.0",
-                        "id": evt_id,
-                        "source": "/services/bff-gateway",
-                        "type": "com.travelbrain.trip.plan.initiated.v1",
-                        "subject": correlation_id,
-                        "datacontenttype": "application/json",
-                        "data": payload_dict,
-                    }
+                    # 4. Insert outbox record
                     await cur.execute(
                         """
-                        INSERT INTO outbox (tenant_id, correlation_id, stream_name, event_type, payload)
-                        VALUES (%s, %s, %s, %s, %s::jsonb);
+                        INSERT INTO outbox (tenant_id, event_type, payload, status)
+                        VALUES (%s, %s, %s::jsonb, 'PENDING');
                         """,
                         (
                             tenant_id,
-                            correlation_id,
-                            "stream:travel:planning:initiated",
-                            "com.travelbrain.trip.plan.initiated.v1",
-                            json.dumps(ce_payload),
+                            "com.travelbrain.trip.planning_initiated.v1",
+                            json.dumps(payload_dict),
                         ),
                     )
                     return {
                         "trip_id": real_trip_id,
                         "correlation_id": correlation_id,
                         "status": "PLANNING",
-                        "user_query": effective_query,
                         "attempt_id": attempt_id,
+                        "idempotency_key": idempotency_key,
+                        "planning_attempt_count": attempt_count,
+                        "lock_version": lock_ver,
                     }
     # In-memory fallback
     for t in _in_memory_db["trips"]:
         if (
             t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id
         ) and t.get("tenant_id") == tenant_id:
+            if t.get("status") not in (
+                "DRAFT",
+                "PARTIAL",
+                "COMPLETED",
+                "FAILED",
+                "CANCELLED",
+                "EDITING",
+            ):
+                raise TripStateConflictError(
+                    f"Cannot plan trip '{trip_id}': status {t.get('status')} not eligible"
+                )
             t["status"] = "PLANNING"
             t["active_correlation_id"] = correlation_id
             t["planning_attempt_count"] = t.get("planning_attempt_count", 0) + 1
+            t["lock_version"] = t.get("lock_version", 0) + 1
+            t["updated_by"] = user_id
             t["updated_at"] = datetime.now(UTC).isoformat()
-            return t
-    raise ValueError(f"Trip '{trip_id}' not found")
+            return {
+                "trip_id": t["trip_id"],
+                "correlation_id": correlation_id,
+                "status": "PLANNING",
+                "attempt_id": f"att_{uuid.uuid4().hex[:12]}",
+                "idempotency_key": idempotency_key,
+                "planning_attempt_count": t["planning_attempt_count"],
+                "lock_version": t["lock_version"],
+            }
+    raise TripStateConflictError(f"Trip '{trip_id}' not found")
 
 
 async def db_cancel_trip_planning(
@@ -4676,8 +4865,7 @@ async def db_cancel_trip_planning(
     user_id: str,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Persists CANCELLED status in PostgreSQL first, updates workflow attempts,
+    """Persists CANCELLED status in PostgreSQL first, updates workflow attempts,
     and enqueues outbox cancellation event (Gap F).
     """
     pool = await init_db_pool()
@@ -4689,77 +4877,69 @@ async def db_cancel_trip_planning(
                         """
                         UPDATE trips
                         SET status = 'CANCELLED',
+                            cancelled_at = NOW(),
+                            active_correlation_id = NULL,
                             updated_at = NOW(),
+                            updated_by = %s,
                             lock_version = lock_version + 1
                         WHERE (trip_id = %s OR correlation_id = %s)
                           AND tenant_id = %s
                           AND status IN ('PLANNING', 'EDITING', 'DRAFT')
+                          AND deleted_at IS NULL
                         RETURNING trip_id, correlation_id, active_correlation_id;
                         """,
-                        (trip_id, trip_id, tenant_id),
+                        (user_id, trip_id, trip_id, tenant_id),
                     )
                     row = await cur.fetchone()
                     if not row:
-                        raise ValueError(
+                        raise TripStateConflictError(
                             f"Trip '{trip_id}' cannot be cancelled in current status"
                         )
                     real_trip_id, orig_cid, active_cid = row
                     target_cid = active_cid or orig_cid
-                    # Update active attempt to CANCELLED
+                    # Update workflow attempts
                     await cur.execute(
                         """
                         UPDATE trip_workflow_attempts
                         SET status = 'CANCELLED',
                             cancelled_at = NOW(),
                             updated_at = NOW()
-                        WHERE tenant_id = %s AND (trip_id = %s OR correlation_id = %s) AND status IN ('QUEUED', 'RUNNING');
+                        WHERE trip_id = %s AND tenant_id = %s AND status IN ('QUEUED', 'RUNNING');
                         """,
-                        (tenant_id, real_trip_id, target_cid),
+                        (real_trip_id, tenant_id),
                     )
-                    evt_id = f"evt_{uuid.uuid4().hex[:12]}"
+                    # Enqueue trip event and outbox event
                     cancel_payload = {
                         "trip_id": real_trip_id,
                         "correlation_id": target_cid,
                         "user_id": user_id,
                         "tenant_id": tenant_id,
-                        "reason": reason or "User requested cancellation",
+                        "reason": reason,
                         "cancelled_at": datetime.now(UTC).isoformat(),
                     }
-                    # Record cancellation event
+                    evt_id = f"evt_{uuid.uuid4().hex[:12]}"
                     await cur.execute(
                         """
-                        INSERT INTO trip_events (event_id, tenant_id, correlation_id, event_type, payload)
+                        INSERT INTO trip_events (id, tenant_id, correlation_id, event_type, payload)
                         VALUES (%s, %s, %s, %s, %s::jsonb);
                         """,
                         (
                             evt_id,
                             tenant_id,
                             target_cid,
-                            "com.travelbrain.trip.plan.cancelled.v1",
+                            "com.travelbrain.trip.planning_cancelled.v1",
                             json.dumps(cancel_payload),
                         ),
                     )
-                    # Write outbox event
-                    ce_payload = {
-                        "specversion": "1.0",
-                        "id": evt_id,
-                        "source": "/services/bff-gateway",
-                        "type": "com.travelbrain.trip.plan.cancelled.v1",
-                        "subject": target_cid,
-                        "datacontenttype": "application/json",
-                        "data": cancel_payload,
-                    }
                     await cur.execute(
                         """
-                        INSERT INTO outbox (tenant_id, correlation_id, stream_name, event_type, payload)
-                        VALUES (%s, %s, %s, %s, %s::jsonb);
+                        INSERT INTO outbox (tenant_id, event_type, payload, status)
+                        VALUES (%s, %s, %s::jsonb, 'PENDING');
                         """,
                         (
                             tenant_id,
-                            target_cid,
-                            f"trip:stream:{tenant_id}:{target_cid}",
-                            "com.travelbrain.trip.plan.cancelled.v1",
-                            json.dumps(ce_payload),
+                            "com.travelbrain.trip.planning_cancelled.v1",
+                            json.dumps(cancel_payload),
                         ),
                     )
                     return {
@@ -4767,96 +4947,120 @@ async def db_cancel_trip_planning(
                         "correlation_id": target_cid,
                         "status": "CANCELLED",
                     }
+    # In-memory fallback
     for t in _in_memory_db["trips"]:
         if (
             t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id
         ) and t.get("tenant_id") == tenant_id:
+            if t.get("status") not in ("PLANNING", "EDITING", "DRAFT"):
+                raise TripStateConflictError(
+                    f"Trip '{trip_id}' cannot be cancelled in status {t.get('status')}"
+                )
             t["status"] = "CANCELLED"
+            t["active_correlation_id"] = None
+            t["cancelled_at"] = datetime.now(UTC).isoformat()
+            t["lock_version"] = t.get("lock_version", 0) + 1
+            t["updated_by"] = user_id
             t["updated_at"] = datetime.now(UTC).isoformat()
-            return t
-    raise ValueError(f"Trip '{trip_id}' not found")
+            return {
+                "trip_id": t["trip_id"],
+                "correlation_id": t.get("correlation_id"),
+                "status": "CANCELLED",
+            }
+    raise TripStateConflictError(f"Trip '{trip_id}' not found")
 
 
 async def require_trip_permission(
     user_id: str, trip_id: str, tenant_id: str, action: str = "read"
 ) -> dict[str, Any]:
     """
-    Centralized resource authorization helper (Gap E).
-    Resolves trips.user_id as conceptual owner, maps trip_collaborators roles (co_owner, editor, viewer),
-    and enforces strict action permissions.
+    Centralized resource authorization helper (Gap E & Section 3.3).
+    Resolves trips.user_id as conceptual owner, maps trip_collaborators roles (co_owner, editor, viewer)
+    and trip_shares permissions, enforcing strict action-level access control.
+    Returns 404 (NotFoundError) for inaccessible or missing trips to prevent resource enumeration.
+    Returns 403 (AuthorizationError) only after resource visibility is confirmed.
     """
     trip = await get_trip_by_id(trip_id, tenant_id=tenant_id)
     if not trip:
-        raise KeyError(f"Trip '{trip_id}' not found")
+        raise NotFoundError(f"Trip '{trip_id}' not found")
     if trip.get("tenant_id") != tenant_id:
-        raise PermissionError("Tenant isolation mismatch")
-    # 1. Conceptual Owner check
+        raise NotFoundError(f"Trip '{trip_id}' not found")
+    if trip.get("deleted_at") is not None:
+        raise NotFoundError(f"Trip '{trip_id}' not found")
+    role: str | None = None
     if trip.get("user_id") == user_id:
-        return trip
-    canonical_trip_id = trip.get("trip_id") or trip_id
-    pool = await init_db_pool()
-    if pool is not None:
-        async with get_tenant_conn(tenant_id) as conn:
-            if conn:
-                async with conn.cursor() as cur:
-                    # 2. Check trip_collaborators table
-                    await cur.execute(
-                        "SELECT role FROM trip_collaborators WHERE trip_id = %s AND user_id = %s AND tenant_id = %s;",
-                        (canonical_trip_id, user_id, tenant_id),
-                    )
-                    collab = await cur.fetchone()
-                    if collab:
-                        role = collab[0]
-                        role_allowed = {
-                            "read": {"viewer", "editor", "co_owner", "owner", "admin"},
-                            "write": {"editor", "co_owner", "owner", "admin"},
-                            "edit": {"editor", "co_owner", "owner", "admin"},
-                            "plan": {"editor", "co_owner", "owner", "admin"},
-                            "cancel": {"co_owner", "owner", "admin"},
-                            "delete": {"owner", "admin"},
-                            "share": {"co_owner", "owner", "admin"},
-                            "archive": {"co_owner", "owner", "admin"},
-                            "restore": {"co_owner", "owner", "admin"},
-                        }
-                        if role in role_allowed.get(action, set()):
-                            return trip
-                    # 3. Legacy trip_shares compatibility
-                    await cur.execute(
-                        "SELECT permission_level FROM trip_shares WHERE trip_id = %s AND grantee_id = %s AND (expires_at IS NULL OR expires_at > NOW());",
-                        (canonical_trip_id, user_id),
-                    )
-                    share = await cur.fetchone()
-                    if share:
-                        plevel = share[0]
-                        share_allowed = {
-                            "read": {"read", "write", "admin"},
-                            "write": {"write", "admin"},
-                            "plan": {"write", "admin"},
-                            "cancel": {"admin"},
-                            "delete": {"admin"},
-                            "share": {"admin"},
-                        }
-                        if plevel in share_allowed.get(action, set()):
-                            return trip
-                    # 4. Delegated permissions
-                    await cur.execute(
-                        "SELECT permissions FROM delegated_permissions WHERE delegate_user_id = %s AND resource_type = 'trip' AND resource_id IN (%s, %s) AND expires_at > NOW();",
-                        (user_id, canonical_trip_id, trip_id),
-                    )
-                    rows = await cur.fetchall()
-                    for r in rows:
-                        perms = (
-                            r[0]
-                            if isinstance(r[0], list)
-                            else json.loads(r[0])
-                            if isinstance(r[0], str)
-                            else []
+        role = "owner"
+    else:
+        canonical_trip_id = trip.get("trip_id") or trip_id
+        try:
+            pool = await init_db_pool()
+        except Exception:  # noqa: BLE001
+            pool = None
+        if pool is not None:
+            async with get_tenant_conn(tenant_id) as conn:
+                if conn:
+                    async with conn.cursor() as cur:
+                        # 1. Check trip_collaborators
+                        await cur.execute(
+                            "SELECT role FROM trip_collaborators WHERE trip_id = %s AND user_id = %s AND tenant_id = %s;",
+                            (canonical_trip_id, user_id, tenant_id),
                         )
-                        if action in perms or "admin" in perms or "*" in perms:
-                            return trip
-    raise PermissionError(
-        f"User '{user_id}' lacks '{action}' permission on trip '{trip_id}'"
-    )
+                        collab = await cur.fetchone()
+                        if collab:
+                            c_role = str(collab[0]).lower().strip()
+                            if c_role in ("admin", "owner"):
+                                role = "co_owner"
+                            elif c_role in ("co_owner", "editor", "viewer"):
+                                role = c_role
+                            else:
+                                role = "viewer"
+                        else:
+                            # 2. Check legacy trip_shares
+                            await cur.execute(
+                                "SELECT permission_level FROM trip_shares WHERE trip_id = %s AND grantee_id = %s AND (expires_at IS NULL OR expires_at > NOW());",
+                                (canonical_trip_id, user_id),
+                            )
+                            share = await cur.fetchone()
+                            if share:
+                                share_perm = str(share[0]).lower().strip()
+                                if share_perm in ("admin", "owner", "co_owner"):
+                                    role = "co_owner"
+                                elif share_perm in ("write", "editor"):
+                                    role = "editor"
+                                else:
+                                    role = "viewer"
+        else:
+            # Fallback check in memory
+            for c in _in_memory_db.get("trip_collaborators", []):
+                if (
+                    c.get("trip_id") == canonical_trip_id
+                    and c.get("user_id") == user_id
+                ):
+                    role = c.get("role")
+                    break
+    if role is None:
+        # Resource is not visible to user -> 404 to avoid enumeration
+        raise NotFoundError(f"Trip '{trip_id}' not found")
+    action_clean = action.lower().strip()
+    action_map = {
+        "read": {"viewer", "editor", "co_owner", "owner", "admin"},
+        "edit": {"editor", "co_owner", "owner", "admin"},
+        "plan": {"editor", "co_owner", "owner", "admin"},
+        "retry": {"editor", "co_owner", "owner", "admin"},
+        "cancel": {"co_owner", "owner", "admin"},
+        "archive": {"co_owner", "owner", "admin"},
+        "restore": {"co_owner", "owner", "admin"},
+        "delete": {"owner", "admin"},
+        "share": {"co_owner", "owner", "admin"},
+        "duplicate": {"editor", "co_owner", "owner", "admin"},
+        "restore_version": {"editor", "co_owner", "owner", "admin"},
+    }
+    allowed_roles = action_map.get(action_clean, {"owner", "co_owner", "admin"})
+    if role not in allowed_roles:
+        raise AuthorizationError(
+            f"User '{user_id}' with role '{role}' is not authorized to perform '{action}' on trip '{trip_id}'"
+        )
+    return trip
 
 
 async def db_create_trip_version(
@@ -4865,10 +5069,14 @@ async def db_create_trip_version(
     created_by: str | None = None,
     change_summary: str | None = None,
     conn: Any = None,
+    source_kind: str | None = None,
+    correlation_id: str | None = None,
+    base_version_number: int | None = None,
 ) -> dict[str, Any] | str:
     """
-    Automatically creates immutable snapshot in trip_versions (version_number, snapshot_payload, change_summary, created_by)
-    within the exact same transaction as every user-visible mutation (Gap D).
+    Automatically creates an immutable snapshot in trip_versions (schema_version=1,
+    snapshot_payload, change_summary, created_by) within the exact same transaction
+    as every user-visible mutation (Sections 5.2, 5.3, 5.4).
     Also supports dict parameter for legacy version creation.
     """
     if isinstance(tenant_id_or_dict, dict):
@@ -4904,10 +5112,6 @@ async def db_create_trip_version(
     tenant_id = tenant_id_or_dict
     assert trip_id is not None
     assert created_by is not None
-    """
-    Automatically creates immutable snapshot in trip_versions (version_number, snapshot_payload, change_summary, created_by)
-    within the exact same transaction as every user-visible mutation (Gap D).
-    """
     version_id = f"ver_{uuid.uuid4().hex[:12]}"
     pool = await init_db_pool()
     if pool is not None:
@@ -4917,7 +5121,10 @@ async def db_create_trip_version(
                 # 1. Lock trip row and get metadata
                 await cur.execute(
                     """
-                    SELECT trip_id, tenant_id, user_id, correlation_id, user_query, status, lock_version, created_at, updated_at
+                    SELECT trip_id, tenant_id, user_id, correlation_id, active_correlation_id,
+                           user_query, status, lock_version, created_at, updated_at,
+                           title, destination, departure_city, start_date, end_date, currency, metadata,
+                           flight_results, hotel_results, weather_results, itinerary, final_response
                     FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s
                     FOR UPDATE;
                     """,
@@ -4927,9 +5134,16 @@ async def db_create_trip_version(
                 if not t_row:
                     raise KeyError(f"Trip '{trip_id}' not found for versioning")
                 real_trip_id = t_row[0]
-                # Fetch items & budgets
+                # 2. Fetch itinerary items in deterministic order
                 await cur.execute(
-                    "SELECT item_id, day_number, sort_order, title, description, category, start_time, end_time, location_name, estimated_cost, currency, metadata FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s ORDER BY day_number, sort_order;",
+                    """
+                    SELECT item_id, day_number, sort_order, title, description, category,
+                           start_time, end_time, location_name, latitude, longitude,
+                           estimated_cost, currency, booking_reference, metadata
+                    FROM itinerary_items
+                    WHERE trip_id = %s AND tenant_id = %s
+                    ORDER BY day_number, sort_order, item_id;
+                    """,
                     (real_trip_id, tenant_id),
                 )
                 items = [
@@ -4943,45 +5157,149 @@ async def db_create_trip_version(
                         "start_time": str(r[6]) if r[6] else None,
                         "end_time": str(r[7]) if r[7] else None,
                         "location_name": r[8],
-                        "estimated_cost": float(r[9] or 0),
-                        "currency": r[10],
-                        "metadata": r[11] or {},
+                        "latitude": float(r[9]) if r[9] is not None else None,
+                        "longitude": float(r[10]) if r[10] is not None else None,
+                        "estimated_cost": float(r[11] or 0.0),
+                        "currency": r[12] or "USD",
+                        "booking_reference": r[13],
+                        "metadata": r[14] or {},
                     }
                     for r in await cur.fetchall()
                 ]
+                # 3. Fetch budget entries
                 await cur.execute(
-                    "SELECT entry_id, category, allocated_amount, actual_amount, currency, notes FROM budget_entries WHERE trip_id = %s AND tenant_id = %s;",
+                    """
+                    SELECT entry_id, category, allocated_amount, actual_amount, currency, notes
+                    FROM budget_entries
+                    WHERE trip_id = %s AND tenant_id = %s
+                    ORDER BY category, entry_id;
+                    """,
                     (real_trip_id, tenant_id),
                 )
                 budgets = [
                     {
                         "entry_id": r[0],
                         "category": r[1],
-                        "allocated_amount": float(r[2] or 0),
-                        "actual_amount": float(r[3] or 0),
-                        "currency": r[4],
+                        "allocated_amount": float(r[2] or 0.0),
+                        "actual_amount": float(r[3] or 0.0),
+                        "currency": r[4] or "USD",
                         "notes": r[5],
                     }
                     for r in await cur.fetchall()
                 ]
-                # Next version number
+                # 4. Fetch provider provenance
+                provenance = []
+                try:
+                    await cur.execute(
+                        """
+                        SELECT prov_id, provider_name, domain, status, query_hash, latency_ms, metadata, created_at
+                        FROM provider_provenance
+                        WHERE trip_id = %s AND tenant_id = %s
+                        ORDER BY created_at;
+                        """,
+                        (real_trip_id, tenant_id),
+                    )
+                    provenance = [
+                        {
+                            "prov_id": r[0],
+                            "provider_name": r[1],
+                            "domain": r[2],
+                            "status": r[3],
+                            "query_hash": r[4],
+                            "latency_ms": float(r[5] or 0.0),
+                            "metadata": r[6] or {},
+                            "created_at": str(r[7]) if r[7] else None,
+                        }
+                        for r in await cur.fetchall()
+                    ]
+                except _DB_ERRORS as exc:
+                    logger.debug(f"Provider provenance snapshot fetch trace: {exc}")
+                # 5. Fetch collaborators
+                collaborators = []
+                try:
+                    await cur.execute(
+                        """
+                        SELECT user_id, role, invited_by, created_at
+                        FROM trip_collaborators
+                        WHERE trip_id = %s AND tenant_id = %s
+                        ORDER BY created_at;
+                        """,
+                        (real_trip_id, tenant_id),
+                    )
+                    collaborators = [
+                        {
+                            "user_id": r[0],
+                            "role": r[1],
+                            "invited_by": r[2],
+                            "created_at": str(r[3]) if r[3] else None,
+                        }
+                        for r in await cur.fetchall()
+                    ]
+                except _DB_ERRORS as exc:
+                    logger.debug(f"Collaborators snapshot fetch trace: {exc}")
+                # 6. Next version number
                 await cur.execute(
                     "SELECT COALESCE(MAX(version_number), 0) + 1 FROM trip_versions WHERE trip_id = %s AND tenant_id = %s;",
                     (real_trip_id, tenant_id),
                 )
                 next_v = (await cur.fetchone())[0]
+                # 7. Derive source.kind and correlation_id
+                effective_kind = source_kind
+                if not effective_kind:
+                    if created_by.startswith(("system:trip-store", "system:synthesis")):
+                        effective_kind = "ai_generation"
+                    elif created_by.startswith("system:workflow"):
+                        effective_kind = "workflow_retry"
+                    else:
+                        effective_kind = "manual_edit"
+                eff_cid = correlation_id or t_row[3] or real_trip_id
+                eff_base_v = (
+                    base_version_number
+                    if base_version_number is not None
+                    else (next_v - 1)
+                )
+                meta_val = t_row[16] or {}
+                if isinstance(meta_val, str):
+                    try:
+                        meta_val = json.loads(meta_val)
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        meta_val = {}
+                # 8. Build canonical JSONB snapshot payload (Section 5.2)
                 snapshot = {
+                    "schema_version": 1,
                     "trip": {
                         "trip_id": real_trip_id,
                         "tenant_id": t_row[1],
                         "user_id": t_row[2],
-                        "user_query": t_row[4],
-                        "status": t_row[5],
-                        "lock_version": t_row[6],
+                        "status": t_row[6],
+                        "user_query": t_row[5] or "",
+                        "title": t_row[10] or "",
+                        "destination": t_row[11] or "",
+                        "departure_city": t_row[12] or "",
+                        "start_date": str(t_row[13]) if t_row[13] else None,
+                        "end_date": str(t_row[14]) if t_row[14] else None,
+                        "currency": t_row[15] or "USD",
+                        "metadata": meta_val,
+                        "flight_results": t_row[17] or "",
+                        "hotel_results": t_row[18] or "",
+                        "weather_results": t_row[19] or "",
+                        "itinerary": t_row[20] or "",
+                        "final_response": t_row[21] or "",
+                        "lock_version": t_row[7],
                     },
                     "itinerary_items": items,
                     "budget_entries": budgets,
+                    "provider_provenance": provenance,
+                    "collaborators": collaborators,
+                    "source": {
+                        "kind": effective_kind,
+                        "correlation_id": eff_cid,
+                        "actor_user_id": created_by,
+                        "base_version_number": eff_base_v,
+                    },
                 }
+                summary_text = change_summary or f"Trip update ({effective_kind})"
+                # 9. Insert into trip_versions
                 await cur.execute(
                     """
                     INSERT INTO trip_versions (version_id, trip_id, tenant_id, version_number, snapshot_payload, change_summary, created_by, created_at)
@@ -4994,18 +5312,53 @@ async def db_create_trip_version(
                         tenant_id,
                         next_v,
                         json.dumps(snapshot),
-                        change_summary or "Mutation snapshot",
+                        summary_text,
                         created_by,
                     ),
                 )
                 v_row = await cur.fetchone()
+                # 10. Record trip_events entry in same transaction (Section 5.4)
+                event_type_map = {
+                    "manual_edit": "trip.manual_edit.v1",
+                    "ai_generation": "trip.ai_generation.completed.v1",
+                    "ai_targeted_regeneration": "trip.ai_targeted_regeneration.completed.v1",
+                    "version_restore": "trip.version.restored.v1",
+                    "duplicate": "trip.duplicated.v1",
+                    "workflow_retry": "trip.workflow.retry_requested.v1",
+                }
+                event_type = event_type_map.get(
+                    effective_kind, "trip.version.created.v1"
+                )
+                evt_id = f"evt_{uuid.uuid4().hex[:12]}"
+                evt_payload = {
+                    "trip_id": real_trip_id,
+                    "version_number": next_v,
+                    "version_id": version_id,
+                    "created_by": created_by,
+                    "source_kind": effective_kind,
+                    "change_summary": summary_text,
+                    "correlation_id": eff_cid,
+                }
+                await cur.execute(
+                    """
+                    INSERT INTO trip_events (id, tenant_id, correlation_id, event_type, payload)
+                    VALUES (%s, %s, %s, %s, %s::jsonb);
+                    """,
+                    (
+                        evt_id,
+                        tenant_id,
+                        eff_cid,
+                        event_type,
+                        json.dumps(evt_payload),
+                    ),
+                )
                 return {
                     "version_id": v_row[0],
                     "trip_id": real_trip_id,
                     "tenant_id": tenant_id,
                     "version_number": v_row[1],
                     "snapshot_payload": snapshot,
-                    "change_summary": change_summary,
+                    "change_summary": summary_text,
                     "created_by": created_by,
                     "created_at": str(v_row[2]),
                 }
@@ -5022,7 +5375,7 @@ async def db_create_trip_version(
         "tenant_id": tenant_id,
         "version_number": 1,
         "snapshot_payload": {},
-        "change_summary": change_summary,
+        "change_summary": change_summary or "Fallback version",
         "created_by": created_by,
         "created_at": datetime.now(UTC).isoformat(),
     }
@@ -5362,7 +5715,11 @@ async def db_duplicate_trip(
 
 
 async def db_update_trip_metadata(
-    tenant_id: str, trip_id: str, user_id: str, patch_dict: dict[str, Any]
+    tenant_id: str,
+    trip_id: str,
+    user_id: str,
+    patch_dict: dict[str, Any],
+    expected_lock_version: int | None = None,
 ) -> dict[str, Any]:
     """
     Updates trip metadata with lock_version validation and snapshot creation (Section 3.5).
@@ -5380,7 +5737,11 @@ async def db_update_trip_metadata(
                     if not row:
                         raise KeyError(f"Trip '{trip_id}' not found")
                     real_trip_id, current_lock = row[0], row[1]
-                    expected_lock = patch_dict.get("expected_lock_version")
+                    expected_lock = (
+                        expected_lock_version
+                        if expected_lock_version is not None
+                        else patch_dict.get("expected_lock_version")
+                    )
                     if expected_lock is not None and expected_lock != current_lock:
                         raise ValueError(
                             f"Lock version conflict: expected {expected_lock}, current is {current_lock}"
@@ -5445,24 +5806,50 @@ async def db_soft_delete_trip(tenant_id: str, trip_id: str, user_id: str) -> boo
 
 
 async def db_restore_trip_version(
-    tenant_id: str, trip_id: str, user_id: str, version_number: int
+    tenant_id: str,
+    trip_id: str,
+    user_id: str,
+    version_number: int,
+    expected_lock_version: int | None = None,
+    change_summary: str | None = None,
 ) -> dict[str, Any]:
     """
-    Restores trip state from an immutable snapshot by creating a NEW version snapshot for the rollback (Section 5.6).
+    Atomically rolls back a trip to a historical version snapshot by creating a NEW version snapshot for the rollback (Section 5.6).
+    Rejects if trip is in PLANNING or EDITING state.
     """
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
+                    # 1. Lock trip row
                     await cur.execute(
-                        "SELECT trip_id FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        "SELECT trip_id, user_id, status, lock_version FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
                         (trip_id, trip_id, tenant_id),
                     )
                     t_row = await cur.fetchone()
                     if not t_row:
                         raise KeyError(f"Trip '{trip_id}' not found")
-                    real_trip_id = t_row[0]
+                    real_trip_id, _owner_id, current_status, current_lock = (
+                        t_row[0],
+                        t_row[1],
+                        t_row[2],
+                        t_row[3],
+                    )
+                    # 2. Reject if active workflow state (PLANNING or EDITING)
+                    if current_status in ("PLANNING", "EDITING"):
+                        raise TripStateConflictError(
+                            f"Cannot restore trip version while trip is in active state '{current_status}'"
+                        )
+                    # 3. Check optimistic concurrency lock version if provided
+                    if (
+                        expected_lock_version is not None
+                        and expected_lock_version != current_lock
+                    ):
+                        raise ValueError(
+                            f"Lock version conflict: expected {expected_lock_version}, current is {current_lock}"
+                        )
+                    # 4. Load immutable target snapshot_payload
                     await cur.execute(
                         "SELECT snapshot_payload FROM trip_versions WHERE trip_id = %s AND tenant_id = %s AND version_number = %s;",
                         (real_trip_id, tenant_id, version_number),
@@ -5475,49 +5862,78 @@ async def db_restore_trip_version(
                     snap = (
                         v_row[0] if isinstance(v_row[0], dict) else json.loads(v_row[0])
                     )
+                    # 5. Extract snapshot objects and normalize status
                     snap_trip = snap.get("trip", {})
                     snap_items = snap.get("itinerary_items", [])
                     snap_budgets = snap.get("budget_entries", [])
-                    # Restore trip metadata
+                    snap_prov = snap.get("provider_provenance", [])
+                    target_status = snap_trip.get("status", "COMPLETED")
+                    if target_status in ("PLANNING", "EDITING"):
+                        target_status = "DRAFT"
+                    # 6. Restore trip metadata
                     await cur.execute(
                         """
                         UPDATE trips
-                        SET user_query = %s,
+                        SET title = %s,
+                            destination = %s,
+                            departure_city = %s,
+                            start_date = %s,
+                            end_date = %s,
+                            currency = %s,
+                            user_query = %s,
                             flight_results = %s,
                             hotel_results = %s,
                             weather_results = %s,
                             itinerary = %s,
                             final_response = %s,
                             status = %s,
+                            metadata = %s::jsonb,
                             updated_at = NOW(),
                             lock_version = lock_version + 1
                         WHERE trip_id = %s AND tenant_id = %s;
                         """,
                         (
+                            snap_trip.get("title"),
+                            snap_trip.get("destination"),
+                            snap_trip.get("departure_city"),
+                            snap_trip.get("start_date"),
+                            snap_trip.get("end_date"),
+                            snap_trip.get("currency", "USD"),
                             snap_trip.get("user_query", ""),
                             snap_trip.get("flight_results", ""),
                             snap_trip.get("hotel_results", ""),
                             snap_trip.get("weather_results", ""),
                             snap_trip.get("itinerary", ""),
                             snap_trip.get("final_response", ""),
-                            snap_trip.get("status", "COMPLETED"),
+                            target_status,
+                            json.dumps(snap_trip.get("metadata", {})),
                             real_trip_id,
                             tenant_id,
                         ),
                     )
-                    # Restore items
+                    # 7. Reinsert itinerary_items
                     await cur.execute(
                         "DELETE FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s;",
                         (real_trip_id, tenant_id),
                     )
                     for item in snap_items:
+                        item_id = item.get("item_id") or f"item_{uuid.uuid4().hex[:12]}"
+                        meta = item.get("metadata") or {}
+                        if isinstance(meta, dict) and "edit" not in meta:
+                            meta["edit"] = {
+                                "is_user_edited": True,
+                                "edited_by": user_id,
+                                "edited_at": datetime.now(UTC).isoformat(),
+                                "edit_source": "version_restore",
+                                "locked_from_regeneration": True,
+                            }
                         await cur.execute(
                             """
                             INSERT INTO itinerary_items (item_id, trip_id, tenant_id, day_number, sort_order, title, description, category, start_time, end_time, location_name, latitude, longitude, estimated_cost, currency, booking_reference, metadata, created_at, updated_at)
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, NOW(), NOW());
                             """,
                             (
-                                item.get("item_id", f"item_{uuid.uuid4().hex[:12]}"),
+                                item_id,
                                 real_trip_id,
                                 tenant_id,
                                 item.get("day_number", 1),
@@ -5533,22 +5949,23 @@ async def db_restore_trip_version(
                                 item.get("estimated_cost", 0.0),
                                 item.get("currency", "USD"),
                                 item.get("booking_reference"),
-                                json.dumps(item.get("metadata", {})),
+                                json.dumps(meta),
                             ),
                         )
-                    # Restore budgets
+                    # 8. Reinsert budget_entries
                     await cur.execute(
                         "DELETE FROM budget_entries WHERE trip_id = %s AND tenant_id = %s;",
                         (real_trip_id, tenant_id),
                     )
                     for b in snap_budgets:
+                        entry_id = b.get("entry_id") or f"bud_{uuid.uuid4().hex[:12]}"
                         await cur.execute(
                             """
                             INSERT INTO budget_entries (entry_id, trip_id, tenant_id, category, allocated_amount, actual_amount, currency, notes, created_at, updated_at)
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW());
                             """,
                             (
-                                b.get("entry_id", f"bud_{uuid.uuid4().hex[:12]}"),
+                                entry_id,
                                 real_trip_id,
                                 tenant_id,
                                 b.get("category", "misc"),
@@ -5558,18 +5975,56 @@ async def db_restore_trip_version(
                                 b.get("notes"),
                             ),
                         )
-                    # Create NEW version snapshot representing the rollback
+                    # 9. Restore provider provenance if present
+                    if snap_prov:
+                        try:
+                            await cur.execute(
+                                "DELETE FROM provider_provenance WHERE trip_id = %s AND tenant_id = %s;",
+                                (real_trip_id, tenant_id),
+                            )
+                            for prov in snap_prov:
+                                prov_id = (
+                                    prov.get("prov_id")
+                                    or f"prov_{uuid.uuid4().hex[:12]}"
+                                )
+                                await cur.execute(
+                                    """
+                                    INSERT INTO provider_provenance (prov_id, trip_id, tenant_id, provider_name, domain, status, query_hash, latency_ms, metadata, created_at)
+                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, NOW());
+                                    """,
+                                    (
+                                        prov_id,
+                                        real_trip_id,
+                                        tenant_id,
+                                        prov.get("provider_name", "unknown"),
+                                        prov.get("domain", "general"),
+                                        prov.get("status", "OK"),
+                                        prov.get("query_hash"),
+                                        prov.get("latency_ms", 0.0),
+                                        json.dumps(prov.get("metadata", {})),
+                                    ),
+                                )
+                        except _DB_ERRORS as exc:
+                            logger.debug(f"Provenance restore trace: {exc}")
+                    # 10. Create NEW version snapshot representing the rollback with source.kind='version_restore'
+                    summary_text = (
+                        change_summary
+                        or f"Restored snapshot from version {version_number}"
+                    )
                     new_version = await db_create_trip_version(
                         tenant_id,
                         real_trip_id,
                         user_id,
-                        f"Restored snapshot from version {version_number}",
+                        summary_text,
                         conn=conn,
+                        source_kind="version_restore",
+                        base_version_number=version_number,
                     )
                     return {
                         "trip_id": real_trip_id,
                         "restored_version": version_number,
                         "new_version": new_version,
+                        "status": target_status,
                     }
     raise KeyError(f"Trip '{trip_id}' not found")
 
@@ -5598,6 +6053,12 @@ async def db_move_itinerary_item(
                     if not t_row:
                         raise KeyError(f"Trip '{trip_id}' not found")
                     real_trip_id = t_row[0]
+                    await cur.execute(
+                        "SELECT day_number FROM itinerary_items WHERE item_id = %s AND tenant_id = %s;",
+                        (item_id, tenant_id),
+                    )
+                    old_day_row = await cur.fetchone()
+                    old_day_num = old_day_row[0] if old_day_row else None
                     if target_sort_order is None:
                         await cur.execute(
                             "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
@@ -5638,6 +6099,36 @@ async def db_move_itinerary_item(
                         raise KeyError(
                             f"Item '{item_id}' not found on trip '{trip_id}'"
                         )
+                    # Rebalance sort order on target day and old source day
+                    await cur.execute(
+                        """
+                        WITH reordered AS (
+                            SELECT item_id, ROW_NUMBER() OVER (ORDER BY sort_order, updated_at, created_at) AS new_sort
+                            FROM itinerary_items
+                            WHERE trip_id = %s AND tenant_id = %s AND day_number = %s
+                        )
+                        UPDATE itinerary_items i
+                        SET sort_order = r.new_sort, updated_at = NOW()
+                        FROM reordered r
+                        WHERE i.item_id = r.item_id;
+                        """,
+                        (real_trip_id, tenant_id, target_day_number),
+                    )
+                    if old_day_num is not None and old_day_num != target_day_number:
+                        await cur.execute(
+                            """
+                            WITH reordered AS (
+                                SELECT item_id, ROW_NUMBER() OVER (ORDER BY sort_order, updated_at, created_at) AS new_sort
+                                FROM itinerary_items
+                                WHERE trip_id = %s AND tenant_id = %s AND day_number = %s
+                            )
+                            UPDATE itinerary_items i
+                            SET sort_order = r.new_sort, updated_at = NOW()
+                            FROM reordered r
+                            WHERE i.item_id = r.item_id;
+                            """,
+                            (real_trip_id, tenant_id, old_day_num),
+                        )
                     res = {
                         "item_id": row[0],
                         "day_number": row[1],
@@ -5657,11 +6148,13 @@ async def db_move_itinerary_item(
     raise KeyError(f"Trip '{trip_id}' not found")
 
 
-async def db_is_workflow_cancelled(tenant_id: str, correlation_id: str) -> bool:
+async def db_is_workflow_cancelled(
+    tenant_id: str, correlation_id: str, replica: bool = True
+) -> bool:
     """Checks if a trip or workflow attempt has been cancelled in PostgreSQL (Gap F)."""
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=True) as conn:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -5679,3 +6172,351 @@ async def db_is_workflow_cancelled(tenant_id: str, correlation_id: str) -> bool:
                     if row2 and row2[0] == "CANCELLED":
                         return True
     return False
+
+
+ALLOWED_TRIP_TRANSITIONS: dict[str, set[str]] = {
+    "DRAFT": {"PLANNING", "CANCELLED", "ARCHIVED"},
+    "PLANNING": {"PARTIAL", "COMPLETED", "FAILED", "CANCELLED"},
+    "PARTIAL": {"PLANNING", "EDITING", "ARCHIVED"},
+    "COMPLETED": {"EDITING", "PLANNING", "ARCHIVED"},
+    "EDITING": {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"},
+    "FAILED": {"PLANNING", "EDITING", "ARCHIVED"},
+    "CANCELLED": {"PLANNING", "ARCHIVED"},
+    "ARCHIVED": {"DRAFT", "PARTIAL", "COMPLETED", "FAILED", "CANCELLED"},
+}
+
+
+async def db_get_trip_detail(
+    trip_id: str, tenant_id: str, replica: bool = False
+) -> dict[str, Any]:
+    """
+    Hydrates full trip details including itinerary_items, budget_entries,
+    collaborators, provider_provenance, and current_version_number.
+    """
+    trip = await get_trip_by_id(trip_id, tenant_id=tenant_id, replica=replica)
+    if not trip:
+        raise NotFoundError(f"Trip '{trip_id}' not found")
+    canonical_trip_id = trip.get("trip_id") or trip_id
+    items = []
+    budgets = []
+    collaborators = []
+    provenance = []
+    current_version = 0
+    try:
+        pool = await init_db_pool()
+    except Exception:  # noqa: BLE001
+        pool = None
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    # 1. Itinerary items
+                    await cur.execute(
+                        """
+                        SELECT item_id, day_number, title, description, category, start_time, end_time,
+                               location_name, latitude, longitude, estimated_cost, currency, booking_reference, metadata, sort_order
+                        FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s ORDER BY day_number ASC, sort_order ASC;
+                        """,
+                        (canonical_trip_id, tenant_id),
+                    )
+                    i_rows = await cur.fetchall()
+                    for r in i_rows:
+                        items.append(
+                            {
+                                "item_id": r[0],
+                                "day_number": r[1],
+                                "title": r[2],
+                                "description": r[3],
+                                "category": r[4],
+                                "start_time": str(r[5]) if r[5] else None,
+                                "end_time": str(r[6]) if r[6] else None,
+                                "location_name": r[7],
+                                "latitude": r[8],
+                                "longitude": r[9],
+                                "estimated_cost": float(r[10])
+                                if r[10] is not None
+                                else 0.0,
+                                "currency": r[11] or "USD",
+                                "booking_reference": r[12],
+                                "metadata": r[13]
+                                if isinstance(r[13], dict)
+                                else (json.loads(r[13]) if r[13] else {}),
+                                "sort_order": r[14],
+                            }
+                        )
+                    # 2. Budget entries
+                    await cur.execute(
+                        "SELECT entry_id, category, allocated_amount, actual_amount, currency, notes FROM budget_entries WHERE trip_id = %s AND tenant_id = %s;",
+                        (canonical_trip_id, tenant_id),
+                    )
+                    b_rows = await cur.fetchall()
+                    for r in b_rows:
+                        budgets.append(
+                            {
+                                "entry_id": r[0],
+                                "category": r[1],
+                                "allocated_amount": float(r[2])
+                                if r[2] is not None
+                                else 0.0,
+                                "actual_amount": float(r[3])
+                                if r[3] is not None
+                                else 0.0,
+                                "currency": r[4] or "USD",
+                                "notes": r[5],
+                            }
+                        )
+                    # 3. Collaborators
+                    await cur.execute(
+                        "SELECT user_id, role, created_at FROM trip_collaborators WHERE trip_id = %s AND tenant_id = %s;",
+                        (canonical_trip_id, tenant_id),
+                    )
+                    c_rows = await cur.fetchall()
+                    for r in c_rows:
+                        collaborators.append(
+                            {
+                                "user_id": r[0],
+                                "role": r[1],
+                                "created_at": str(r[2]) if r[2] else None,
+                            }
+                        )
+                    # 4. Provider provenance
+                    await cur.execute(
+                        "SELECT provenance_id, provider_name, domain, fetch_status, latency_ms, fetched_at FROM provider_provenance WHERE trip_id = %s AND tenant_id = %s ORDER BY fetched_at DESC;",
+                        (canonical_trip_id, tenant_id),
+                    )
+                    p_rows = await cur.fetchall()
+                    for r in p_rows:
+                        provenance.append(
+                            {
+                                "provenance_id": r[0],
+                                "provider_name": r[1],
+                                "domain": r[2],
+                                "fetch_status": r[3],
+                                "latency_ms": r[4],
+                                "fetched_at": str(r[5]) if r[5] else None,
+                            }
+                        )
+                    # 5. Version number
+                    await cur.execute(
+                        "SELECT COALESCE(MAX(version_number), 0) FROM trip_versions WHERE trip_id = %s AND tenant_id = %s;",
+                        (canonical_trip_id, tenant_id),
+                    )
+                    v_row = await cur.fetchone()
+                    if v_row:
+                        current_version = v_row[0] or 0
+    detail = {
+        **trip,
+        "id": trip.get("trip_id") or trip_id,
+        "query": trip.get("user_query") or "",
+        "itinerary_items": items,
+        "budget_entries": budgets,
+        "collaborators": collaborators,
+        "provider_provenance": provenance,
+        "providers_degraded": {
+            "flight": trip.get("flight_degraded", False),
+            "hotel": trip.get("hotel_degraded", False),
+            "weather": trip.get("weather_degraded", False),
+        },
+        "current_version_number": current_version,
+    }
+    return detail
+
+
+async def db_retry_trip_planning(
+    tenant_id: str,
+    user_id: str,
+    trip_id: str,
+    domains: list[str],
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """
+    Retries failed or degraded domains by starting a new execution correlation.
+    """
+    new_cid = f"cid_{uuid.uuid4().hex[:12]}"
+    if not idempotency_key:
+        idempotency_key = f"retry_{uuid.uuid4().hex[:12]}"
+    res = await db_start_trip_planning(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        trip_id=trip_id,
+        correlation_id=new_cid,
+        idempotency_key=idempotency_key,
+        mode="full",
+        user_query=f"Retry domains: {', '.join(domains)}",
+    )
+    return res
+
+
+async def db_get_version_diff(
+    tenant_id: str,
+    trip_id: str,
+    version_number: int,
+    against: str = "current",
+    replica: bool = True,
+) -> dict[str, Any]:
+    """
+    Calculates structured diff between a historical version snapshot and current state or another version (Section 5.5).
+    """
+    versions = await db_get_trip_versions(
+        tenant_id=tenant_id, trip_id=trip_id, replica=replica
+    )
+    target_ver = next(
+        (v for v in versions if v.get("version_number") == version_number), None
+    )
+    if not target_ver:
+        raise NotFoundError(f"Version {version_number} not found for trip '{trip_id}'")
+    target_snap = target_ver.get("snapshot_payload") or {}
+    target_trip = target_snap.get("trip", {})
+    target_items = target_snap.get("itinerary_items", [])
+    target_budgets = target_snap.get("budget_entries", [])
+    if against == "current":
+        current_detail = await db_get_trip_detail(
+            trip_id, tenant_id=tenant_id, replica=replica
+        )
+        against_snap = {
+            "trip": {
+                "title": current_detail.get("title"),
+                "destination": current_detail.get("destination"),
+                "departure_city": current_detail.get("departure_city"),
+                "start_date": str(current_detail.get("start_date"))
+                if current_detail.get("start_date")
+                else None,
+                "end_date": str(current_detail.get("end_date"))
+                if current_detail.get("end_date")
+                else None,
+                "currency": current_detail.get("currency", "USD"),
+                "status": current_detail.get("status"),
+            },
+            "itinerary_items": current_detail.get("itinerary_items", []),
+            "budget_entries": current_detail.get("budget_entries", []),
+        }
+        from_version = current_detail.get("current_version_number", 0)
+        to_version = version_number
+    else:
+        try:
+            against_num = int(against)
+        except ValueError:
+            against_num = version_number - 1
+        against_ver = next(
+            (v for v in versions if v.get("version_number") == against_num), None
+        )
+        against_snap = (
+            (against_ver.get("snapshot_payload") or {}) if against_ver else {}
+        )
+        from_version = against_num
+        to_version = version_number
+    against_trip = against_snap.get("trip", {})
+    against_items = against_snap.get("itinerary_items", [])
+    against_budgets = against_snap.get("budget_entries", [])
+    # 1. Metadata diffs
+    meta_diff_list = []
+    meta_diff_dict = {}
+    meta_keys = [
+        "title",
+        "destination",
+        "departure_city",
+        "start_date",
+        "end_date",
+        "currency",
+        "status",
+    ]
+    for k in meta_keys:
+        before_val = against_trip.get(k)
+        after_val = target_trip.get(k)
+        if before_val != after_val:
+            meta_diff_list.append({"path": k, "before": before_val, "after": after_val})
+            meta_diff_dict[k] = {"before": before_val, "after": after_val}
+    # 2. Itinerary item diffs
+    target_item_ids = {
+        item.get("item_id"): item
+        for item in target_items
+        if isinstance(item, dict) and item.get("item_id")
+    }
+    against_item_ids = {
+        item.get("item_id"): item
+        for item in against_items
+        if isinstance(item, dict) and item.get("item_id")
+    }
+    added_items = [
+        item for iid, item in target_item_ids.items() if iid not in against_item_ids
+    ]
+    removed_items = [
+        item for iid, item in against_item_ids.items() if iid not in target_item_ids
+    ]
+    modified_items = []
+    updated_items = []
+    moved_items = []
+    reordered_items = []
+    for iid, t_item in target_item_ids.items():
+        if iid in against_item_ids:
+            a_item = against_item_ids[iid]
+            if t_item != a_item:
+                diff_entry = {"before": a_item, "after": t_item}
+                modified_items.append(diff_entry)
+                updated_items.append(diff_entry)
+                if a_item.get("day_number") != t_item.get("day_number"):
+                    moved_items.append(
+                        {
+                            "item_id": iid,
+                            "from_day": a_item.get("day_number"),
+                            "to_day": t_item.get("day_number"),
+                        }
+                    )
+                elif a_item.get("sort_order") != t_item.get("sort_order"):
+                    reordered_items.append(
+                        {
+                            "item_id": iid,
+                            "day_number": t_item.get("day_number"),
+                            "from_sort": a_item.get("sort_order"),
+                            "to_sort": t_item.get("sort_order"),
+                        }
+                    )
+    # 3. Budget entry diffs
+    target_budget_map = {
+        b.get("category"): b
+        for b in target_budgets
+        if isinstance(b, dict) and b.get("category")
+    }
+    against_budget_map = {
+        b.get("category"): b
+        for b in against_budgets
+        if isinstance(b, dict) and b.get("category")
+    }
+    added_budgets = [
+        b for cat, b in target_budget_map.items() if cat not in against_budget_map
+    ]
+    removed_budgets = [
+        b for cat, b in against_budget_map.items() if cat not in target_budget_map
+    ]
+    updated_budgets = []
+    for cat, t_b in target_budget_map.items():
+        if cat in against_budget_map:
+            a_b = against_budget_map[cat]
+            if t_b != a_b:
+                updated_budgets.append({"before": a_b, "after": t_b})
+    return {
+        "trip_id": trip_id,
+        "version_number": version_number,
+        "against_version": str(against),
+        "from_version": from_version,
+        "to_version": to_version,
+        "changes": {
+            "metadata": meta_diff_list,
+            "itinerary_items": {
+                "added": added_items,
+                "removed": removed_items,
+                "updated": updated_items,
+                "moved": moved_items,
+                "reordered": reordered_items,
+            },
+            "budget_entries": {
+                "added": added_budgets,
+                "removed": removed_budgets,
+                "updated": updated_budgets,
+            },
+        },
+        "added_items": added_items,
+        "removed_items": removed_items,
+        "modified_items": modified_items,
+        "metadata_changes": meta_diff_dict,
+    }
