@@ -46,6 +46,7 @@ from services.bff_gateway.session_manager import (
 from services.common.db import (
     db_archive_trip,
     db_cancel_trip_planning,
+    db_create_and_start_trip_plan,
     db_create_draft_trip,
     db_create_itinerary_item,
     db_delete_itinerary_item,
@@ -1165,7 +1166,8 @@ async def initiate_trip_plan(
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id = session["user_id"]
     tenant_id = session.get("tenant_id", "default")
-    draft = await db_create_draft_trip(
+    idempotency_key = f"plan_{uuid.uuid4().hex[:16]}"
+    plan_res = await db_create_and_start_trip_plan(
         tenant_id=tenant_id,
         user_id=user_id,
         title=plan_req.destination or "New Trip Plan",
@@ -1174,22 +1176,8 @@ async def initiate_trip_plan(
         departure_city=plan_req.departure_city,
         start_date=plan_req.start_date,
         end_date=plan_req.end_date,
-    )
-    trip_id = draft["trip_id"]
-    idempotency_key = f"plan_{uuid.uuid4().hex[:16]}"
-    temp_cid = f"cid_{uuid.uuid4().hex[:12]}"
-    if not await acquire_workflow_lock(tenant_id, trip_id, temp_cid):
-        raise HTTPException(
-            status_code=409,
-            detail=f"A planning workflow is already in progress for trip '{trip_id}'.",
-        )
-    plan_res = await db_start_trip_planning(
-        tenant_id=tenant_id,
-        trip_id=trip_id,
-        user_id=user_id,
         mode="full",
         idempotency_key=idempotency_key,
-        user_query=plan_req.message,
     )
     return plan_res
 
