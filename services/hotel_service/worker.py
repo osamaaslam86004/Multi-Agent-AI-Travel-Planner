@@ -1,5 +1,4 @@
 """Hotel Agent background worker subscribing to Redis Streams with OpenTelemetry tracing,
-
 Structured Logging, Signal-based Graceful Shutdown, and HTTP Health Probes.
 """
 
@@ -37,14 +36,12 @@ from services.hotel_service.provider import HotelProvider
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.hotel_worker")
-
 REDIS_URL = get_settings().redis.url
 STREAM_IN = "stream:travel:planning:initiated"
 STREAM_OUT = "stream:travel:hotels:completed"
 CONSUMER_GROUP = "cg-hotel-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"hotel-worker-{HOSTNAME}-{os.getpid()}"
-
 setup_telemetry(service_name="hotel-service")
 tracer = get_tracer("travelbrain.hotel_worker")
 event_bus = EventBus(redis_url=REDIS_URL)
@@ -104,29 +101,24 @@ async def handle_planning_initiated(
         if isinstance(data, dict)
         else getattr(data, "trip_id", correlation_id)
     ) or correlation_id
-
     set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
-
     # Gap H: Idempotency check
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         logger.info(
             f"Duplicate event '{event.id}' already processed by group '{CONSUMER_GROUP}'; skipping."
         )
         return
-
     # Section 6.6: Execution fencing before work
     if await db_is_workflow_cancelled(tenant_id, correlation_id):
         logger.warning(
             f"Workflow {correlation_id} is cancelled in DB; aborting execution."
         )
         return
-
     if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
         logger.warning(
             f"Workflow {correlation_id} is no longer current for trip {trip_id}; aborting execution."
         )
         return
-
     if event_bus.client:
         b_status = await event_bus.client.hget(
             f"tenant:{tenant_id}:barrier:{correlation_id}", "status"
@@ -136,7 +128,6 @@ async def handle_planning_initiated(
                 f"Workflow {correlation_id} cancelled in Redis; aborting execution."
             )
             return
-
     query = data.get("user_query") if isinstance(data, dict) else data.user_query
     destination = (
         data.get("destination")
@@ -146,23 +137,18 @@ async def handle_planning_initiated(
     dates = (
         data.get("dates") if isinstance(data, dict) else getattr(data, "dates", None)
     )
-
     logger.info(
         f"Processing hotel search for trip {correlation_id} (query: '{query}', dest: '{destination}')"
     )
-
     await db_update_domain_attempt_state(
         tenant_id=tenant_id,
         correlation_id=correlation_id,
         domain="hotel",
         status="RUNNING",
     )
-
     carrier = {"traceparent": event.traceparent} if event.traceparent else {}
     otel_ctx = TraceContextTextMapPropagator().extract(carrier)
-
     domain_timeout = get_settings().workflow.domain_timeout_seconds
-
     with tracer.start_as_current_span("hotel_worker.search", context=otel_ctx):
         await event_bus.publish_progress(
             correlation_id,
@@ -178,7 +164,6 @@ async def handle_planning_initiated(
                 provider_res = await provider.search_hotels(
                     query=query, destination=destination, dates=dates
                 )
-
             out_event = CloudEvent[HotelResultPayload](
                 source="/services/hotel-agent",
                 type="com.travelbrain.hotels.completed.v1",
@@ -196,20 +181,17 @@ async def handle_planning_initiated(
                     cached=False,
                 ),
             )
-
             # Section 6.6: Execution fencing before publish
             if await db_is_workflow_cancelled(tenant_id, correlation_id):
                 logger.warning(
                     f"Workflow {correlation_id} cancelled before publish; dropping result."
                 )
                 return
-
             if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
                 logger.warning(
                     f"Workflow {correlation_id} no longer current before publish; dropping result."
                 )
                 return
-
             if event_bus.client:
                 b_status = await event_bus.client.hget(
                     f"tenant:{tenant_id}:barrier:{correlation_id}", "status"
@@ -219,18 +201,15 @@ async def handle_planning_initiated(
                         f"Workflow {correlation_id} cancelled before publish; dropping result."
                     )
                     return
-
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,
                 correlation_id=correlation_id,
                 domain="hotel",
                 status="COMPLETED",
             )
-
             await event_bus.publish(STREAM_OUT, out_event)
             if event.id:
                 await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
-
             await event_bus.publish_progress(
                 correlation_id,
                 {
@@ -242,7 +221,6 @@ async def handle_planning_initiated(
                 tenant_id=tenant_id,
             )
             logger.info(f"Published hotel results for trip {correlation_id}")
-
         except (
             aioredis.RedisError,
             TimeoutError,
@@ -290,7 +268,6 @@ async def main() -> None:
             loop.add_signal_handler(sig, handle_shutdown)
         except NotImplementedError:
             pass
-
     asyncio.create_task(start_health_server())
     try:
         await event_bus.consume(

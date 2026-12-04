@@ -1,4 +1,4 @@
-# Domain Workers Deployments (Flight, Hotel, Weather, Synthesis)
+# Domain Workers & Workflow Service Deployments (Flight, Hotel, Weather, Synthesis, Trip Store, Recovery)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -319,6 +319,85 @@ spec:
             limits:
               cpu: 1000m
               memory: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trip-store-service
+  namespace: travelbrain
+  labels:
+    app: trip-store-service
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: trip-store-service
+  template:
+    metadata:
+      labels:
+        app: trip-store-service
+    spec:
+      terminationGracePeriodSeconds: 60
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: trip-store-service
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: trip-store-worker
+          image: ghcr.io/travelbrain/domain-worker:v2.0.0
+          command: ["python", "-m", "services.trip_store.worker"]
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "10"]
+          ports:
+            - containerPort: 8080
+              name: health
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          envFrom:
+            - configMapRef:
+                name: travelbrain-config
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: REDIS_PASSWORD
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: POSTGRES_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
 ---
 apiVersion: apps/v1
 kind: Deployment

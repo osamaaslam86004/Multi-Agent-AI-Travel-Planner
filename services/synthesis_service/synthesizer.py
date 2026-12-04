@@ -5,6 +5,8 @@ Strict XML Delimitation, PII Redaction, Input Truncation, Prompt Bounding, and S
 
 import contextvars
 import logging
+import re
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -279,18 +281,21 @@ def normalize_synthesis_output(
     Normalizes multi-agent synthesis textual output into structured itinerary_items and budget_entries (Section 4.4).
     """
     items: list[dict[str, Any]] = []
-    budgets: list[dict[str, Any]] = []
     text_to_parse = itinerary or final_response or ""
     lines = text_to_parse.split("\n")
     current_day = 1
     sort_order = 1
+    cat_costs = {
+        "flights": 0.0,
+        "lodging": 0.0,
+        "activities": 0.0,
+        "food": 0.0,
+        "transit": 0.0,
+    }
     for line in lines:
         line_s = line.strip()
         if not line_s:
             continue
-        # Check for Day headers (e.g. ## Day 1, Day 2: Tokyo)
-        import re
-
         day_match = re.search(r"Day\s+(\d+)", line_s, re.IGNORECASE)
         if day_match:
             try:
@@ -299,35 +304,59 @@ def normalize_synthesis_output(
                 continue
             except ValueError:
                 pass
-        # Check for activity / bullet items
         if line_s.startswith(
             ("-", "*", "1.", "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9.")
         ):
-            item_text = line_s.lstrip(r"-\*123456789. ")
+            item_text = line_s.lstrip("-*123456789. ").strip()
             if item_text:
                 cat = "activity"
-                if "flight" in item_text.lower() or "airline" in item_text.lower():
+                item_lower = item_text.lower()
+                if "flight" in item_lower or "airline" in item_lower:
                     cat = "flight"
                 elif (
-                    "hotel" in item_text.lower()
-                    or "check-in" in item_text.lower()
-                    or "resort" in item_text.lower()
+                    "hotel" in item_lower
+                    or "check-in" in item_lower
+                    or "resort" in item_lower
+                    or "stay" in item_lower
+                    or "accommodation" in item_lower
                 ):
                     cat = "hotel"
                 elif (
-                    "dinner" in item_text.lower()
-                    or "lunch" in item_text.lower()
-                    or "breakfast" in item_text.lower()
-                    or "restaurant" in item_text.lower()
+                    "dinner" in item_lower
+                    or "lunch" in item_lower
+                    or "breakfast" in item_lower
+                    or "restaurant" in item_lower
+                    or "meal" in item_lower
                 ):
                     cat = "meal"
                 elif (
-                    "train" in item_text.lower()
-                    or "taxi" in item_text.lower()
-                    or "transit" in item_text.lower()
-                    or "bus" in item_text.lower()
+                    "train" in item_lower
+                    or "taxi" in item_lower
+                    or "transit" in item_lower
+                    or "bus" in item_lower
+                    or "shuttle" in item_lower
                 ):
                     cat = "transit"
+                cost_match = re.search(
+                    r"\$(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*USD", item_text, re.IGNORECASE
+                )
+                est_cost = 0.0
+                if cost_match:
+                    try:
+                        c_str = cost_match.group(1) or cost_match.group(2)
+                        est_cost = float(c_str)
+                    except ValueError:
+                        est_cost = 0.0
+                if cat == "flight":
+                    cat_costs["flights"] += est_cost
+                elif cat == "hotel":
+                    cat_costs["lodging"] += est_cost
+                elif cat == "activity":
+                    cat_costs["activities"] += est_cost
+                elif cat == "meal":
+                    cat_costs["food"] += est_cost
+                elif cat == "transit":
+                    cat_costs["transit"] += est_cost
                 items.append(
                     {
                         "day_number": current_day,
@@ -335,12 +364,21 @@ def normalize_synthesis_output(
                         "title": item_text[:250],
                         "description": item_text,
                         "category": cat,
-                        "estimated_cost": 0.0,
+                        "estimated_cost": est_cost,
                         "currency": "USD",
+                        "metadata": {
+                            "edit": {
+                                "is_user_edited": False,
+                                "locked_from_regeneration": False,
+                            },
+                            "generation": {
+                                "source": "synthesis_llm",
+                                "generated_at": datetime.now(UTC).isoformat(),
+                            },
+                        },
                     }
                 )
                 sort_order += 1
-    # Fallback item if no bullets parsed
     if not items:
         items.append(
             {
@@ -353,39 +391,60 @@ def normalize_synthesis_output(
                 "category": "activity",
                 "estimated_cost": 0.0,
                 "currency": "USD",
+                "metadata": {
+                    "edit": {
+                        "is_user_edited": False,
+                        "locked_from_regeneration": False,
+                    },
+                    "generation": {
+                        "source": "synthesis_llm",
+                        "generated_at": datetime.now(UTC).isoformat(),
+                    },
+                },
             }
         )
-    # Default budget categories
     budgets = [
         {
             "category": "flights",
-            "allocated_amount": 0.0,
+            "allocated_amount": cat_costs["flights"],
             "actual_amount": 0.0,
             "currency": "USD",
+            "notes": "Estimated flight allocation",
         },
         {
             "category": "lodging",
-            "allocated_amount": 0.0,
+            "allocated_amount": cat_costs["lodging"],
             "actual_amount": 0.0,
             "currency": "USD",
+            "notes": "Estimated lodging allocation",
         },
         {
             "category": "activities",
-            "allocated_amount": 0.0,
+            "allocated_amount": cat_costs["activities"],
             "actual_amount": 0.0,
             "currency": "USD",
+            "notes": "Estimated activity allocation",
         },
         {
             "category": "food",
-            "allocated_amount": 0.0,
+            "allocated_amount": cat_costs["food"],
             "actual_amount": 0.0,
             "currency": "USD",
+            "notes": "Estimated food allocation",
         },
         {
             "category": "transit",
+            "allocated_amount": cat_costs["transit"],
+            "actual_amount": 0.0,
+            "currency": "USD",
+            "notes": "Estimated transit allocation",
+        },
+        {
+            "category": "misc",
             "allocated_amount": 0.0,
             "actual_amount": 0.0,
             "currency": "USD",
+            "notes": "Miscellaneous budget allocation",
         },
     ]
     return items, budgets

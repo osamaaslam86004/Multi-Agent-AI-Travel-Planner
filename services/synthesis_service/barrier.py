@@ -1,5 +1,4 @@
 """Scatter-Gather Barrier State Machine for Synthesis Service.
-
 State Transitions: GATHERING -> SYNTHESIZING -> DONE (or CANCELLED).
 Uses atomic Lua claims, deadline ZSET tracking, and Janitor-driven partial synthesis on expiration.
 """
@@ -9,7 +8,6 @@ import time
 from typing import Any
 
 logger = logging.getLogger("travelbrain.barrier")
-
 CLAIM_BARRIER_LUA = """
 local barrier_key = KEYS[1]
 local deadline_zset = KEYS[2]
@@ -34,19 +32,16 @@ if (fl == 1 and ht == 1 and wt == 1) or force_partial == 'true' then
 end
 return 0
 """
-
 CANCEL_BARRIER_LUA = """
 local barrier_key = KEYS[1]
 local deadline_zset = KEYS[2]
 local member = ARGV[1]
 local now_str = ARGV[2]
 local reason = ARGV[3]
-
 local status = redis.call('HGET', barrier_key, 'status')
 if status == 'DONE' then
     return 'DONE'
 end
-
 redis.call('HSET', barrier_key, 'status', 'CANCELLED')
 redis.call('HSET', barrier_key, 'cancelled_at', now_str)
 if reason and reason ~= '' then
@@ -59,7 +54,6 @@ return 'CANCELLED'
 
 class BarrierStateMachine:
     """Scatter-Gather state machine orchestrating multi-agent synchronization
-
     with deadline timeouts and partial degradation support.
     """
 
@@ -83,6 +77,12 @@ class BarrierStateMachine:
         user_id: str = "guest",
         tenant_id: str = "default",
         deadline_seconds: float | None = None,
+        trip_id: str | None = None,
+        workflow_mode: str | None = None,
+        target_day: int | None = None,
+        target_section: str | None = None,
+        preserve_user_edits: bool | None = None,
+        expected_version_number: int | None = None,
     ) -> None:
         """Initialize barrier hash idempotently and register deadline score in ZSET."""
         if not self.redis:
@@ -96,13 +96,25 @@ class BarrierStateMachine:
         created = await self.redis.hsetnx(barrier_key, "status", "GATHERING")
         if not created and existing_status == "GATHERING":
             return
-        mapping = {
+        mapping: dict[str, Any] = {
             "user_query": user_query,
             "user_id": user_id,
             "tenant_id": tenant_id,
             "created_at": str(time.time()),
             "deadline_ts": str(deadline_ts),
         }
+        if trip_id:
+            mapping["trip_id"] = trip_id
+        if workflow_mode:
+            mapping["workflow_mode"] = workflow_mode
+        if target_day is not None:
+            mapping["target_day"] = str(target_day)
+        if target_section:
+            mapping["target_section"] = target_section
+        if preserve_user_edits is not None:
+            mapping["preserve_user_edits"] = str(preserve_user_edits).lower()
+        if expected_version_number is not None:
+            mapping["expected_version_number"] = str(expected_version_number)
         await self.redis.hset(barrier_key, mapping=mapping)
         await self.redis.expire(barrier_key, 3600)
         await self.redis.zadd(
@@ -138,7 +150,6 @@ class BarrierStateMachine:
         tenant_id: str = "default",
     ) -> bool:
         """Atomically transition state from GATHERING -> SYNTHESIZING via Lua script.
-
         Returns True if claim succeeded.
         """
         if not self.redis:
@@ -171,7 +182,6 @@ class BarrierStateMachine:
 
     async def check_expired_barriers(self) -> list[tuple[str, str]]:
         """Janitor scan: finds barriers whose deadline_ts score <= current_time,
-
         marks missing agent domains as degraded, and returns list of (tenant_id, correlation_id) ready for synthesis.
         Also recovers stale SYNTHESIZING barriers stuck > 60s.
         """

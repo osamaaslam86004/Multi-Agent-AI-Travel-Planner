@@ -35,7 +35,10 @@ from services.common.telemetry import (
 )
 from services.core.config import get_settings
 from services.synthesis_service.barrier import BarrierStateMachine
-from services.synthesis_service.synthesizer import SynthesisEngine
+from services.synthesis_service.synthesizer import (
+    SynthesisEngine,
+    normalize_synthesis_output,
+)
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.synthesis_worker")
@@ -152,10 +155,31 @@ async def execute_synthesis(
                     clean_weather,
                     tenant_id=tenant_id,
                 )
+        workflow_mode = data.get("workflow_mode") or data.get("mode") or "full"
+        target_day = (
+            int(data["target_day"])
+            if data.get("target_day") is not None
+            and str(data.get("target_day")).isdigit()
+            else None
+        )
+        target_section = data.get("target_section")
+        preserve_user_edits = (
+            str(data.get("preserve_user_edits", "true")).lower() == "true"
+        )
+        expected_version = (
+            int(data["expected_version_number"])
+            if data.get("expected_version_number") is not None
+            and str(data.get("expected_version_number")).isdigit()
+            else None
+        )
+        gen_items, gen_budgets = normalize_synthesis_output(
+            itinerary, final_response, clean_flights, clean_hotels, clean_weather
+        )
         out_payload = SynthesisCompletedPayload(
             correlation_id=correlation_id,
             user_id=user_id,
             tenant_id=tenant_id,
+            trip_id=trip_id,
             user_query=clean_query,
             flight_results=clean_flights,
             hotel_results=clean_hotels,
@@ -165,6 +189,14 @@ async def execute_synthesis(
             flight_degraded=flight_degraded,
             hotel_degraded=hotel_degraded,
             weather_degraded=weather_degraded,
+            workflow_mode=workflow_mode,
+            mode=workflow_mode,
+            target_day=target_day,
+            target_section=target_section,
+            preserve_user_edits=preserve_user_edits,
+            expected_version_number=expected_version,
+            itinerary_items=gen_items,
+            budget_entries=gen_budgets,
             llm_calls=1,
         )
         out_event = CloudEvent[SynthesisCompletedPayload](
@@ -258,6 +290,12 @@ async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
             user_query=data.get("user_query", ""),
             user_id=data.get("user_id", "guest"),
             tenant_id=tenant_id,
+            trip_id=data.get("trip_id"),
+            workflow_mode=data.get("workflow_mode") or data.get("mode"),
+            target_day=data.get("target_day"),
+            target_section=data.get("target_section"),
+            preserve_user_edits=data.get("preserve_user_edits"),
+            expected_version_number=data.get("expected_version_number"),
         )
         claimed = await barrier_sm.try_claim_synthesis(cid, tenant_id=tenant_id)
         if claimed:

@@ -15,6 +15,7 @@ from services.common.schemas import CloudEvent
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.event_bus")
+
 DLQ_STREAM = "stream:travel:dlq"
 
 
@@ -64,7 +65,6 @@ class EventBus:
             event.subject = event.data.get("correlation_id")
         elif not event.subject and hasattr(event.data, "correlation_id"):
             event.subject = event.data.correlation_id
-
         payload = event.model_dump()
         message_id = await self.client.xadd(
             stream_name,
@@ -100,7 +100,6 @@ class EventBus:
         update["percentage"] = mono_pct
         update["correlation_id"] = cid
         msg_payload = json.dumps(update)
-
         msg_id = await self.client.xadd(
             stream_name,
             {"data": msg_payload},
@@ -108,16 +107,16 @@ class EventBus:
             approximate=True,
         )
         await self.client.expire(stream_name, 86400)
-
         # Parallel SSE channel publishing (Section 6.5)
-        # 1. Compatibility channel
+        # 1. Broad tenant progress stream channel
+        pubsub_channel_broad = f"travel:tenant_{tenant_id}:events"
+        await self.client.publish(pubsub_channel_broad, msg_payload)
+        # 2. Compatibility channel
         pubsub_channel_compat = f"tenant:{tenant_id}:events:{cid}"
         await self.client.publish(pubsub_channel_compat, msg_payload)
-
-        # 2. Canonical tenant-scoped channel
+        # 3. Canonical tenant-scoped channel
         pubsub_channel_canonical = f"trip:stream:{tenant_id}:{cid}"
         await self.client.publish(pubsub_channel_canonical, msg_payload)
-
         return str(msg_id)
 
     async def claim_pending_entries(
@@ -166,7 +165,6 @@ class EventBus:
         if not self.client:
             logger.warning("Redis client unavailable; consume loop exiting.")
             return
-
         try:
             await self.client.xgroup_create(
                 stream_name, group_name, id="0", mkstream=True
@@ -177,13 +175,10 @@ class EventBus:
                 group_name,
                 exc,
             )
-
         logger.info(
             f"Consumer '{consumer_name}' started listening on '{stream_name}' (group: '{group_name}')"
         )
-
         last_claim_ts = 0.0
-
         while stop_event is None or not stop_event.is_set():
             try:
                 loop_now = asyncio.get_running_loop().time()
@@ -236,7 +231,6 @@ class EventBus:
                                 },
                             )
                             await self.client.xack(stream_name, group_name, msg_id)
-
                 entries = await self.client.xreadgroup(
                     groupname=group_name,
                     consumername=consumer_name,
@@ -246,7 +240,6 @@ class EventBus:
                 )
                 if not entries:
                     continue
-
                 for _, messages in entries:
                     for msg_id, fields in messages:
                         raw_event = fields.get("event") or fields.get("data")

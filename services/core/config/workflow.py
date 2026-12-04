@@ -34,6 +34,13 @@ class WorkflowSettings(BaseDomainSettings):
         default=20.0, description="Worker cooperative shutdown window"
     )
 
+    def calculate_backoff(self, attempt_count: int) -> float:
+        """Calculates exponential backoff delay with ceiling."""
+        if attempt_count <= 0:
+            return 0.0
+        delay = self.retry_backoff_base_seconds * (2 ** (attempt_count - 1))
+        return min(delay, self.retry_backoff_max_seconds)
+
     @classmethod
     def load(cls) -> "WorkflowSettings":
         return cls.load_from_env(prefix="WORKFLOW")
