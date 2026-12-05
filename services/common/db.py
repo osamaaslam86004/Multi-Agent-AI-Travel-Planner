@@ -5379,17 +5379,14 @@ async def db_create_trip_version(
                     return v_id
         _in_memory_db["trip_versions"].append(version_dict)
         return v_id
-
     if isinstance(tenant_id_or_dict, dict):
         tenant_id = tenant_id_or_dict.get("tenant_id") or "default"
     elif isinstance(tenant_id_or_dict, str) and tenant_id_or_dict:
         tenant_id = tenant_id_or_dict
     else:
         tenant_id = "default"
-
     assert trip_id is not None
     assert created_by is not None
-
     version_id = f"ver_{uuid.uuid4().hex[:12]}"
     pool = await init_db_pool()
     if pool is not None:

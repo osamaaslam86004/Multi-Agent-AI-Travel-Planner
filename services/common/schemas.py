@@ -116,7 +116,6 @@ class SynthesisCompletedPayload(BaseModel):
     expected_version_number: int | None = None
     itinerary_items: list[dict[str, Any]] = Field(default_factory=list)
     budget_entries: list[dict[str, Any]] = Field(default_factory=list)
-
     target_day: int | None = None
     target_section: str | None = None
     preserve_user_edits: bool = True

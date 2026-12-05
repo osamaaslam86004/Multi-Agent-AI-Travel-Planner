@@ -3,8 +3,8 @@
     "maxFileSize": 100000000
   },
   "output": {
-    "filePath": "repomix-output.txt",
-    "style": "plain",
+    "filePath": "E:\\Backend\\FastAPI\\Programs\\TravelPlanner\\local\\codebase.md",
+    "style": "markdown",
     "headerText": "Codebase snapshot generated for architectural audit.",
     "topFilesFirst": true,
     "showLineNumbers": false,
