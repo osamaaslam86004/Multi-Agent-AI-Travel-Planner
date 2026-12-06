@@ -32,7 +32,16 @@ logging.basicConfig(
 logger = logging.getLogger("tools.cleanup_expired_data")
 # Recommended TTL policies (in seconds) for transient Redis keys
 REDIS_TTL_RULES = [
-    ("session:*", 86400),  # 24 hours
+    ("tenant:*:auth:session:*", 86400),  # 24 hours
+    ("tenant:*:auth:user_sessions:*", 86400),
+    ("tenant:*:auth:revoked:*", 86400 * 30),
+    ("tenant:*:auth:refresh:*", 86400 * 30),
+    ("tenant:*:auth:trusted_device:*", 86400 * 90),
+    ("tenant:*:auth:user_status:*", 86400 * 30),
+    ("tenant:*:auth:user_tokens_valid_after:*", 86400 * 30),
+    ("tenant:*:ratelimit:*", 3600),
+    ("tenant:*:budget", 86400),
+    ("session:*", 86400),  # legacy 24-hour sessions
     ("tenant:*:barrier:*", 3600),  # 1 hour
     ("barrier:cor_*", 3600),  # 1 hour (legacy)
     ("tenant:*:trip:events:*", 86400),  # 24 hours
@@ -111,7 +120,7 @@ async def run_data_cleanup(
         "redis_metrics": {"keys_scanned": 0, "keys_updated": 0},
         "errors": [],
     }
-    await init_db_pool()
+    await init_db_pool(service_name="trip_store")
     try:
         steps = [
             (

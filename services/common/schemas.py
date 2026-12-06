@@ -60,6 +60,7 @@ class PlanningInitiatedPayload(BaseModel):
 
 class FlightResultPayload(BaseModel):
     correlation_id: str
+    trip_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -73,6 +74,7 @@ class FlightResultPayload(BaseModel):
 
 class HotelResultPayload(BaseModel):
     correlation_id: str
+    trip_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -86,6 +88,7 @@ class HotelResultPayload(BaseModel):
 
 class WeatherResultPayload(BaseModel):
     correlation_id: str
+    trip_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -116,7 +119,6 @@ class SynthesisCompletedPayload(BaseModel):
     expected_version_number: int | None = None
     itinerary_items: list[dict[str, Any]] = Field(default_factory=list)
     budget_entries: list[dict[str, Any]] = Field(default_factory=list)
-
     target_day: int | None = None
     target_section: str | None = None
     preserve_user_edits: bool = True

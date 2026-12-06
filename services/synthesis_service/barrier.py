@@ -7,6 +7,8 @@ import logging
 import time
 from typing import Any
 
+from services.core.config import get_settings
+
 logger = logging.getLogger("travelbrain.barrier")
 CLAIM_BARRIER_LUA = """
 local barrier_key = KEYS[1]
@@ -27,7 +29,7 @@ local force_partial = ARGV[2]
 if (fl == 1 and ht == 1 and wt == 1) or force_partial == 'true' then
     redis.call('HSET', barrier_key, 'status', 'SYNTHESIZING')
     redis.call('HSET', barrier_key, 'synthesis_started_at', tostring(ARGV[3]))
-    redis.call('ZREM', deadline_zset, cid)
+    -- Keep the deadline member while SYNTHESIZING so the janitor can reclaim a stuck synthesis claim.
     return 1
 end
 return 0
@@ -63,19 +65,25 @@ class BarrierStateMachine:
         self.deadline_zset = "barrier:deadlines"
 
     @staticmethod
-    def _barrier_key(correlation_id: str, tenant_id: str = "default") -> str:
-        return f"tenant:{tenant_id}:barrier:{correlation_id}"
+    def _barrier_key(correlation_id: str, tenant_id: str) -> str:
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("Barrier operations require a non-empty tenant_id")
+        return f"tenant:{tenant_id.strip()}:barrier:{correlation_id}"
 
     @staticmethod
-    def _deadline_member(correlation_id: str, tenant_id: str = "default") -> str:
-        return f"{tenant_id}:{correlation_id}"
+    def _deadline_member(correlation_id: str, tenant_id: str) -> str:
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError(
+                "Barrier deadline operations require a non-empty tenant_id"
+            )
+        return f"{tenant_id.strip()}:{correlation_id}"
 
     async def init_barrier(
         self,
         correlation_id: str,
         user_query: str,
+        tenant_id: str,
         user_id: str = "guest",
-        tenant_id: str = "default",
         deadline_seconds: float | None = None,
         trip_id: str | None = None,
         workflow_mode: str | None = None,
@@ -129,7 +137,8 @@ class BarrierStateMachine:
         results: str,
         source: str = "unknown",
         degraded: bool = False,
-        tenant_id: str = "default",
+        *,
+        tenant_id: str,
     ) -> None:
         """Records agent output into barrier hash."""
         if not self.redis:
@@ -147,7 +156,8 @@ class BarrierStateMachine:
         self,
         correlation_id: str,
         force_partial: bool = False,
-        tenant_id: str = "default",
+        *,
+        tenant_id: str,
     ) -> bool:
         """Atomically transition state from GATHERING -> SYNTHESIZING via Lua script.
         Returns True if claim succeeded.
@@ -169,21 +179,18 @@ class BarrierStateMachine:
         return res == 1
 
     async def get_barrier_data(
-        self, correlation_id: str, tenant_id: str = "default"
+        self, correlation_id: str, tenant_id: str
     ) -> dict[str, str]:
         """Returns full barrier state data."""
         if not self.redis:
             return {}
         barrier_key = self._barrier_key(correlation_id, tenant_id)
-        data = await self.redis.hgetall(barrier_key)
-        if not data:
-            data = await self.redis.hgetall(f"barrier:{correlation_id}")
-        return data
+        return await self.redis.hgetall(barrier_key)
 
     async def check_expired_barriers(self) -> list[tuple[str, str]]:
         """Janitor scan: finds barriers whose deadline_ts score <= current_time,
         marks missing agent domains as degraded, and returns list of (tenant_id, correlation_id) ready for synthesis.
-        Also recovers stale SYNTHESIZING barriers stuck > 60s.
+        Also recovers stale SYNTHESIZING barriers after the configured durable stale-workflow threshold.
         """
         if not self.redis:
             return []
@@ -193,10 +200,14 @@ class BarrierStateMachine:
         )
         ready_for_synthesis: list[tuple[str, str]] = []
         for member in expired_members:
-            if ":" in member:
-                tenant_id, cid = member.split(":", 1)
-            else:
-                tenant_id, cid = "default", member
+            if ":" not in member:
+                await self.redis.zrem(self.deadline_zset, member)
+                logger.error("Discarding unscoped legacy barrier deadline member")
+                continue
+            tenant_id, cid = member.split(":", 1)
+            if not tenant_id or not cid:
+                await self.redis.zrem(self.deadline_zset, member)
+                continue
             barrier_key = self._barrier_key(cid, tenant_id)
             data = await self.redis.hgetall(barrier_key)
             if not data:
@@ -205,7 +216,8 @@ class BarrierStateMachine:
             status = data.get("status")
             if status == "SYNTHESIZING":
                 started = float(data.get("synthesis_started_at") or 0)
-                if now - started > 60.0:
+                stale_after = float(get_settings().workflow.stale_workflow_seconds)
+                if now - started > stale_after:
                     await self.redis.hset(barrier_key, "status", "GATHERING")
                     status = "GATHERING"
                 else:
@@ -242,7 +254,7 @@ class BarrierStateMachine:
                 ready_for_synthesis.append((tenant_id, cid))
         return ready_for_synthesis
 
-    async def mark_done(self, correlation_id: str, tenant_id: str = "default") -> None:
+    async def mark_done(self, correlation_id: str, tenant_id: str) -> None:
         """Marks barrier status as DONE and cleans up deadline ZSET."""
         if not self.redis:
             return
@@ -253,7 +265,7 @@ class BarrierStateMachine:
         )
 
     async def cancel(
-        self, correlation_id: str, tenant_id: str = "default", reason: str | None = None
+        self, correlation_id: str, tenant_id: str, reason: str | None = None
     ) -> str:
         """Atomically sets barrier status to CANCELLED and removes deadline score via Lua script (Gap F / Section 6.5)."""
         if not self.redis:
@@ -272,7 +284,7 @@ class BarrierStateMachine:
         return str(res)
 
     async def cancel_barrier(
-        self, correlation_id: str, tenant_id: str = "default", reason: str | None = None
+        self, correlation_id: str, tenant_id: str, reason: str | None = None
     ) -> None:
         """Alias for cancel() for backward compatibility."""
         await self.cancel(correlation_id, tenant_id=tenant_id, reason=reason)

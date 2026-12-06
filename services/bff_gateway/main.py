@@ -66,6 +66,7 @@ from services.common.db import (
     db_start_trip_planning,
     db_update_itinerary_item,
     db_update_trip_metadata,
+    init_db_pool,
     relay_outbox,
     require_trip_permission,
 )
@@ -94,6 +95,34 @@ REDIS_PASSWORD = _settings.redis.password or ""
 COOKIE_NAME = _settings.security.session_cookie_name or SESSION_COOKIE_NAME
 session_manager = SessionManager(redis_url=REDIS_URL, password=REDIS_PASSWORD)
 event_bus = EventBus(redis_url=REDIS_URL, password=REDIS_PASSWORD)
+
+
+def _require_tenant_id(principal: dict[str, Any]) -> str:
+    tenant_id = principal.get("tenant_id")
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Authenticated principal is missing a trusted tenant_id claim.",
+        )
+    return tenant_id.strip()
+
+
+def _require_expected_lock_version(value: int | None, request: Request) -> int:
+    if value is None:
+        if_match = request.headers.get("If-Match")
+        if if_match:
+            try:
+                value = int(if_match.strip().strip('"'))
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="If-Match must contain an integer lock version",
+                ) from exc
+    if value is None:
+        raise HTTPException(
+            status_code=428, detail="If-Match or expected_lock_version is required"
+        )
+    return value
 
 
 class _LazyHTTPClient:
@@ -138,6 +167,7 @@ async def periodic_outbox_relay():
 @asynccontextmanager
 async def bff_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     async with lifespan_manager(app):
+        await init_db_pool(service_name="bff_gateway")
         await get_httpx_client()
         try:
             await event_bus.connect()
@@ -239,16 +269,18 @@ async def liveness_probe():
 async def readiness_probe():
     db_ok = await db_health_check(service_name="bff_gateway")
     env = _settings.app.environment.lower()
-    if not db_ok and env in ("production", "staging"):
+    redis_ok = await event_bus.health_check()
+    if (not db_ok or not redis_ok) and env in ("production", "staging"):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database persistence layer unavailable (fail-closed)",
+            detail="Required PostgreSQL or Redis dependency unavailable (fail-closed)",
         )
+    ready = db_ok and redis_ok
     return {
-        "status": "READY" if db_ok else "DEGRADED",
+        "status": "READY" if ready else "DEGRADED",
         "service": "bff-gateway",
         "database": "connected" if db_ok else "unavailable",
-        "event_bus": event_bus.is_connected,
+        "event_bus": "connected" if redis_ok else "unavailable",
     }
 
 
@@ -266,7 +298,7 @@ async def get_current_session_user(request: Request):
             "authenticated": True,
             "user_id": session.get("user_id"),
             "email": session.get("email"),
-            "tenant_id": session.get("tenant_id", "default"),
+            "tenant_id": _require_tenant_id(session),
             "roles": session.get("roles", "traveler").split(","),
             "csrf_token": session.get("csrf_token"),
         }
@@ -283,7 +315,7 @@ async def bff_login(req: LoginRequest, request: Request, response: Response):
     client_ip = request.client.host if request.client else "127.0.0.1"
     rate_ok = await session_manager.check_rate_limit(
         client_identifier=f"login:{client_ip}",
-        tenant_id=req.tenant_id,
+        tenant_id="public-auth",
         max_requests=10,
         window_seconds=60,
     )
@@ -390,7 +422,7 @@ async def bff_mfa_verify(req: MFAVerifyRequest, request: Request, response: Resp
     user_id = token_data["user_id"]
     email = token_data["email"]
     roles = token_data.get("roles", ["traveler"])
-    resolved_tenant = token_data.get("tenant_id", "default")
+    resolved_tenant = _require_tenant_id(token_data)
     old_sid = request.cookies.get(COOKIE_NAME)
     session_id, csrf_token = await session_manager.create_session(
         jwt_token=jwt_token,
@@ -507,7 +539,7 @@ async def oidc_callback(provider: str, code: str, state: str, request: Request):
         refresh_token=token_data.get("refresh_token"),
         user_id=token_data["user_id"],
         email=token_data["email"],
-        tenant_id=token_data.get("tenant_id", "default"),
+        tenant_id=_require_tenant_id(token_data),
         roles=token_data.get("roles", ["traveler"]),
         old_session_id=old_sid,
     )
@@ -547,7 +579,7 @@ async def bff_logout(request: Request, response: Response):
         ) as exc:
             logger.warning(f"Upstream auth service session revoke warning: {exc}")
         await session_manager.destroy_session(
-            sid, tenant_id=session.get("tenant_id", "default")
+            sid, tenant_id=_require_tenant_id(session)
         )
     response.delete_cookie(COOKIE_NAME)
     return {"status": "logged_out"}
@@ -633,7 +665,7 @@ async def proxy_security_events(request: Request):
 async def proxy_list_sessions(request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
     sessions = await session_manager.list_user_sessions(
-        str(session.get("user_id") or ""), session.get("tenant_id", "default")
+        str(session.get("user_id") or ""), _require_tenant_id(session)
     )
     return {
         "sessions": sessions,
@@ -645,7 +677,7 @@ async def proxy_list_sessions(request: Request):
 async def proxy_revoke_session(sid: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
     target = await session_manager.get_session(
-        sid, tenant_id=session.get("tenant_id", "default")
+        sid, tenant_id=_require_tenant_id(session)
     )
     if not target or target.get("user_id") != session.get("user_id"):
         raise HTTPException(status_code=404, detail="Session not found")
@@ -662,9 +694,7 @@ async def proxy_revoke_session(sid: str, request: Request):
             raise HTTPException(
                 status_code=503, detail="Upstream token revocation unavailable"
             ) from exc
-    await session_manager.revoke_session(
-        sid, tenant_id=session.get("tenant_id", "default")
-    )
+    await session_manager.revoke_session(sid, tenant_id=_require_tenant_id(session))
     return {"status": "revoked", "session_id": sid}
 
 
@@ -685,7 +715,7 @@ async def proxy_logout_all(request: Request, response: Response):
                 detail="Upstream logout-all unavailable; local sessions preserved",
             ) from exc
     await session_manager.logout_user_all_devices(
-        str(session.get("user_id") or ""), tenant_id=session.get("tenant_id", "default")
+        str(session.get("user_id") or ""), tenant_id=_require_tenant_id(session)
     )
     response.delete_cookie(key=COOKIE_NAME)
     return {"status": "logged_out_all"}
@@ -698,7 +728,7 @@ async def proxy_logout_all(request: Request, response: Response):
 async def create_trip_draft(req: TripCreateRequest, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id = session["user_id"]
-    tenant_id = session.get("tenant_id", "default")
+    tenant_id = _require_tenant_id(session)
     draft = await db_create_draft_trip(
         tenant_id=tenant_id,
         user_id=user_id,
@@ -722,7 +752,7 @@ async def list_trips(
     status: str | None = None,
 ):
     session = await session_manager.validate_request(request, check_csrf=False)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     res = await db_list_user_trips(
         user_id,
         tenant_id=tenant_id,
@@ -737,13 +767,13 @@ async def list_trips(
 @app.get("/api/v1/trips/{trip_id}")
 async def get_trip_detail(trip_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
     )
     try:
         detail = await db_get_trip_detail(
-            trip_id=trip_id, tenant_id=tenant_id, replica=True
+            trip_id=trip["trip_id"], tenant_id=tenant_id, replica=False
         )
         return detail
     except NotFoundError as exc:
@@ -753,12 +783,12 @@ async def get_trip_detail(trip_id: str, request: Request):
 @app.delete("/api/v1/trips/{trip_id}")
 async def delete_trip(trip_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="delete"
     )
     deleted = await db_soft_delete_trip(
-        tenant_id=tenant_id, trip_id=trip_id, user_id=user_id
+        tenant_id=tenant_id, trip_id=trip["trip_id"], user_id=user_id
     )
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Trip '{trip_id}' not found")
@@ -768,11 +798,13 @@ async def delete_trip(trip_id: str, request: Request):
 @app.get("/api/v1/trips/{trip_id}/planning-status")
 async def get_planning_status(trip_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
     )
-    status_data = await db_get_planning_status(tenant_id=tenant_id, trip_id=trip_id)
+    status_data = await db_get_planning_status(
+        tenant_id=tenant_id, trip_id=trip["trip_id"]
+    )
     return status_data
 
 
@@ -781,13 +813,13 @@ async def get_version_diff(
     trip_id: str, version_number: int, request: Request, against: str = "current"
 ):
     session = await session_manager.validate_request(request, check_csrf=False)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
     )
     res = await db_get_version_diff(
         tenant_id=tenant_id,
-        trip_id=trip_id,
+        trip_id=trip["trip_id"],
         version_number=version_number,
         against=against,
         replica=True,
@@ -800,21 +832,15 @@ async def restore_trip_version(
     trip_id: str, version_number: int, req: TripRestoreVersionRequest, request: Request
 ):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
-    if_match = request.headers.get("If-Match")
-    expected_lock = req.expected_lock_version
-    if if_match and expected_lock is None:
-        try:
-            expected_lock = int(if_match.strip('"'))
-        except ValueError:
-            pass
+    expected_lock = _require_expected_lock_version(req.expected_lock_version, request)
     try:
         res = await db_restore_trip_version(
             tenant_id=tenant_id,
-            trip_id=trip_id,
+            trip_id=trip["trip_id"],
             user_id=user_id,
             version_number=version_number,
             expected_lock_version=expected_lock,
@@ -830,11 +856,11 @@ async def restore_trip_version(
 @app.get("/api/v1/trips/{trip_id}/versions")
 async def list_trip_versions(trip_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
     )
-    versions = await db_get_trip_versions(tenant_id=tenant_id, trip_id=trip_id)
+    versions = await db_get_trip_versions(tenant_id=tenant_id, trip_id=trip["trip_id"])
     return {"trip_id": trip_id, "versions": versions}
 
 
@@ -882,8 +908,8 @@ async def plan_existing_trip(
     trip_id: str, plan_req: TripPlanRequestV2, request: Request
 ):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="plan"
     )
     idempotency_key = (
@@ -902,7 +928,7 @@ async def plan_existing_trip(
     try:
         res = await db_start_trip_planning(
             tenant_id=tenant_id,
-            trip_id=trip_id,
+            trip_id=trip["trip_id"],
             user_id=user_id,
             mode=plan_req.mode,
             idempotency_key=idempotency_key,
@@ -923,13 +949,13 @@ async def cancel_trip_workflow(
     trip_id: str, cancel_req: TripCancelRequest, request: Request
 ):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="cancel"
     )
     res = await db_cancel_trip_planning(
         tenant_id=tenant_id,
-        trip_id=trip_id,
+        trip_id=trip["trip_id"],
         user_id=user_id,
         reason=cancel_req.reason,
     )
@@ -979,8 +1005,8 @@ async def retry_trip_domains(
     trip_id: str, retry_req: TripRetryRequest, request: Request
 ):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="plan"
     )
     idempotency_key = (
@@ -991,7 +1017,7 @@ async def retry_trip_domains(
     )
     res = await db_start_trip_planning(
         tenant_id=tenant_id,
-        trip_id=trip_id,
+        trip_id=trip["trip_id"],
         user_id=user_id,
         mode="full",
         idempotency_key=idempotency_key,
@@ -1003,13 +1029,13 @@ async def retry_trip_domains(
 @app.post("/api/v1/trips/{trip_id}/archive")
 async def archive_trip(trip_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="archive"
     )
     try:
         res = await db_archive_trip(
-            tenant_id=tenant_id, trip_id=trip_id, user_id=user_id
+            tenant_id=tenant_id, trip_id=trip["trip_id"], user_id=user_id
         )
         return res
     except ValueError as exc:
@@ -1021,13 +1047,13 @@ async def archive_trip(trip_id: str, request: Request):
 @app.post("/api/v1/trips/{trip_id}/restore")
 async def restore_archived_trip(trip_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="restore"
     )
     try:
         res = await db_restore_trip(
-            tenant_id=tenant_id, trip_id=trip_id, user_id=user_id
+            tenant_id=tenant_id, trip_id=trip["trip_id"], user_id=user_id
         )
         return res
     except ValueError as exc:
@@ -1039,13 +1065,13 @@ async def restore_archived_trip(trip_id: str, request: Request):
 @app.post("/api/v1/trips/{trip_id}/duplicate", status_code=201)
 async def duplicate_trip(trip_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
     )
     try:
         res = await db_duplicate_trip(
-            tenant_id=tenant_id, trip_id=trip_id, user_id=user_id
+            tenant_id=tenant_id, trip_id=trip["trip_id"], user_id=user_id
         )
         return res
     except KeyError as exc:
@@ -1057,21 +1083,26 @@ async def reorder_itinerary_items(
     trip_id: str, req: ItineraryReorderRequest, request: Request
 ):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
     try:
         res = await db_reorder_itinerary_items(
             tenant_id=tenant_id,
-            trip_id=trip_id,
+            trip_id=trip["trip_id"],
             user_id=user_id,
             day_number=req.day_number,
             ordered_item_ids=req.ordered_item_ids,
+            expected_lock_version=_require_expected_lock_version(
+                req.expected_lock_version, request
+            ),
         )
         return {"items": res}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except (ValueError, TripStateConflictError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.post("/api/v1/trips/{trip_id}/itinerary-items/{item_id}/move")
@@ -1079,22 +1110,27 @@ async def move_itinerary_item(
     trip_id: str, item_id: str, req: ItineraryMoveRequest, request: Request
 ):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
     try:
         res = await db_move_itinerary_item(
             tenant_id=tenant_id,
-            trip_id=trip_id,
+            trip_id=trip["trip_id"],
             user_id=user_id,
             item_id=item_id,
             target_day_number=req.target_day_number,
             target_sort_order=req.target_sort_order,
+            expected_lock_version=_require_expected_lock_version(
+                req.expected_lock_version, request
+            ),
         )
         return res
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except (ValueError, TripStateConflictError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.post("/api/v1/trips/{trip_id}/itinerary-items", status_code=201)
@@ -1102,16 +1138,24 @@ async def add_itinerary_item(
     trip_id: str, req: ItineraryItemCreateRequest, request: Request
 ):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
     item_dict = req.model_dump()
     item_dict["trip_id"] = trip_id
     item_dict["tenant_id"] = tenant_id
     item_dict["user_id"] = user_id
-    item_id = await db_create_itinerary_item(item_dict)
-    return {"item_id": item_id, "status": "created"}
+    item_dict["expected_lock_version"] = _require_expected_lock_version(
+        req.expected_lock_version, request
+    )
+    try:
+        item_id = await db_create_itinerary_item(item_dict)
+        return {"item_id": item_id, "status": "created"}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except (ValueError, TripStateConflictError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.patch("/api/v1/trips/{trip_id}/itinerary-items/{item_id}")
@@ -1119,39 +1163,59 @@ async def patch_itinerary_item(
     trip_id: str, item_id: str, req: ItineraryItemPatchRequest, request: Request
 ):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
     patch_dict = {k: v for k, v in req.model_dump().items() if v is not None}
-    res = await db_update_itinerary_item(
-        tenant_id=tenant_id,
-        trip_id=trip_id,
-        user_id=user_id,
-        item_id=item_id,
-        patch_dict=patch_dict,
-    )
-    return res
+    try:
+        res = await db_update_itinerary_item(
+            tenant_id=tenant_id,
+            trip_id=trip["trip_id"],
+            user_id=user_id,
+            item_id=item_id,
+            patch_dict=patch_dict,
+            expected_lock_version=_require_expected_lock_version(
+                req.expected_lock_version, request
+            ),
+        )
+        return res
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except (ValueError, TripStateConflictError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.delete("/api/v1/trips/{trip_id}/itinerary-items/{item_id}")
 async def delete_itinerary_item(trip_id: str, item_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
-    await db_delete_itinerary_item(
-        tenant_id=tenant_id, trip_id=trip_id, user_id=user_id, item_id=item_id
-    )
-    return {"status": "deleted", "item_id": item_id}
+    expected_lock = _require_expected_lock_version(None, request)
+    try:
+        deleted = await db_delete_itinerary_item(
+            tenant_id=tenant_id,
+            trip_id=trip["trip_id"],
+            user_id=user_id,
+            item_id=item_id,
+            expected_lock_version=expected_lock,
+        )
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Item '{item_id}' not found")
+        return {"status": "deleted", "item_id": item_id}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except (ValueError, TripStateConflictError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.post("/api/v1/trips/{trip_id}/itinerary/regenerate", status_code=202)
 async def regenerate_itinerary(trip_id: str, req: TripPlanRequestV2, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="plan"
     )
     idempotency_key = (
@@ -1162,7 +1226,7 @@ async def regenerate_itinerary(trip_id: str, req: TripPlanRequestV2, request: Re
     )
     res = await db_start_trip_planning(
         tenant_id=tenant_id,
-        trip_id=trip_id,
+        trip_id=trip["trip_id"],
         user_id=user_id,
         mode=req.mode,
         idempotency_key=idempotency_key,
@@ -1181,7 +1245,7 @@ async def initiate_trip_plan(
 ):
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id = session["user_id"]
-    tenant_id = session.get("tenant_id", "default")
+    tenant_id = _require_tenant_id(session)
     idempotency_key = (
         plan_req.idempotency_key
         or request.headers.get("X-Idempotency-Key")
@@ -1207,8 +1271,8 @@ async def initiate_trip_plan(
 @app.get("/api/v1/events/stream/{correlation_id}")
 async def stream_planning_events(correlation_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=correlation_id, tenant_id=tenant_id, action="read"
     )
 
@@ -1275,8 +1339,8 @@ async def stream_planning_events(correlation_id: str, request: Request):
 @app.post("/api/v1/trips/{correlation_id}/share")
 async def share_trip(correlation_id: str, req: TripShareWebRequest, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=correlation_id, tenant_id=tenant_id, action="share"
     )
     async with httpx.AsyncClient() as c:
@@ -1303,25 +1367,26 @@ async def patch_trip_metadata(
     trip_id: str, patch_req: TripPatchRequest, request: Request
 ):
     session = await session_manager.validate_request(request, check_csrf=True)
-    user_id, tenant_id = session["user_id"], session.get("tenant_id", "default")
-    await require_trip_permission(
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
-    if_match = request.headers.get("If-Match")
-    expected_lock = patch_req.expected_lock_version
-    if if_match and expected_lock is None:
-        try:
-            expected_lock = int(if_match.strip('"'))
-        except ValueError:
-            pass
-    res = await db_update_trip_metadata(
-        tenant_id=tenant_id,
-        trip_id=trip_id,
-        user_id=user_id,
-        patch_dict=patch_req.model_dump(),
-        expected_lock_version=expected_lock,
+    expected_lock = _require_expected_lock_version(
+        patch_req.expected_lock_version, request
     )
-    return res
+    try:
+        res = await db_update_trip_metadata(
+            tenant_id=tenant_id,
+            trip_id=trip["trip_id"],
+            user_id=user_id,
+            patch_dict=patch_req.model_dump(),
+            expected_lock_version=expected_lock,
+        )
+        return res
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except (ValueError, TripStateConflictError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.put("/api/v1/auth/profile")
@@ -1566,7 +1631,7 @@ async def bff_switch_org(request: Request, response: Response):
             refresh_token=data.get("refresh_token"),
             user_id=data["user_id"],
             email=data["email"],
-            tenant_id=body.get("org_id", "default"),
+            tenant_id=_require_tenant_id(data),
             roles=data.get("roles", []),
             old_session_id=session["session_id"],
         )
@@ -1618,7 +1683,7 @@ async def bff_saml_acs(request: Request):
             refresh_token=data.get("refresh_token"),
             user_id=data["user_id"],
             email=data["email"],
-            tenant_id=data.get("tenant_id", "default"),
+            tenant_id=_require_tenant_id(data),
             roles=data.get("roles", []),
         )
         target_url = (

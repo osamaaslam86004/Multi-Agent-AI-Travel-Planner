@@ -164,17 +164,19 @@ async def oauth_consume(state: str, provider: str) -> dict[str, Any]:
     return tx
 
 
-async def refresh_register(jti: str, user_id: str, sid: str, expires_at: int) -> None:
+async def refresh_register(
+    jti: str, user_id: str, sid: str, expires_at: int, tenant_id: str
+) -> None:
     ttl = max(1, expires_at - int(time.time()))
     await put_once(
-        f"refresh:{digest(jti)}",
+        f"tenant:{tenant_id}:auth:refresh:{digest(jti)}",
         {"user_id": user_id, "sid": sid, "expires_at": expires_at},
         ttl,
     )
 
 
-async def refresh_consume(jti: str, user_id: str, sid: str) -> bool:
-    entry = await consume_once(f"refresh:{digest(jti)}")
+async def refresh_consume(jti: str, user_id: str, sid: str, tenant_id: str) -> bool:
+    entry = await consume_once(f"tenant:{tenant_id}:auth:refresh:{digest(jti)}")
     return bool(entry and entry.get("user_id") == user_id and entry.get("sid") == sid)
 
 
@@ -360,18 +362,24 @@ async def consume_backup_code(user_id: str, code: str) -> bool:
     return False
 
 
-async def revoke_session(sid: str, user_id: str, ttl: int = 86400) -> None:
+async def revoke_session(
+    sid: str, user_id: str, tenant_id: str, ttl: int = 86400
+) -> None:
     r = await _redis()
     if r is not None:
-        await r.set(f"revoked_sid:{digest(sid)}", user_id, ex=ttl)
-    _in_memory_sec_state[f"revoked_sid:{digest(sid)}"] = user_id
+        await r.set(
+            f"tenant:{tenant_id}:auth:revoked:sid:{digest(sid)}", user_id, ex=ttl
+        )
+    _in_memory_sec_state[f"tenant:{tenant_id}:auth:revoked:sid:{digest(sid)}"] = user_id
 
 
-async def is_session_revoked(sid: str) -> bool:
+async def is_session_revoked(sid: str, tenant_id: str) -> bool:
     r = await _redis()
     if r is not None:
-        return bool(await r.get(f"revoked_sid:{digest(sid)}"))
-    return bool(_in_memory_sec_state.get(f"revoked_sid:{digest(sid)}"))
+        return bool(await r.get(f"tenant:{tenant_id}:auth:revoked:sid:{digest(sid)}"))
+    return bool(
+        _in_memory_sec_state.get(f"tenant:{tenant_id}:auth:revoked:sid:{digest(sid)}")
+    )
 
 
 async def check_and_mark_totp_used(

@@ -10,12 +10,10 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
-
 from services.common.schemas import CloudEvent
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.event_bus")
-
 DLQ_STREAM = "stream:travel:dlq"
 
 
@@ -27,26 +25,63 @@ class EventBus:
         self.redis_url = redis_url or settings.redis.url
         self.password = password if password is not None else settings.redis.password
         self.client: Any = None
-        self._last_percentages: dict[str, int] = {}
+        self._last_percentages: dict[tuple[str, str], int] = {}
+
+    @property
+    def _allow_dummy_mode(self) -> bool:
+        settings = get_settings()
+        return settings.app.environment.lower() == "development" and bool(
+            settings.db.allow_dev_fallback
+        )
 
     @property
     def is_connected(self) -> bool:
-        """Read-only property returning connection readiness."""
+        """True only while a successfully pinged Redis client is retained."""
         return self.client is not None
+
+    async def health_check(self) -> bool:
+        if not self.client:
+            return self._allow_dummy_mode
+        try:
+            return bool(await self.client.ping())
+        except Exception:
+            return False
 
     async def connect(self) -> None:
         if aioredis is None:
-            logger.warning("redis-py not installed; EventBus running in dummy mode.")
-            return
+            if self._allow_dummy_mode:
+                logger.warning(
+                    "Redis client unavailable; explicit development-only dummy mode enabled."
+                )
+                return
+            raise RuntimeError(
+                "Redis client unavailable; refusing volatile event-bus fallback"
+            )
         if not self.client:
-            self.client = aioredis.from_url(
+            client = aioredis.from_url(
                 self.redis_url,
                 password=self.password or None,
                 encoding="utf-8",
                 decode_responses=True,
             )
-            await self.client.ping()
-            logger.info(f"Connected to EventBus Redis at {self.redis_url}")
+            try:
+                await client.ping()
+            except Exception as exc:
+                try:
+                    await client.aclose()
+                except Exception:
+                    logger.debug("Failed to close unavailable EventBus Redis client")
+                if self._allow_dummy_mode:
+                    logger.warning(
+                        "Redis unavailable; explicit development-only dummy mode enabled: %s",
+                        exc,
+                    )
+                    return
+                raise RuntimeError(
+                    "Redis unavailable; refusing volatile event-bus fallback"
+                ) from exc
+            self.client = client
+            logger.info("Connected to EventBus Redis")
 
     async def close(self) -> None:
         if self.client:
@@ -60,7 +95,9 @@ class EventBus:
         if not self.client:
             await self.connect()
         if not self.client:
-            return "dummy-msg-id"
+            if self._allow_dummy_mode:
+                return "dummy-msg-id"
+            raise RuntimeError("Redis unavailable; event publication is fail-closed")
         if not event.subject and isinstance(event.data, dict):
             event.subject = event.data.get("correlation_id")
         elif not event.subject and hasattr(event.data, "correlation_id"):
@@ -85,18 +122,21 @@ class EventBus:
         return pubsub
 
     async def publish_progress(
-        self, correlation_id: str, update: dict[str, Any], tenant_id: str = "default"
+        self, correlation_id: str, update: dict[str, Any], *, tenant_id: str
     ) -> str:
         if not self.client:
             await self.connect()
         if not self.client:
-            return "0-0"
+            if self._allow_dummy_mode:
+                return "0-0"
+            raise RuntimeError("Redis unavailable; progress publication is fail-closed")
         cid = correlation_id.replace("trip:stream:", "").replace("trip:events:", "")
         stream_name = f"tenant:{tenant_id}:trip:events:{cid}"
         raw_pct = update.get("percentage", 0)
-        last_pct = self._last_percentages.get(cid, 0)
+        progress_key = (tenant_id, cid)
+        last_pct = self._last_percentages.get(progress_key, 0)
         mono_pct = max(last_pct, raw_pct)
-        self._last_percentages[cid] = mono_pct
+        self._last_percentages[progress_key] = mono_pct
         update["percentage"] = mono_pct
         update["correlation_id"] = cid
         msg_payload = json.dumps(update)
@@ -163,8 +203,14 @@ class EventBus:
         if not self.client:
             await self.connect()
         if not self.client:
-            logger.warning("Redis client unavailable; consume loop exiting.")
-            return
+            if self._allow_dummy_mode:
+                logger.warning(
+                    "Redis client unavailable; development-only consume loop exiting."
+                )
+                return
+            raise RuntimeError(
+                "Redis unavailable; consumer cannot start in fail-closed mode"
+            )
         try:
             await self.client.xgroup_create(
                 stream_name, group_name, id="0", mkstream=True

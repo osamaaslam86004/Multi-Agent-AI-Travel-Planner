@@ -80,6 +80,7 @@ class TripCancelRequest(BaseModel):
 
 
 class ItineraryItemCreateRequest(BaseModel):
+    expected_lock_version: int | None = Field(default=None, ge=1)
     day_number: int = Field(..., ge=1)
     title: str = Field(..., min_length=1, max_length=255)
     description: str | None = None
@@ -96,7 +97,7 @@ class ItineraryItemCreateRequest(BaseModel):
 
 
 class ItineraryItemPatchRequest(BaseModel):
-    day_number: int | None = Field(default=None, ge=1)
+    expected_lock_version: int | None = Field(default=None, ge=1)
     title: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
     category: Literal["flight", "hotel", "activity", "transit", "meal"] | None = None
@@ -112,11 +113,13 @@ class ItineraryItemPatchRequest(BaseModel):
 
 
 class ItineraryReorderRequest(BaseModel):
+    expected_lock_version: int | None = Field(default=None, ge=1)
     day_number: int = Field(..., ge=1)
     ordered_item_ids: list[str] = Field(..., min_length=1)
 
 
 class ItineraryMoveRequest(BaseModel):
+    expected_lock_version: int | None = Field(default=None, ge=1)
     target_day_number: int = Field(..., ge=1)
     target_sort_order: int | None = Field(default=None, ge=1)
 

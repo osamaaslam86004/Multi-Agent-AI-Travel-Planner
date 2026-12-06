@@ -18,7 +18,9 @@ from services.common.db import (
     db_is_event_processed,
     db_is_workflow_cancelled,
     db_is_workflow_current,
+    db_mark_event_processed,
     db_update_domain_attempt_state,
+    init_db_pool,
     record_llm_usage,
 )
 from services.common.event_bus import EventBus
@@ -66,14 +68,24 @@ async def handle_liveness(request: web.Request) -> web.Response:
 
 async def handle_readiness(request: web.Request) -> web.Response:
     db_ok = await db_health_check(service_name="synthesis_service")
+    redis_ok = await event_bus.health_check()
     env = get_settings().app.environment.lower()
-    if not db_ok and env in ("production", "staging"):
+    if (not db_ok or not redis_ok) and env in ("production", "staging"):
         return web.json_response(
-            {"status": "UNHEALTHY", "database": "unavailable"}, status=503
+            {
+                "status": "UNHEALTHY",
+                "database": "connected" if db_ok else "unavailable",
+                "redis": "connected" if redis_ok else "unavailable",
+            },
+            status=503,
         )
     if is_healthy and not stop_event.is_set():
         return web.json_response(
-            {"status": "READY", "database": "connected" if db_ok else "degraded"}
+            {
+                "status": "READY",
+                "database": "connected" if db_ok else "degraded",
+                "redis": "connected" if redis_ok else "degraded",
+            }
         )
     return web.json_response({"status": "DRAINING"}, status=503)
 
@@ -91,8 +103,8 @@ async def start_health_server() -> None:
 
 async def execute_synthesis(
     correlation_id: str,
+    tenant_id: str,
     traceparent: str | None = None,
-    tenant_id: str = "default",
 ) -> None:
     async with synthesis_semaphore:
         if not barrier_sm:
@@ -100,8 +112,17 @@ async def execute_synthesis(
         data = await barrier_sm.get_barrier_data(correlation_id, tenant_id=tenant_id)
         if not data:
             return
-        tenant_id = data.get("tenant_id", tenant_id)
-        trip_id = data.get("trip_id", correlation_id)
+        raw_tenant_id = data.get("tenant_id")
+        trip_id = data.get("trip_id")
+        if (
+            not isinstance(raw_tenant_id, str)
+            or not raw_tenant_id.strip()
+            or not trip_id
+        ):
+            raise ValueError(
+                "Durable synthesis barrier is missing tenant_id or trip_id"
+            )
+        tenant_id = raw_tenant_id.strip()
         set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
         logger.info(f"Executing off-loop synthesis for trip '{correlation_id}'")
         if data.get("status") == "CANCELLED" or await db_is_workflow_cancelled(
@@ -200,6 +221,7 @@ async def execute_synthesis(
             llm_calls=1,
         )
         out_event = CloudEvent[SynthesisCompletedPayload](
+            id=f"{correlation_id}:synthesis:{expected_version if expected_version is not None else 'base'}",
             source="/services/synthesis-service",
             type="com.travelbrain.synthesis.completed.v1",
             subject=correlation_id,
@@ -216,12 +238,6 @@ async def execute_synthesis(
                 f"Workflow {correlation_id} no longer current before publishing synthesis; dropping."
             )
             return
-        await db_update_domain_attempt_state(
-            tenant_id=tenant_id,
-            correlation_id=correlation_id,
-            domain="synthesis",
-            status="COMPLETED",
-        )
         last_llm = engine.last_result
         if last_llm:
             await record_llm_usage(
@@ -236,6 +252,12 @@ async def execute_synthesis(
                 latency_ms=last_llm.latency_ms,
             )
         await event_bus.publish(STREAM_OUT, out_event)
+        await db_update_domain_attempt_state(
+            tenant_id=tenant_id,
+            correlation_id=correlation_id,
+            domain="synthesis",
+            status="COMPLETED",
+        )
         await event_bus.publish_progress(
             correlation_id,
             {
@@ -257,10 +279,10 @@ _background_tasks: set[asyncio.Task[Any]] = set()
 
 
 def _spawn_synthesis_task(
-    correlation_id: str, tenant_id: str = "default", traceparent: str | None = None
+    correlation_id: str, tenant_id: str, traceparent: str | None = None
 ) -> None:
     task = asyncio.create_task(
-        execute_synthesis(correlation_id, traceparent, tenant_id=tenant_id)
+        execute_synthesis(correlation_id, tenant_id=tenant_id, traceparent=traceparent)
     )
     _background_tasks.add(task)
 
@@ -276,13 +298,22 @@ def _spawn_synthesis_task(
 
 async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
     data = event.data if isinstance(event.data, dict) else event.data.model_dump()
-    cid = data["correlation_id"]
-    tenant_id = data.get("tenant_id", "default")
+    cid = data.get("correlation_id")
+    tenant_id = data.get("tenant_id")
+    trip_id = data.get("trip_id")
+    if not cid or not tenant_id or not str(tenant_id).strip() or not trip_id:
+        raise ValueError(
+            "Planning event is missing correlation_id, tenant_id, or trip_id"
+        )
+    tenant_id = str(tenant_id).strip()
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
-        logger.info(
-            f"Duplicate event '{event.id}' already processed by group '{CONSUMER_GROUP}'; skipping."
-        )
+        return
+    if await db_is_workflow_cancelled(
+        tenant_id, cid
+    ) or not await db_is_workflow_current(tenant_id, trip_id, cid):
+        if event.id:
+            await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
     if barrier_sm:
         await barrier_sm.init_barrier(
@@ -290,7 +321,7 @@ async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
             user_query=data.get("user_query", ""),
             user_id=data.get("user_id", "guest"),
             tenant_id=tenant_id,
-            trip_id=data.get("trip_id"),
+            trip_id=trip_id,
             workflow_mode=data.get("workflow_mode") or data.get("mode"),
             target_day=data.get("target_day"),
             target_section=data.get("target_section"),
@@ -302,17 +333,28 @@ async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
             _spawn_synthesis_task(
                 cid, tenant_id=tenant_id, traceparent=event.traceparent
             )
+    if event.id:
+        await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
 
 
 async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
     data = event.data if isinstance(event.data, dict) else event.data.model_dump()
-    cid = data["correlation_id"]
-    tenant_id = data.get("tenant_id", "default")
+    cid = data.get("correlation_id")
+    tenant_id = data.get("tenant_id")
+    trip_id = data.get("trip_id")
+    if not cid or not tenant_id or not str(tenant_id).strip() or not trip_id:
+        raise ValueError(
+            "Domain result event is missing correlation_id, tenant_id, or trip_id"
+        )
+    tenant_id = str(tenant_id).strip()
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
-        logger.info(
-            f"Duplicate agent result event '{event.id}' already processed by group '{CONSUMER_GROUP}'; skipping."
-        )
+        return
+    if await db_is_workflow_cancelled(
+        tenant_id, cid
+    ) or not await db_is_workflow_current(tenant_id, trip_id, cid):
+        if event.id:
+            await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
     if barrier_sm:
         await barrier_sm.record_agent_result(
@@ -328,6 +370,8 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
             _spawn_synthesis_task(
                 cid, tenant_id=tenant_id, traceparent=event.traceparent
             )
+    if event.id:
+        await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
 
 
 async def janitor_loop() -> None:
@@ -344,6 +388,7 @@ async def janitor_loop() -> None:
 
 async def main() -> None:
     global barrier_sm
+    await init_db_pool(service_name="synthesis_service")
     await event_bus.connect()
     barrier_sm = BarrierStateMachine(event_bus.client, default_deadline_seconds=15.0)
     loop = asyncio.get_running_loop()

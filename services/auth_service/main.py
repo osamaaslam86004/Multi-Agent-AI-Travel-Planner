@@ -135,6 +135,7 @@ from services.common.db import (
     db_save_user_password,
     db_upsert_user_profile,
     db_verify_domain,
+    get_admin_conn,
     get_trip_by_id,
     init_db_pool,
     init_identity_schema,
@@ -165,10 +166,11 @@ async def lifespan(app: FastAPI):
         except (RuntimeError, ValueError, OSError, AttributeError) as exc:
             logger.warning(f"Telemetry initialization warning: {exc}")
         try:
-            pool = await init_db_pool()
-            if pool is not None:
-                async with pool.connection() as conn:
-                    await init_identity_schema(conn)
+            pool = await init_db_pool(service_name="auth_service")
+            if pool is not None and ENVIRONMENT not in ("production", "staging"):
+                async with get_admin_conn(service_name="auth_service") as conn:
+                    if conn:
+                        await init_identity_schema(conn)
         except (RuntimeError, ValueError, OSError, AttributeError) as exc:
             logger.warning(f"Database initialization warning: {exc}")
             if ENVIRONMENT in ("production", "staging"):
@@ -318,7 +320,11 @@ async def _check_domain_sso_policy(email: str, method: str = "direct"):
 async def _register_refresh_token(token: str):
     claims = jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
     await refresh_register(
-        claims["jti"], claims["sub"], claims["sid"], int(claims["exp"])
+        claims["jti"],
+        claims["sub"],
+        claims["sid"],
+        int(claims["exp"]),
+        claims["tenant_id"],
     )
 
 
@@ -331,7 +337,7 @@ def _require_org_scope(user: AuthenticatedUser, org_id: str, permission: str):
         raise HTTPException(status_code=403, detail="Organization scope mismatch.")
 
 
-async def _check_device_trust(user_id: str, request: Request):
+async def _check_device_trust(user_id: str, request: Request, tenant_id: str):
     if not _settings.auth.enforce_device_trust:
         return
     r = await get_redis_client()
@@ -348,11 +354,12 @@ async def _check_device_trust(user_id: str, request: Request):
         "User-Agent", "unknown"
     )
     fingerprint = compute_device_fingerprint(user_agent, client_ip)
-    keys = await r.keys(f"trusted_device:{user_id}:*")
+    key_prefix = f"tenant:{tenant_id}:auth:trusted_device:{user_id}"
+    keys = await r.keys(f"{key_prefix}:*")
     if not keys:
-        await r.set(f"trusted_device:{user_id}:{fingerprint}", "1", ex=86400 * 90)
+        await r.set(f"{key_prefix}:{fingerprint}", "1", ex=86400 * 90)
         return
-    if not await r.get(f"trusted_device:{user_id}:{fingerprint}"):
+    if not await r.get(f"{key_prefix}:{fingerprint}"):
         raise HTTPException(
             status_code=403,
             detail="Untrusted device. Device trust registration required.",
@@ -471,7 +478,7 @@ async def direct_login(req: UserLoginRequest, request: Request):
             mfa_challenge_token=challenge_token,
             mfa_methods=["totp", "backup_code"],
         )
-    await _check_device_trust(user_id, request)
+    await _check_device_trust(user_id, request, profile.tenant_id)
     eff_perms = list(policy_registry.resolve_effective_permissions(profile.roles))
     access_token, refresh_token, exp = issue_jwt(
         user_id=user_id,
@@ -735,7 +742,7 @@ async def multi_provider_login(req: MultiProviderLoginRequest, request: Request)
             mfa_methods=["totp", "backup_code"],
         )
     eff_perms = list(policy_registry.resolve_effective_permissions(token_roles))
-    await _check_device_trust(user_id, request)
+    await _check_device_trust(user_id, request, profile.tenant_id)
     await lifecycle_service.record_login_attempt(
         user_id,
         req.provider,
@@ -950,7 +957,7 @@ async def saml_acs(
             mfa_methods=["totp", "backup_code"],
         )
     eff_perms = list(policy_registry.resolve_effective_permissions(token_roles))
-    await _check_device_trust(user_id, request)
+    await _check_device_trust(user_id, request, profile.tenant_id)
     await lifecycle_service.record_login_attempt(
         user_id,
         "saml",
@@ -993,9 +1000,16 @@ async def refresh_tokens(req: TokenRefreshRequest):
     if claims.get("token_use") != "refresh":
         raise HTTPException(status_code=401, detail="Refresh token required.")
     uid, sid, jti = claims.get("sub"), claims.get("sid"), claims.get("jti")
-    if not uid or not sid or not jti:
+    token_tenant = claims.get("tenant_id")
+    if (
+        not uid
+        or not sid
+        or not jti
+        or not isinstance(token_tenant, str)
+        or not token_tenant.strip()
+    ):
         raise HTTPException(status_code=401, detail="Invalid refresh token claims.")
-    consumed = await refresh_consume(jti, uid, sid)
+    consumed = await refresh_consume(jti, uid, sid, token_tenant)
     if not consumed:
         r = await get_redis_client()
         if r is None:
@@ -1003,7 +1017,7 @@ async def refresh_tokens(req: TokenRefreshRequest):
                 status_code=503, detail="Refresh replay protection unavailable"
             )
         await r.set(
-            f"revoked:sid:{sid}",
+            f"tenant:{token_tenant}:auth:revoked:sid:{hashlib.sha256(sid.encode()).hexdigest()}",
             "true",
             ex=max(60, int(claims.get("exp", 0)) - int(time.time())),
         )
@@ -1011,17 +1025,21 @@ async def refresh_tokens(req: TokenRefreshRequest):
             status_code=401, detail="Refresh token replay detected; session revoked."
         )
     profile = await lifecycle_service.get_profile(uid)
-    if not profile:
-        raise HTTPException(status_code=401, detail="Account unavailable.")
+    if not profile or profile.tenant_id != token_tenant:
+        raise HTTPException(
+            status_code=401, detail="Account unavailable in the token tenant context."
+        )
     assert_login_allowed(profile)
     assert_admin_mfa_enrolled(profile)
     r = await get_redis_client()
     if r is None:
         raise HTTPException(status_code=503, detail="Session validation unavailable.")
-    cutoff = await r.get(f"tokens_valid_after:{uid}")
+    cutoff = await r.get(f"tenant:{token_tenant}:auth:user_tokens_valid_after:{uid}")
     if cutoff and int(claims.get("iat", 0)) <= float(cutoff):
         raise HTTPException(status_code=401, detail="Refresh token revoked.")
-    if await r.get(f"revoked:sid:{sid}"):
+    if await r.get(
+        f"tenant:{token_tenant}:auth:revoked:sid:{hashlib.sha256(sid.encode()).hexdigest()}"
+    ):
         raise HTTPException(status_code=401, detail="Session revoked.")
     permissions = list(policy_registry.resolve_effective_permissions(profile.roles))
     access, new_refresh, exp = issue_jwt(
@@ -1209,9 +1227,10 @@ async def revoke_token(req: TokenRevokeRequest, user: CurrentUserDep):
         claims = decode_signed_token(req.token)
     except (jwt.PyJWTError, ValueError, KeyError, TypeError, AttributeError):
         raise HTTPException(status_code=401, detail="Invalid token for revocation.")
-    if claims.get("sub") != user.user_id:
+    if claims.get("sub") != user.user_id or claims.get("tenant_id") != user.tenant_id:
         raise HTTPException(
-            status_code=403, detail="Cannot revoke another user's token."
+            status_code=403,
+            detail="Cannot revoke a token outside the authenticated tenant context.",
         )
     r = await get_redis_client()
     if r is None:
@@ -1219,11 +1238,15 @@ async def revoke_token(req: TokenRevokeRequest, user: CurrentUserDep):
     jti, sid = claims.get("jti"), claims.get("sid")
     if jti:
         await r.setex(
-            f"revoked:{jti}", max(60, int(claims["exp"]) - int(time.time())), "true"
+            f"tenant:{user.tenant_id}:auth:revoked:jti:{jti}",
+            max(60, int(claims["exp"]) - int(time.time())),
+            "true",
         )
     if sid:
         await r.setex(
-            f"revoked:sid:{sid}", max(60, int(claims["exp"]) - int(time.time())), "true"
+            f"tenant:{user.tenant_id}:auth:revoked:sid:{hashlib.sha256(sid.encode()).hexdigest()}",
+            max(60, int(claims["exp"]) - int(time.time())),
+            "true",
         )
     return {"status": "revoked"}
 
@@ -1233,7 +1256,7 @@ async def revoke_bff_session(req: SessionRevokeRequest, user: CurrentUserDep):
     r = await get_redis_client()
     if r is None:
         raise HTTPException(status_code=503, detail="Session revocation unavailable")
-    session_key = f"session:{user.tenant_id}:{req.session_id}"
+    session_key = f"tenant:{user.tenant_id}:auth:session:{req.session_id}"
     session = await r.hgetall(session_key)
     if not session or session.get("user_id") != user.user_id:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -1249,11 +1272,21 @@ async def revoke_bff_session(req: SessionRevokeRequest, user: CurrentUserDep):
             raise HTTPException(status_code=404, detail="Session not found")
         ttl = max(60, int(claims.get("exp", 0)) - int(time.time()))
         if claims.get("sid"):
-            await r.set(f"revoked:sid:{claims['sid']}", "true", ex=ttl)
+            await r.set(
+                f"tenant:{user.tenant_id}:auth:revoked:sid:{hashlib.sha256(claims['sid'].encode()).hexdigest()}",
+                "true",
+                ex=ttl,
+            )
         if claims.get("jti"):
-            await r.set(f"revoked:{claims['jti']}", "true", ex=ttl)
+            await r.set(
+                f"tenant:{user.tenant_id}:auth:revoked:jti:{claims['jti']}",
+                "true",
+                ex=ttl,
+            )
     await r.delete(session_key)
-    await r.srem(f"user_sessions:{user.tenant_id}:{user.user_id}", req.session_id)
+    await r.srem(
+        f"tenant:{user.tenant_id}:auth:user_sessions:{user.user_id}", req.session_id
+    )
     return {"status": "revoked", "session_id": req.session_id}
 
 
@@ -1262,11 +1295,15 @@ async def revoke_all_sessions(user: CurrentUserDep):
     r = await get_redis_client()
     if r is None:
         raise HTTPException(status_code=503, detail="Session revocation unavailable")
-    await r.set(f"tokens_valid_after:{user.user_id}", str(time.time()))
-    index_key = f"user_sessions:{user.tenant_id}:{user.user_id}"
+    await r.set(
+        f"tenant:{user.tenant_id}:auth:user_tokens_valid_after:{user.user_id}",
+        str(time.time()),
+        ex=86400 * 30,
+    )
+    index_key = f"tenant:{user.tenant_id}:auth:user_sessions:{user.user_id}"
     session_ids = await r.smembers(index_key)
     for session_id in session_ids:
-        session_key = f"session:{user.tenant_id}:{session_id}"
+        session_key = f"tenant:{user.tenant_id}:auth:session:{session_id}"
         session = await r.hgetall(session_key)
         if session.get("jwt"):
             try:
@@ -1275,9 +1312,17 @@ async def revoke_all_sessions(user: CurrentUserDep):
                 claims = {}
             ttl = max(60, int(claims.get("exp", 0)) - int(time.time()))
             if claims.get("sid"):
-                await r.set(f"revoked:sid:{claims['sid']}", "true", ex=ttl)
+                await r.set(
+                    f"tenant:{user.tenant_id}:auth:revoked:sid:{hashlib.sha256(claims['sid'].encode()).hexdigest()}",
+                    "true",
+                    ex=ttl,
+                )
             if claims.get("jti"):
-                await r.set(f"revoked:{claims['jti']}", "true", ex=ttl)
+                await r.set(
+                    f"tenant:{user.tenant_id}:auth:revoked:jti:{claims['jti']}",
+                    "true",
+                    ex=ttl,
+                )
         await r.delete(session_key)
     await r.delete(index_key)
     return {"status": "logged_out_all", "count": len(session_ids)}
@@ -1358,7 +1403,7 @@ async def verify_magic_link(req: MagicLinkVerifyRequest, request: Request):
             mfa_challenge_token=challenge_token,
             mfa_methods=["totp", "backup_code"],
         )
-    await _check_device_trust(profile.user_id, request)
+    await _check_device_trust(profile.user_id, request, profile.tenant_id)
     permissions = list(policy_registry.resolve_effective_permissions(profile.roles))
     access_token, refresh_token, exp = issue_jwt(
         user_id=profile.user_id,
@@ -1496,9 +1541,15 @@ async def device_trust_route(
     if r is None:
         raise HTTPException(status_code=503, detail="Device trust storage unavailable")
     if req.trust_device:
-        await r.set(f"trusted_device:{user.user_id}:{expected}", "1", ex=30 * 86400)
+        await r.set(
+            f"tenant:{user.tenant_id}:auth:trusted_device:{user.user_id}:{expected}",
+            "1",
+            ex=30 * 86400,
+        )
     else:
-        await r.delete(f"trusted_device:{user.user_id}:{expected}")
+        await r.delete(
+            f"tenant:{user.tenant_id}:auth:trusted_device:{user.user_id}:{expected}"
+        )
     return {
         "status": "trusted" if req.trust_device else "revoked",
         "fingerprint": expected,
@@ -1855,7 +1906,11 @@ async def assign_role_route(
         target.roles.append(req.role)
     target.updated_at = datetime.now(UTC).isoformat()
     await db_upsert_user_profile(target.model_dump())
-    await r.set(f"tokens_valid_after:{target.user_id}", str(time.time()))
+    await r.set(
+        f"tenant:{target.tenant_id}:auth:user_tokens_valid_after:{target.user_id}",
+        str(time.time()),
+        ex=86400 * 30,
+    )
     return {
         "status": "assigned",
         "role": req.role,
@@ -1909,7 +1964,11 @@ async def revoke_role_route(req: RoleRevocationRequest, user: CurrentUserDep):
             target.roles = ["member"]
         target.updated_at = datetime.now(UTC).isoformat()
         await db_upsert_user_profile(target.model_dump())
-        await r.set(f"tokens_valid_after:{target.user_id}", str(time.time()))
+        await r.set(
+            f"tenant:{target.tenant_id}:auth:user_tokens_valid_after:{target.user_id}",
+            str(time.time()),
+            ex=86400 * 30,
+        )
     return {"status": "revoked" if count else "not_found", "role": req.role}
 
 

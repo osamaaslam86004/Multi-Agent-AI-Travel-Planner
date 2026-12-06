@@ -17,6 +17,7 @@ from services.common.db import (
     db_is_workflow_current,
     db_mark_event_processed,
     db_update_domain_attempt_state,
+    init_db_pool,
 )
 from services.common.event_bus import EventBus
 from services.common.schemas import (
@@ -55,14 +56,24 @@ async def handle_liveness(request: web.Request) -> web.Response:
 
 async def handle_readiness(request: web.Request) -> web.Response:
     db_ok = await db_health_check(service_name="weather_service")
+    redis_ok = await event_bus.health_check()
     env = get_settings().app.environment.lower()
-    if not db_ok and env in ("production", "staging"):
+    if (not db_ok or not redis_ok) and env in ("production", "staging"):
         return web.json_response(
-            {"status": "UNHEALTHY", "database": "unavailable"}, status=503
+            {
+                "status": "UNHEALTHY",
+                "database": "connected" if db_ok else "unavailable",
+                "redis": "connected" if redis_ok else "unavailable",
+            },
+            status=503,
         )
     if is_healthy and not stop_event.is_set():
         return web.json_response(
-            {"status": "READY", "database": "connected" if db_ok else "degraded"}
+            {
+                "status": "READY",
+                "database": "connected" if db_ok else "degraded",
+                "redis": "connected" if redis_ok else "degraded",
+            }
         )
     return web.json_response({"status": "DRAINING"}, status=503)
 
@@ -86,10 +97,13 @@ async def handle_planning_initiated(
         data.get("correlation_id") if isinstance(data, dict) else data.correlation_id
     )
     tenant_id = (
-        data.get("tenant_id", "default")
+        data.get("tenant_id")
         if isinstance(data, dict)
-        else getattr(data, "tenant_id", "default")
+        else getattr(data, "tenant_id", None)
     )
+    if not tenant_id or not str(tenant_id).strip():
+        raise ValueError("Planning event is missing authenticated tenant_id")
+    tenant_id = str(tenant_id).strip()
     user_id = (
         data.get("user_id", "unknown")
         if isinstance(data, dict)
@@ -112,11 +126,15 @@ async def handle_planning_initiated(
         logger.warning(
             f"Workflow {correlation_id} is cancelled in DB; aborting execution."
         )
+        if event.id:
+            await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
     if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
         logger.warning(
             f"Workflow {correlation_id} is no longer current for trip {trip_id}; aborting execution."
         )
+        if event.id:
+            await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
     if event_bus.client:
         b_status = await event_bus.client.hget(
@@ -126,6 +144,8 @@ async def handle_planning_initiated(
             logger.warning(
                 f"Workflow {correlation_id} cancelled in Redis; aborting execution."
             )
+            if event.id:
+                await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
             return
     query = data.get("user_query") if isinstance(data, dict) else data.user_query
     destination = (
@@ -162,12 +182,14 @@ async def handle_planning_initiated(
                     query=query, destination=destination, dates=dates
                 )
             out_event = CloudEvent[WeatherResultPayload](
+                id=f"{event.id or correlation_id}:weather",
                 source="/services/weather-agent",
                 type="com.travelbrain.weather.completed.v1",
                 subject=correlation_id,
                 traceparent=event.traceparent,
                 data=WeatherResultPayload(
                     correlation_id=correlation_id,
+                    trip_id=trip_id,
                     user_id=user_id,
                     tenant_id=tenant_id,
                     user_query=query,
@@ -183,11 +205,15 @@ async def handle_planning_initiated(
                 logger.warning(
                     f"Workflow {correlation_id} cancelled before publish; dropping result."
                 )
+                if event.id:
+                    await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
                 return
             if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
                 logger.warning(
                     f"Workflow {correlation_id} no longer current before publish; dropping result."
                 )
+                if event.id:
+                    await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
                 return
             if event_bus.client:
                 b_status = await event_bus.client.hget(
@@ -197,6 +223,10 @@ async def handle_planning_initiated(
                     logger.warning(
                         f"Workflow {correlation_id} cancelled before publish; dropping result."
                     )
+                    if event.id:
+                        await db_mark_event_processed(
+                            tenant_id, event.id, CONSUMER_GROUP
+                        )
                     return
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,
@@ -237,12 +267,14 @@ async def handle_planning_initiated(
                 error_code="PROVIDER_ERROR",
             )
             out_event = CloudEvent[WeatherResultPayload](
+                id=f"{event.id or correlation_id}:weather",
                 source="/services/weather-agent",
                 type="com.travelbrain.weather.completed.v1",
                 subject=correlation_id,
                 traceparent=event.traceparent,
                 data=WeatherResultPayload(
                     correlation_id=correlation_id,
+                    trip_id=trip_id,
                     user_id=user_id,
                     tenant_id=tenant_id,
                     success=False,
@@ -253,6 +285,8 @@ async def handle_planning_initiated(
                 ),
             )
             await event_bus.publish(STREAM_OUT, out_event)
+            if event.id:
+                await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
     except (
         RuntimeError,
         ValueError,
@@ -265,6 +299,7 @@ async def handle_planning_initiated(
 
 
 async def main() -> None:
+    await init_db_pool(service_name="weather_service")
     await event_bus.connect()
     loop = asyncio.get_running_loop()
 

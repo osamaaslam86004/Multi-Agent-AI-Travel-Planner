@@ -19,7 +19,8 @@ class WorkflowSettings(BaseDomainSettings):
         default=15.0, description="Durable heartbeat interval in seconds"
     )
     stale_workflow_seconds: float = Field(
-        default=60.0, description="Stale execution heartbeat threshold"
+        default=240.0,
+        description="Stale execution heartbeat threshold; exceeds provider and synthesis execution budgets",
     )
     max_domain_attempts: int = Field(
         default=3, description="Maximum attempts per domain"

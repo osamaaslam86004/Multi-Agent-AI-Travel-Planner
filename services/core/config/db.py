@@ -5,7 +5,7 @@ Database Domain Settings.
 import os
 from urllib.parse import quote_plus
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from services.core.config.base import BaseDomainSettings
 
@@ -46,16 +46,16 @@ class DatabaseSettings(BaseDomainSettings):
         default=None, description="PostgreSQL owner/migration user"
     )
     # Connection Pool Settings
-    pool_min_size: int = Field(default=2, description="Minimum pool size")
-    pool_max_size: int = Field(default=10, description="Maximum pool size")
+    pool_min_size: int = Field(default=2, ge=1, description="Minimum pool size")
+    pool_max_size: int = Field(default=10, ge=1, description="Maximum pool size")
     pool_timeout_seconds: float = Field(
-        default=5.0, description="Connection acquire timeout in seconds"
+        default=5.0, gt=0, description="Connection acquire timeout in seconds"
     )
     statement_timeout_seconds: float = Field(
-        default=10.0, description="Statement timeout in seconds"
+        default=10.0, gt=0, description="Statement timeout in seconds"
     )
     statement_timeout_ms: int = Field(
-        default=10000, description="Statement timeout in milliseconds"
+        default=10000, gt=0, description="Statement timeout in milliseconds"
     )
     ssl_mode: str = Field(default="prefer", description="SSL mode")
     # Fail-Closed / Dev Fallback Settings
@@ -90,6 +90,20 @@ class DatabaseSettings(BaseDomainSettings):
     use_pgbouncer: bool = Field(
         default=False, description="Enable routing through PgBouncer connection pooler"
     )
+
+    @model_validator(mode="after")
+    def validate_pool_configuration(self):
+        if self.pool_min_size > self.pool_max_size:
+            raise ValueError("POSTGRES_POOL_MIN cannot exceed POSTGRES_POOL_MAX")
+        if (
+            self.pool_timeout_seconds <= 0
+            or self.statement_timeout_seconds <= 0
+            or self.statement_timeout_ms <= 0
+        ):
+            raise ValueError(
+                "Database connection and statement timeouts must be positive"
+            )
+        return self
 
     def _build_dsn(
         self,
@@ -170,6 +184,16 @@ class DatabaseSettings(BaseDomainSettings):
         max_s = int(os.getenv("POSTGRES_POOL_MAX", default_max))
         conn_t = float(os.getenv("POSTGRES_POOL_TIMEOUT", default_conn_timeout))
         stmt_t = float(os.getenv("POSTGRES_STATEMENT_TIMEOUT", default_stmt_timeout))
+        if min_s < 1 or max_s < min_s or conn_t <= 0 or stmt_t <= 0:
+            raise ValueError("Invalid PostgreSQL pool bounds or timeout override")
+        if profile and (min_s < default_min or max_s > default_max):
+            raise ValueError(
+                f"Pool override for {svc_key} must remain within [{default_min}, {default_max}]"
+            )
+        if profile and (conn_t > default_conn_timeout or stmt_t > default_stmt_timeout):
+            raise ValueError(
+                f"Timeout overrides for {svc_key} cannot exceed the documented service profile"
+            )
         return {
             "pool_min_size": min_s,
             "pool_max_size": max_s,

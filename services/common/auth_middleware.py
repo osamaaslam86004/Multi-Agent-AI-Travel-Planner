@@ -44,7 +44,7 @@ class AuthenticatedUser:
 
     def __init__(self, claims: dict[str, Any]):
         self.user_id: str = claims.get("sub", "")
-        self.tenant_id: str = claims.get("tenant_id", "default")
+        self.tenant_id: str = str(claims["tenant_id"])
         self.org_id: str | None = claims.get("org_id")
         self.email: str = claims.get("email", "")
         self.roles: list[str] = claims.get("roles", [])
@@ -110,38 +110,71 @@ async def get_current_user(
                 headers={"WWW-Authenticate": "Bearer error='invalid_token_type'"},
             )
         jti = payload.get("jti")
+        user_tenant = payload.get("tenant_id")
+        if not isinstance(user_tenant, str) or not user_tenant.strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Authenticated token is missing a trusted tenant_id claim.",
+            )
+        user_tenant = user_tenant.strip()
         sid = payload.get("sid")
         user_id = payload.get("sub")
         r = await get_redis_client()
-        if r is None and ENVIRONMENT == "production":
+        if r is None and ENVIRONMENT.lower() in ("production", "staging"):
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Security validation unavailable. Redis connection required.",
             )
         if r:
-            if jti and await r.get(f"revoked:{jti}"):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Authentication token has been revoked.",
-                    headers={"WWW-Authenticate": "Bearer error='invalid_token'"},
-                )
-            if sid and await r.get(f"revoked_sid:{digest(sid)}"):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="User session has been revoked.",
-                    headers={"WWW-Authenticate": "Bearer error='invalid_token'"},
-                )
-            if user_id:
-                valid_after = await r.get(f"user_tokens_valid_after:{user_id}")
-                iat = payload.get("iat", 0)
-                if valid_after and iat < float(valid_after):
+            try:
+                if jti and await r.get(f"tenant:{user_tenant}:auth:revoked:jti:{jti}"):
                     raise HTTPException(
                         status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Session invalidated by recent security event.",
+                        detail="Authentication token has been revoked.",
                         headers={"WWW-Authenticate": "Bearer error='invalid_token'"},
                     )
+                if sid and await r.get(
+                    f"tenant:{user_tenant}:auth:revoked:sid:{digest(sid)}"
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="User session has been revoked.",
+                        headers={"WWW-Authenticate": "Bearer error='invalid_token'"},
+                    )
+                if user_id:
+                    account_status = await r.get(
+                        f"tenant:{user_tenant}:auth:user_status:{user_id}"
+                    )
+                    if account_status and account_status.lower() in (
+                        "suspended",
+                        "deactivated",
+                        "deleted",
+                    ):
+                        raise HTTPException(
+                            status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Account status does not permit authentication.",
+                        )
+                    valid_after = await r.get(
+                        f"tenant:{user_tenant}:auth:user_tokens_valid_after:{user_id}"
+                    )
+                    iat = payload.get("iat", 0)
+                    if valid_after and iat < float(valid_after):
+                        raise HTTPException(
+                            status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Session invalidated by recent security event.",
+                            headers={
+                                "WWW-Authenticate": "Bearer error='invalid_token'"
+                            },
+                        )
+            except HTTPException:
+                raise
+            except Exception as exc:
+                logger.exception("Redis revocation check failed closed")
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Authentication revocation state is unavailable.",
+                ) from exc
         client_tenant_hdr = request.headers.get("X-Tenant-ID")
-        user_tenant = payload.get("tenant_id", "default")
         if (
             client_tenant_hdr
             and client_tenant_hdr.strip()

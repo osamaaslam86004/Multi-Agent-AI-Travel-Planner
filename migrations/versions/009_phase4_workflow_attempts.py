@@ -43,20 +43,17 @@ def upgrade() -> None:
             CONSTRAINT uq_attempt_tenant_correlation UNIQUE (tenant_id, correlation_id),
             FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE
         );
-
         CREATE INDEX IF NOT EXISTS idx_trip_workflow_active
         ON trip_workflow_attempts (tenant_id, status, deadline_at)
         WHERE status IN ('QUEUED', 'RUNNING', 'CANCELLING');
-
         CREATE INDEX IF NOT EXISTS idx_trip_workflow_trip_created
         ON trip_workflow_attempts (tenant_id, trip_id, created_at DESC);
-
         ALTER TABLE trip_workflow_attempts ENABLE ROW LEVEL SECURITY;
-
+        ALTER TABLE trip_workflow_attempts FORCE ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS tenant_isolation_trip_workflow_attempts ON trip_workflow_attempts;
         CREATE POLICY tenant_isolation_trip_workflow_attempts ON trip_workflow_attempts
-        FOR ALL USING (tenant_id = current_setting('app.current_tenant_id', true));
-
+        FOR ALL USING (tenant_id = current_setting('app.current_tenant_id', false))
+        WITH CHECK (tenant_id = current_setting('app.current_tenant_id', false));
         -- Table for consumer idempotency tracking (Gap H)
         CREATE TABLE IF NOT EXISTS processed_events (
             event_id VARCHAR(128) NOT NULL,
@@ -65,14 +62,13 @@ def upgrade() -> None:
             processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             PRIMARY KEY (event_id, consumer_group)
         );
-
         CREATE INDEX IF NOT EXISTS idx_processed_events_tenant ON processed_events (tenant_id, event_id, consumer_group);
-
         ALTER TABLE processed_events ENABLE ROW LEVEL SECURITY;
-
+        ALTER TABLE processed_events FORCE ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS tenant_isolation_processed_events ON processed_events;
         CREATE POLICY tenant_isolation_processed_events ON processed_events
-        FOR ALL USING (tenant_id = current_setting('app.current_tenant_id', true));
+        FOR ALL USING (tenant_id = current_setting('app.current_tenant_id', false))
+        WITH CHECK (tenant_id = current_setting('app.current_tenant_id', false));
         """
     )
 
@@ -83,7 +79,6 @@ def downgrade() -> None:
         """
         DROP POLICY IF EXISTS tenant_isolation_processed_events ON processed_events;
         DROP TABLE IF EXISTS processed_events;
-
         DROP POLICY IF EXISTS tenant_isolation_trip_workflow_attempts ON trip_workflow_attempts;
         DROP INDEX IF EXISTS idx_trip_workflow_trip_created;
         DROP INDEX IF EXISTS idx_trip_workflow_active;

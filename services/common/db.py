@@ -523,6 +523,15 @@ async def _init_primary_pool_unlocked(
         _write_pool = pool_inst
         _pool = pool_inst
         return pool_inst
+    except PoolTimeout as exc:
+        if pool_inst is not None:
+            try:
+                await pool_inst.close()
+            except (RuntimeError, ValueError, OSError, AttributeError):
+                logger.debug("Error closing primary pool instance after pool timeout")
+        raise DatabasePoolExhaustedError(
+            "Primary database pool could not acquire a startup connection"
+        ) from exc
     except Exception as exc:
         if pool_inst is not None:
             try:
@@ -539,7 +548,12 @@ async def _init_primary_pool_unlocked(
 async def init_admin_pool(service_name: str | None = None) -> Any:
     global _admin_pool
     db_cfg = _get_db_settings()
-    if not db_cfg.admin_user:
+    if not db_cfg.admin_user or not db_cfg.admin_password:
+        env = get_settings().app.environment.lower()
+        if env in ("production", "staging"):
+            raise ServiceUnavailableError(
+                "Dedicated PostgreSQL admin credentials are required for cross-tenant maintenance"
+            )
         return await init_db_pool(service_name=service_name, replica=False)
     if _admin_pool is not None:
         return _admin_pool
@@ -552,7 +566,30 @@ async def init_admin_pool(service_name: str | None = None) -> Any:
         kwargs={"prepare_threshold": None} if db_cfg.use_pgbouncer else None,
         open=False,
     )
-    await pool_inst.open(wait=True, timeout=float(pool_cfg["pool_timeout_seconds"]))
+    try:
+        await pool_inst.open(wait=True, timeout=float(pool_cfg["pool_timeout_seconds"]))
+        env = get_settings().app.environment.lower()
+        if env in ("production", "staging"):
+            async with pool_inst.connection(
+                timeout=float(pool_cfg["pool_timeout_seconds"])
+            ) as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user;"
+                    )
+                    role = await cur.fetchone()
+                    if not role or not role[0]:
+                        raise ServiceUnavailableError(
+                            "PostgreSQL admin role must have BYPASSRLS for cross-tenant maintenance"
+                        )
+    except PoolTimeout as exc:
+        await pool_inst.close()
+        raise DatabasePoolExhaustedError(
+            "PostgreSQL admin pool exhausted during startup"
+        ) from exc
+    except Exception:
+        await pool_inst.close()
+        raise
     _admin_pool = pool_inst
     return _admin_pool
 
@@ -624,6 +661,11 @@ async def get_tenant_conn(
             logger.warning(f"Database Unavailable: {exc}")
             raise ServiceUnavailableError(f"Database unavailable: {exc}") from exc
     if pool is None:
+        env = get_settings().app.environment.lower()
+        if env != "development" or not db_cfg.allow_dev_fallback:
+            raise ServiceUnavailableError(
+                "Database pool unavailable; refusing in-memory fallback"
+            )
         yield None
         return
     pool_cfg = db_cfg.get_service_pool_config(service_name or _active_service_name)
@@ -633,9 +675,16 @@ async def get_tenant_conn(
         conn = await conn_cm.__aenter__()
     except PoolTimeout as exc:
         if use_replica and db_cfg.replica_fallback_to_primary:
-            pool = await init_db_pool(service_name=service_name, replica=False)
-            conn_cm = pool.connection(timeout=conn_timeout)
-            conn = await conn_cm.__aenter__()
+            try:
+                pool = await init_db_pool(service_name=service_name, replica=False)
+                if pool is None:
+                    raise ServiceUnavailableError("Primary database pool unavailable")
+                conn_cm = pool.connection(timeout=conn_timeout)
+                conn = await conn_cm.__aenter__()
+            except PoolTimeout as primary_exc:
+                raise DatabasePoolExhaustedError(
+                    "Primary database connection pool exhausted after replica fallback"
+                ) from primary_exc
         else:
             raise DatabasePoolExhaustedError(
                 "Database connection pool exhausted"
@@ -653,10 +702,7 @@ async def get_tenant_conn(
             stmt_ms = int(pool_cfg["statement_timeout_ms"])
             if stmt_ms > 0:
                 await cur.execute(f"SET LOCAL statement_timeout = {stmt_ms};")
-            await cur.execute(
-                "SELECT set_config('app.current_tenant_id', %s, true);",
-                (clean_tenant_id,),
-            )
+            await cur.execute("SELECT set_tenant_context(%s);", (clean_tenant_id,))
             yield conn
     finally:
         await conn_cm.__aexit__(None, None, None)
@@ -1850,33 +1896,30 @@ async def upsert_trip_result(
                             f"Trip '{real_trip_id}' is in terminal status '{current_status}'; ignoring synthesis completion."
                         )
                         return None
-                    if active_cid and active_cid != correlation_id:
+                    if active_cid != correlation_id or current_status != "PLANNING":
                         logger.warning(
-                            f"Stale synthesis output for correlation '{correlation_id}'; active is '{active_cid}'. Ignoring."
+                            "Rejecting synthesis completion for trip %s: active correlation/status fence failed (active=%s, status=%s).",
+                            real_trip_id,
+                            active_cid,
+                            current_status,
                         )
                         return None
-                    if (
-                        expected_version_number is not None
-                        and expected_version_number != current_lock
-                    ):
+                    if expected_version_number is None or int(
+                        expected_version_number
+                    ) != int(current_lock):
                         logger.warning(
-                            f"Expected version mismatch for trip '{real_trip_id}': expected {expected_version_number}, current is {current_lock}."
+                            "Rejecting stale synthesis completion for trip %s: expected lock version %s, current lock version %s.",
+                            real_trip_id,
+                            expected_version_number,
+                            current_lock,
                         )
+                        return None
                     # Compute Phase 4 status mapping
-                    if status and status in (
-                        "COMPLETED",
-                        "PARTIAL",
-                        "FAILED",
-                        "DRAFT",
-                        "PLANNING",
-                        "EDITING",
-                    ):
-                        final_status = status
-                    else:
-                        if flight_degraded or hotel_degraded or weather_degraded:
-                            final_status = "PARTIAL"
-                        else:
-                            final_status = "COMPLETED"
+                    final_status = (
+                        "PARTIAL"
+                        if flight_degraded or hotel_degraded or weather_degraded
+                        else "COMPLETED"
+                    )
                     # Update trips record
                     await cur.execute(
                         """
@@ -2032,6 +2075,27 @@ async def upsert_trip_result(
                                 json.dumps(meta),
                             ),
                         )
+                    # Rebalance every affected day after generated rows are merged with preserved manual rows.
+                    await cur.execute(
+                        "SELECT DISTINCT day_number FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s ORDER BY day_number;",
+                        (real_trip_id, tenant_id),
+                    )
+                    for (affected_day,) in await cur.fetchall():
+                        await cur.execute(
+                            "UPDATE itinerary_items SET sort_order = sort_order + 1000000 WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
+                            (real_trip_id, tenant_id, affected_day),
+                        )
+                        await cur.execute(
+                            """
+                            WITH ranked AS (
+                                SELECT item_id, ROW_NUMBER() OVER (ORDER BY sort_order, created_at, item_id) AS new_sort
+                                FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s
+                            )
+                            UPDATE itinerary_items i SET sort_order = ranked.new_sort, updated_at = NOW()
+                            FROM ranked WHERE i.item_id = ranked.item_id;
+                            """,
+                            (real_trip_id, tenant_id, affected_day),
+                        )
                     # Rule 9: Budget protection - update or insert budget entries
                     await cur.execute(
                         "SELECT entry_id, category, allocated_amount, actual_amount, notes FROM budget_entries WHERE trip_id = %s AND tenant_id = %s;",
@@ -2048,6 +2112,25 @@ async def upsert_trip_result(
                     }
                     for b_item in gen_budgets:
                         cat = b_item.get("category", "misc")
+                        if mode == "day":
+                            continue
+                        if mode == "section":
+                            budget_scope = {
+                                "flight": {"flight", "flights"},
+                                "flights": {"flight", "flights"},
+                                "hotel": {"hotel", "lodging"},
+                                "lodging": {"hotel", "lodging"},
+                                "accommodations": {"hotel", "lodging"},
+                                "activity": {"activity", "activities"},
+                                "activities": {"activity", "activities"},
+                                "meal": {"meal", "food"},
+                                "meals": {"meal", "food"},
+                                "food": {"meal", "food"},
+                                "transit": {"transit", "transport"},
+                                "transport": {"transit", "transport"},
+                            }.get(target_section.lower(), {target_section.lower()})
+                            if str(cat).lower() not in budget_scope:
+                                continue
                         alloc = float(b_item.get("allocated_amount", 0.0))
                         if cat in existing_budgets:
                             eb = existing_budgets[cat]
@@ -2107,20 +2190,22 @@ async def upsert_trip_result(
                     await db_create_trip_version(
                         tenant_id,
                         real_trip_id,
-                        "system:trip-store",
+                        user_id,
                         f"AI synthesis completed ({final_status})",
                         conn=conn,
                         source_kind="ai_generation",
                     )
                     # Update workflow attempts
                     await cur.execute(
-                        "UPDATE trip_workflow_attempts SET status = %s, completed_at = NOW(), updated_at = NOW() WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s;",
-                        (final_status, real_trip_id, correlation_id, tenant_id),
+                        "UPDATE trip_workflow_attempts SET status = %s, completed_at = NOW(), updated_at = NOW() WHERE correlation_id = %s AND trip_id = %s AND tenant_id = %s AND status IN ('QUEUED', 'RUNNING');",
+                        (final_status, correlation_id, real_trip_id, tenant_id),
                     )
                     # Record trip_event & outbox completion event
                     evt_id = f"evt_{uuid.uuid4().hex[:12]}"
                     payload_dict = {
                         "trip_id": real_trip_id,
+                        "tenant_id": tenant_id,
+                        "user_id": user_id,
                         "correlation_id": correlation_id,
                         "status": final_status,
                         "flight_degraded": flight_degraded,
@@ -2223,7 +2308,7 @@ async def db_can_access_trip(
                             "plan": {"editor", "co_owner", "admin", "owner"},
                             "cancel": {"co_owner", "admin", "owner"},
                             "share": {"co_owner", "admin", "owner"},
-                            "delete": {"owner", "admin"},
+                            "delete": {"co_owner", "owner", "admin"},
                             "archive": {"co_owner", "admin", "owner"},
                             "restore": {"co_owner", "admin", "owner"},
                         }
@@ -2283,10 +2368,7 @@ async def get_trip_by_id(
     replica: bool = False,
     include_deleted: bool = False,
 ) -> dict[str, Any] | None:
-    try:
-        pool = await init_db_pool()
-    except Exception:  # noqa: BLE001
-        pool = None
+    pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
@@ -2301,11 +2383,20 @@ async def get_trip_by_id(
                                last_failed_at, cancelled_at, archived_at, archived_from_status, deleted_at,
                                last_error_code, last_error_message, lock_version, updated_by, created_at, updated_at
                         FROM trips
-                        WHERE (correlation_id = %s OR trip_id = %s OR active_correlation_id = %s)
+                        WHERE (
+                            correlation_id = %s OR trip_id = %s OR active_correlation_id = %s
+                            OR EXISTS (
+                                SELECT 1 FROM trip_workflow_attempts a
+                                WHERE a.trip_id = trips.trip_id
+                                  AND a.tenant_id = trips.tenant_id
+                                  AND a.correlation_id = %s
+                            )
+                        )
                           AND tenant_id = %s
                           AND (deleted_at IS NULL OR %s = TRUE);
                         """,
                         (
+                            correlation_id,
                             correlation_id,
                             correlation_id,
                             correlation_id,
@@ -2569,41 +2660,16 @@ async def write_outbox(
     event_type: str,
     payload: dict[str, Any],
 ) -> str:
+    """Persist an outbox event only; durable trips are created by lifecycle APIs, never lazily here."""
+    if not tenant_id or not str(tenant_id).strip():
+        raise ValueError("write_outbox requires a non-empty tenant_id")
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
-                    p_data = payload.get("data")
-                    data_dict: dict[str, Any] = (
-                        p_data if isinstance(p_data, dict) else payload
-                    )
-                    user_id = (
-                        data_dict.get("user_id")
-                        or payload.get("subject")
-                        or payload.get("user_id")
-                        or "guest"
-                    )
-                    query = (
-                        data_dict.get("user_query") or payload.get("user_query") or ""
-                    )
-                    email = payload.get("email") or f"{user_id}@{tenant_id}.local"
                     await cur.execute(
-                        "INSERT INTO user_profiles (user_id, tenant_id, email, status) "
-                        "VALUES (%s, %s, %s, 'active') "
-                        "ON CONFLICT (user_id) DO NOTHING;",
-                        (user_id, tenant_id, email),
-                    )
-                    trip_id = f"trip_{correlation_id}"
-                    await cur.execute(
-                        "INSERT INTO trips (trip_id, tenant_id, user_id, correlation_id, user_query, status) "
-                        "VALUES (%s, %s, %s, %s, %s, 'PLANNING') "
-                        "ON CONFLICT (correlation_id) DO NOTHING;",
-                        (trip_id, tenant_id, user_id, correlation_id, query),
-                    )
-                    await cur.execute(
-                        "INSERT INTO outbox (tenant_id, correlation_id, stream_name, event_type, payload) "
-                        "VALUES (%s, %s, %s, %s, %s::jsonb);",
+                        "INSERT INTO outbox (tenant_id, correlation_id, stream_name, event_type, payload) VALUES (%s, %s, %s, %s, %s::jsonb) RETURNING id;",
                         (
                             tenant_id,
                             correlation_id,
@@ -2612,12 +2678,12 @@ async def write_outbox(
                             json.dumps(payload),
                         ),
                     )
-                logger.info(
-                    f"Outbox entry written for correlation_id '{correlation_id}'"
-                )
-                return correlation_id
+                    row = await cur.fetchone()
+                    return str(row[0])
+    memory_outbox_id = f"outbox:{uuid.uuid4().hex}"
     _in_memory_db["outbox"].append(
         {
+            "id": memory_outbox_id,
             "tenant_id": tenant_id,
             "correlation_id": correlation_id,
             "stream_name": stream_name,
@@ -2626,14 +2692,7 @@ async def write_outbox(
             "processed": False,
         }
     )
-    _in_memory_db["trips"][correlation_id] = {
-        "correlation_id": correlation_id,
-        "tenant_id": tenant_id,
-        "user_id": payload.get("user_id", "guest"),
-        "user_query": payload.get("user_query", ""),
-        "status": "PLANNING",
-    }
-    return correlation_id
+    return memory_outbox_id
 
 
 async def relay_outbox(event_bus: Any) -> int:
@@ -2654,12 +2713,21 @@ async def relay_outbox(event_bus: Any) -> int:
                             payload = json.loads(payload)
                         from services.common.schemas import CloudEvent
 
-                        ce = CloudEvent[Any](
-                            source="/services/outbox-relay",
-                            type=event_type,
-                            subject=cid,
-                            data=payload,
-                        )
+                        if isinstance(payload, dict) and all(
+                            key in payload
+                            for key in ("specversion", "id", "source", "type", "data")
+                        ):
+                            ce = CloudEvent[Any](**payload)
+                            if not ce.subject:
+                                ce.subject = cid
+                        else:
+                            ce = CloudEvent[Any](
+                                id=f"outbox:{outbox_id}",
+                                source="/services/outbox-relay",
+                                type=event_type,
+                                subject=cid,
+                                data=payload,
+                            )
                         await event_bus.publish(stream, ce)
                         await cur.execute(
                             "UPDATE outbox SET processed = TRUE, processed_at = NOW() WHERE id = %s;",
@@ -2671,12 +2739,24 @@ async def relay_outbox(event_bus: Any) -> int:
         if not item["processed"]:
             from services.common.schemas import CloudEvent
 
-            ce = CloudEvent[Any](
-                source="/services/outbox-relay",
-                type=item["event_type"],
-                subject=item["correlation_id"],
-                data=item["payload"],
-            )
+            payload = item["payload"]
+            if isinstance(payload, dict) and all(
+                key in payload
+                for key in ("specversion", "id", "source", "type", "data")
+            ):
+                ce = CloudEvent[Any](**payload)
+            else:
+                stable_id = (
+                    item.get("id")
+                    or f"outbox:{item['tenant_id']}:{item['correlation_id']}:{item['event_type']}"
+                )
+                ce = CloudEvent[Any](
+                    id=stable_id,
+                    source="/services/outbox-relay",
+                    type=item["event_type"],
+                    subject=item["correlation_id"],
+                    data=payload,
+                )
             await event_bus.publish(item["stream_name"], ce)
             item["processed"] = True
             relayed_count += 1
@@ -2856,44 +2936,48 @@ async def db_get_user_roles_for_org(
     roles = set()
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
-            await cur.execute(
-                "SELECT role FROM org_memberships WHERE user_id = %s AND org_id = %s;",
-                (user_id, org_id),
-            )
-            r = await cur.fetchone()
-            if r and r[0]:
-                roles.add(r[0])
-            await cur.execute(
-                "SELECT role, scope_type, scope_id FROM role_assignments WHERE user_id = %s;",
-                (user_id,),
-            )
-            rows = await cur.fetchall()
-            for role_name, scope_type, scope_id in rows:
-                if (
-                    scope_type == "platform"
-                    or scope_type == "organization"
-                    and scope_id == org_id
-                    or scope_type == "tenant"
-                    and (scope_id == tenant_id or not scope_id)
-                ):
-                    roles.add(role_name)
-            await cur.execute(
-                "SELECT roles FROM user_profiles WHERE user_id = %s;",
-                (user_id,),
-            )
-            prof = await cur.fetchone()
-            if prof and prof[0]:
-                prof_roles = (
-                    prof[0] if isinstance(prof[0], list) else json.loads(prof[0])
-                )
-                for pr in prof_roles:
-                    if pr.lower() in (
-                        "platform_owner",
-                        "platform_administrator",
-                        "admin",
-                    ):
-                        roles.add(pr)
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT role FROM org_memberships WHERE user_id = %s AND org_id = %s;",
+                        (user_id, org_id),
+                    )
+                    r = await cur.fetchone()
+                    if r and r[0]:
+                        roles.add(r[0])
+                    await cur.execute(
+                        "SELECT role, scope_type, scope_id FROM role_assignments WHERE user_id = %s;",
+                        (user_id,),
+                    )
+                    rows = await cur.fetchall()
+                    for role_name, scope_type, scope_id in rows:
+                        if (
+                            scope_type == "platform"
+                            or scope_type == "organization"
+                            and scope_id == org_id
+                            or scope_type == "tenant"
+                            and (scope_id == tenant_id or not scope_id)
+                        ):
+                            roles.add(role_name)
+                    await cur.execute(
+                        "SELECT roles FROM user_profiles WHERE user_id = %s;",
+                        (user_id,),
+                    )
+                    prof = await cur.fetchone()
+                    if prof and prof[0]:
+                        prof_roles = (
+                            prof[0]
+                            if isinstance(prof[0], list)
+                            else json.loads(prof[0])
+                        )
+                        for pr in prof_roles:
+                            if pr.lower() in (
+                                "platform_owner",
+                                "platform_administrator",
+                                "admin",
+                            ):
+                                roles.add(pr)
     else:
         for om in _in_memory_db.get("org_memberships", []):
             if om.get("user_id") == user_id and om.get("org_id") == org_id:
@@ -2922,7 +3006,7 @@ async def db_create_domain_challenge(domain: str, org_id: str) -> str:
     token = f"txt-verify-{secrets.token_hex(16)}"
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO verified_domains (org_id, domain, verification_token, verified) "
                 "VALUES (%s, %s, %s, FALSE) "
@@ -2947,7 +3031,7 @@ async def db_verify_domain(
         return False
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.transaction(), conn.cursor() as cur:
             if verification_token:
                 await cur.execute(
                     "SELECT verification_token FROM verified_domains WHERE domain = %s AND org_id = %s;",
@@ -2997,7 +3081,7 @@ async def db_is_domain_verified(domain: str, org_id: str) -> bool:
     domain_clean = domain.lower().strip()
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT verified FROM verified_domains WHERE domain = %s AND org_id = %s;",
                 (domain_clean, org_id),
@@ -3017,7 +3101,7 @@ async def db_save_mfa_factor(
 ) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO user_mfa_factors (user_id, secret_encrypted, backup_codes_encrypted, mfa_type, enabled, updated_at) "
                 "VALUES (%s, %s, %s, %s, %s, NOW()) "
@@ -3038,7 +3122,7 @@ async def db_save_mfa_factor(
 async def db_get_mfa_factor(user_id: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT user_id, secret_encrypted, backup_codes_encrypted, mfa_type, enabled "
                 "FROM user_mfa_factors WHERE user_id = %s;",
@@ -3060,7 +3144,7 @@ async def db_get_mfa_factor(user_id: str) -> dict[str, Any] | None:
 async def db_delete_mfa_factor(user_id: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 "DELETE FROM user_mfa_factors WHERE user_id = %s;", (user_id,)
             )
@@ -3073,7 +3157,7 @@ async def db_save_cancellation_token(
 ) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 "INSERT INTO deletion_cancellation_tokens (token_hash, user_id, expires_at) "
                 "VALUES (%s, %s, %s) ON CONFLICT (token_hash) DO NOTHING;",
@@ -3089,7 +3173,7 @@ async def db_save_cancellation_token(
 async def db_get_cancellation_token(token_hash: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT token_hash, user_id, expires_at FROM deletion_cancellation_tokens WHERE token_hash = %s;",
                 (token_hash,),
@@ -3104,7 +3188,7 @@ async def db_get_cancellation_token(token_hash: str) -> dict[str, Any] | None:
 async def db_delete_cancellation_token(token_hash: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 "DELETE FROM deletion_cancellation_tokens WHERE token_hash = %s;",
                 (token_hash,),
@@ -3116,7 +3200,7 @@ async def db_delete_cancellation_token(token_hash: str) -> None:
 async def db_list_scim_tokens(org_id: str) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT token_id, org_id, created_at FROM scim_tokens WHERE org_id = %s ORDER BY created_at DESC;",
                 (org_id,),
@@ -3136,12 +3220,11 @@ async def db_list_scim_tokens(org_id: str) -> list[dict[str, Any]]:
 async def db_delete_scim_token(token_id: str, org_id: str) -> bool:
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn, conn.cursor() as cur:
+        async with get_admin_conn() as conn, conn.cursor() as cur:
             await cur.execute(
                 "DELETE FROM scim_tokens WHERE token_id = %s AND org_id = %s;",
                 (token_id, org_id),
             )
-            await conn.commit()
             return cur.rowcount > 0
     scim_toks = _in_memory_db.get("scim_tokens", {})
     if token_id in scim_toks and scim_toks[token_id].get("org_id") == org_id:
@@ -3372,6 +3455,11 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
     booking_ref = item_dict.get("booking_reference")
     user_id = item_dict.get("user_id", "unknown")
     meta = item_dict.get("metadata") or {}
+    expected_lock_version = item_dict.get("expected_lock_version")
+    if expected_lock_version is None:
+        raise ValueError(
+            "expected_lock_version is required for itinerary item creation"
+        )
     if "edit" not in meta:
         meta["edit"] = {
             "is_user_edited": True,
@@ -3387,27 +3475,45 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT trip_id FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        "SELECT trip_id, status, lock_version FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
                         (trip_id, trip_id, tenant_id),
                     )
                     t_row = await cur.fetchone()
-                    real_trip_id = t_row[0] if t_row else trip_id
-                    if sort_order <= 0:
-                        await cur.execute(
-                            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
-                            (real_trip_id, tenant_id, day_number),
+                    if not t_row:
+                        raise KeyError(f"Trip '{trip_id}' not found")
+                    if t_row[1] in ("PLANNING", "EDITING", "ARCHIVED"):
+                        raise TripStateConflictError(
+                            f"Trip cannot be edited while in state '{t_row[1]}'"
                         )
-                        sort_order = (await cur.fetchone())[0]
+                    if int(t_row[2]) != int(expected_lock_version):
+                        raise TripStateConflictError(
+                            f"Lock version conflict: expected {expected_lock_version}, current is {t_row[2]}"
+                        )
+                    real_trip_id = t_row[0]
+                    await cur.execute(
+                        "SELECT COUNT(*) FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
+                        (real_trip_id, tenant_id, day_number),
+                    )
+                    day_count = int((await cur.fetchone())[0])
+                    if sort_order <= 0:
+                        sort_order = day_count + 1
+                    if sort_order > day_count + 1:
+                        raise ValueError(
+                            "sort_order cannot exceed the day's item count plus one"
+                        )
+                    await cur.execute(
+                        "UPDATE itinerary_items SET sort_order = sort_order + 1000000 WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
+                        (real_trip_id, tenant_id, day_number),
+                    )
                     await cur.execute(
                         "INSERT INTO itinerary_items (item_id, trip_id, tenant_id, day_number, sort_order, title, description, "
                         "category, start_time, end_time, location_name, latitude, longitude, estimated_cost, currency, booking_reference, metadata) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb);",
+                        "VALUES (%s, %s, %s, %s, -1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb);",
                         (
                             item_id,
                             real_trip_id,
                             tenant_id,
                             day_number,
-                            sort_order,
                             title,
                             description,
                             category,
@@ -3421,6 +3527,33 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
                             booking_ref,
                             metadata,
                         ),
+                    )
+                    await cur.execute(
+                        """
+                        WITH desired AS (
+                            SELECT item_id,
+                                CASE WHEN item_id = %s THEN %s
+                                     ELSE (sort_order - 1000000) + CASE WHEN (sort_order - 1000000) >= %s THEN 1 ELSE 0 END
+                                END AS desired_order
+                            FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s
+                        ), ranked AS (
+                            SELECT item_id, ROW_NUMBER() OVER (ORDER BY desired_order, item_id) AS new_sort FROM desired
+                        )
+                        UPDATE itinerary_items i SET sort_order = ranked.new_sort, updated_at = NOW()
+                        FROM ranked WHERE i.item_id = ranked.item_id;
+                        """,
+                        (
+                            item_id,
+                            sort_order,
+                            sort_order,
+                            real_trip_id,
+                            tenant_id,
+                            day_number,
+                        ),
+                    )
+                    await cur.execute(
+                        "UPDATE trips SET lock_version = lock_version + 1, updated_at = NOW(), updated_by = %s WHERE trip_id = %s AND tenant_id = %s;",
+                        (user_id, real_trip_id, tenant_id),
                     )
                     await db_create_trip_version(
                         tenant_id,
@@ -3497,6 +3630,17 @@ async def db_add_budget_entry(entry_dict: dict[str, Any]) -> str:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
+                        "SELECT trip_id, status FROM trips WHERE trip_id = %s AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
+                        (trip_id, tenant_id),
+                    )
+                    budget_parent = await cur.fetchone()
+                    if not budget_parent:
+                        raise KeyError(f"Trip '{trip_id}' not found")
+                    if budget_parent[1] in ("PLANNING", "EDITING", "ARCHIVED"):
+                        raise TripStateConflictError(
+                            f"Trip cannot be edited while in state '{budget_parent[1]}'"
+                        )
+                    await cur.execute(
                         "INSERT INTO budget_entries (entry_id, trip_id, tenant_id, category, allocated_amount, actual_amount, currency, notes) "
                         "VALUES (%s, %s, %s, %s, %s, %s, %s, %s);",
                         (
@@ -3509,6 +3653,17 @@ async def db_add_budget_entry(entry_dict: dict[str, Any]) -> str:
                             currency,
                             notes,
                         ),
+                    )
+                    await cur.execute(
+                        "UPDATE trips SET lock_version = lock_version + 1, updated_at = NOW(), updated_by = %s WHERE trip_id = %s AND tenant_id = %s;",
+                        (entry_dict.get("user_id", "user"), trip_id, tenant_id),
+                    )
+                    await db_create_trip_version(
+                        tenant_id,
+                        trip_id,
+                        entry_dict.get("user_id", "user"),
+                        f"Added budget entry '{category}'",
+                        conn=conn,
                     )
                 return entry_id
     entry_dict["entry_id"] = entry_id
@@ -3762,8 +3917,6 @@ async def db_get_trip_version(
 
 _ITINERARY_UPDATABLE_COLS = frozenset(
     {
-        "day_number",
-        "sort_order",
         "title",
         "description",
         "category",
@@ -3782,21 +3935,44 @@ _ITINERARY_UPDATABLE_COLS = frozenset(
 
 async def db_update_itinerary_item(
     item_id: str,
+    tenant_id: str,
+    trip_id: str,
     updates: dict[str, Any] | None = None,
-    tenant_id: str = "default",
-    trip_id: str | None = None,
     user_id: str | None = None,
     patch_dict: dict[str, Any] | None = None,
+    expected_lock_version: int | None = None,
 ) -> bool:
     effective_updates = patch_dict if patch_dict is not None else (updates or {})
+    if expected_lock_version is None:
+        raise ValueError("expected_lock_version is required for itinerary item updates")
+    if {"day_number", "sort_order"}.intersection(effective_updates):
+        raise ValueError(
+            "Use the dedicated move/reorder operations to change day_number or sort_order"
+        )
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT trip_id, day_number FROM itinerary_items WHERE item_id = %s AND tenant_id = %s;",
-                        (item_id, tenant_id),
+                        "SELECT trip_id, status, lock_version FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
+                        (trip_id, trip_id, tenant_id),
+                    )
+                    parent = await cur.fetchone()
+                    if not parent:
+                        raise KeyError(f"Trip '{trip_id}' not found")
+                    if parent[1] in ("PLANNING", "EDITING", "ARCHIVED"):
+                        raise TripStateConflictError(
+                            f"Trip cannot be edited while in state '{parent[1]}'"
+                        )
+                    if int(parent[2]) != int(expected_lock_version):
+                        raise TripStateConflictError(
+                            f"Lock version conflict: expected {expected_lock_version}, current is {parent[2]}"
+                        )
+                    expected_trip_id = parent[0]
+                    await cur.execute(
+                        "SELECT trip_id, day_number FROM itinerary_items WHERE item_id = %s AND tenant_id = %s AND trip_id = %s FOR UPDATE;",
+                        (item_id, tenant_id, expected_trip_id),
                     )
                     item_row = await cur.fetchone()
                     if not item_row:
@@ -3854,6 +4030,10 @@ async def db_update_itinerary_item(
                     await cur.execute(query, tuple(params))
                     updated = cur.rowcount > 0
                     if updated:
+                        await cur.execute(
+                            "UPDATE trips SET lock_version = lock_version + 1, updated_at = NOW(), updated_by = %s WHERE trip_id = %s AND tenant_id = %s AND deleted_at IS NULL;",
+                            (user_id or "user", real_trip_id, tenant_id),
+                        )
                         await db_create_trip_version(
                             tenant_id,
                             real_trip_id,
@@ -3878,19 +4058,49 @@ async def db_update_itinerary_item(
 
 async def db_delete_itinerary_item(
     item_id: str,
-    tenant_id: str = "default",
-    trip_id: str | None = None,
+    tenant_id: str,
+    trip_id: str,
     user_id: str | None = None,
+    expected_lock_version: int | None = None,
 ) -> bool:
+    if expected_lock_version is None:
+        raise ValueError(
+            "expected_lock_version is required for itinerary item deletion"
+        )
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
-                    await cur.execute(
-                        "SELECT trip_id, day_number FROM itinerary_items WHERE item_id = %s AND tenant_id = %s;",
-                        (item_id, tenant_id),
-                    )
+                    if trip_id:
+                        await cur.execute(
+                            "SELECT trip_id, status, lock_version FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
+                            (trip_id, trip_id, tenant_id),
+                        )
+                        parent = await cur.fetchone()
+                        if not parent:
+                            raise KeyError(f"Trip '{trip_id}' not found")
+                        if parent[1] in ("PLANNING", "EDITING", "ARCHIVED"):
+                            raise TripStateConflictError(
+                                f"Trip cannot be edited while in state '{parent[1]}'"
+                            )
+                        if int(parent[2]) != int(expected_lock_version):
+                            raise TripStateConflictError(
+                                f"Lock version conflict: expected {expected_lock_version}, current is {parent[2]}"
+                            )
+                        expected_trip_id = parent[0]
+                    else:
+                        expected_trip_id = None
+                    if expected_trip_id is not None:
+                        await cur.execute(
+                            "SELECT trip_id, day_number FROM itinerary_items WHERE item_id = %s AND tenant_id = %s AND trip_id = %s FOR UPDATE;",
+                            (item_id, tenant_id, expected_trip_id),
+                        )
+                    else:
+                        await cur.execute(
+                            "SELECT trip_id, day_number FROM itinerary_items WHERE item_id = %s AND tenant_id = %s FOR UPDATE;",
+                            (item_id, tenant_id),
+                        )
                     row = await cur.fetchone()
                     if not row:
                         return False
@@ -3901,11 +4111,15 @@ async def db_delete_itinerary_item(
                     )
                     deleted = cur.rowcount > 0
                     if deleted:
-                        # Rebalance sort order on remaining items
+                        # Move existing values out of the target range before assigning 1..N.
+                        await cur.execute(
+                            "UPDATE itinerary_items SET sort_order = sort_order + 1000000 WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
+                            (real_trip_id, tenant_id, day_num),
+                        )
                         await cur.execute(
                             """
                             WITH reordered AS (
-                                SELECT item_id, ROW_NUMBER() OVER (ORDER BY sort_order, created_at) AS new_sort
+                                SELECT item_id, ROW_NUMBER() OVER (ORDER BY sort_order, created_at, item_id) AS new_sort
                                 FROM itinerary_items
                                 WHERE trip_id = %s AND tenant_id = %s AND day_number = %s
                             )
@@ -3915,6 +4129,10 @@ async def db_delete_itinerary_item(
                             WHERE i.item_id = r.item_id;
                             """,
                             (real_trip_id, tenant_id, day_num),
+                        )
+                        await cur.execute(
+                            "UPDATE trips SET lock_version = lock_version + 1, updated_at = NOW(), updated_by = %s WHERE trip_id = %s AND tenant_id = %s AND deleted_at IS NULL;",
+                            (user_id or "user", real_trip_id, tenant_id),
                         )
                         await db_create_trip_version(
                             tenant_id,
@@ -3953,35 +4171,69 @@ async def db_update_budget_entry(
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
-                set_clauses: list[Any] = []
-                params = []
-                for k, v in effective_updates.items():
-                    if k not in _BUDGET_UPDATABLE_COLS:
-                        continue
-                    col_ident = psycopg_sql.Identifier(k) if psycopg_sql else k
-                    set_clauses.append(
-                        psycopg_sql.SQL("{} = %s").format(col_ident)
-                        if psycopg_sql
-                        else f"{k} = %s"
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT trip_id FROM budget_entries WHERE entry_id = %s AND tenant_id = %s FOR UPDATE;",
+                        (entry_id, tenant_id),
                     )
-                    params.append(v)
-                if not set_clauses:
-                    return False
-                query: Any
-                if psycopg_sql:
-                    set_clauses.append(psycopg_sql.SQL("updated_at = NOW()"))
-                    query = psycopg_sql.SQL(
-                        "UPDATE budget_entries SET {} WHERE entry_id = %s;"
-                    ).format(psycopg_sql.SQL(", ").join(set_clauses))
-                else:
-                    set_clauses.append("updated_at = NOW()")
-                    query = f"UPDATE budget_entries SET {', '.join(set_clauses)} WHERE entry_id = %s;"
-                params.append(entry_id)
-                async with conn.cursor() as cur:
+                    row = await cur.fetchone()
+                    if not row:
+                        return False
+                    real_trip_id = row[0]
+                    await cur.execute(
+                        "SELECT trip_id, status FROM trips WHERE trip_id = %s AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
+                        (real_trip_id, tenant_id),
+                    )
+                    budget_parent = await cur.fetchone()
+                    if not budget_parent:
+                        return False
+                    if budget_parent[1] in ("PLANNING", "EDITING", "ARCHIVED"):
+                        raise TripStateConflictError(
+                            f"Trip cannot be edited while in state '{budget_parent[1]}'"
+                        )
+                    set_clauses: list[Any] = []
+                    params: list[Any] = []
+                    for k, v in effective_updates.items():
+                        if k not in _BUDGET_UPDATABLE_COLS:
+                            continue
+                        col_ident = psycopg_sql.Identifier(k) if psycopg_sql else k
+                        set_clauses.append(
+                            psycopg_sql.SQL("{} = %s").format(col_ident)
+                            if psycopg_sql
+                            else f"{k} = %s"
+                        )
+                        params.append(v)
+                    if not set_clauses:
+                        return False
+                    if psycopg_sql:
+                        set_clauses.append(psycopg_sql.SQL("updated_at = NOW()"))
+                        query = psycopg_sql.SQL(
+                            "UPDATE budget_entries SET {} WHERE entry_id = %s AND tenant_id = %s"
+                        ).format(psycopg_sql.SQL(", ").join(set_clauses))
+                    else:
+                        set_clauses.append("updated_at = NOW()")
+                        query = f"UPDATE budget_entries SET {', '.join(set_clauses)} WHERE entry_id = %s AND tenant_id = %s"
+                    params.extend([entry_id, tenant_id])
                     await cur.execute(query, tuple(params))
-                    return cur.rowcount > 0
+                    if cur.rowcount:
+                        await cur.execute(
+                            "UPDATE trips SET lock_version = lock_version + 1, updated_at = NOW() WHERE trip_id = %s AND tenant_id = %s;",
+                            (real_trip_id, tenant_id),
+                        )
+                        await db_create_trip_version(
+                            tenant_id,
+                            real_trip_id,
+                            "user",
+                            f"Updated budget entry '{entry_id}'",
+                            conn=conn,
+                        )
+                        return True
+                    return False
     for entry in _in_memory_db["budget_entries"]:
-        if entry.get("entry_id") == entry_id:
+        if (
+            entry.get("entry_id") == entry_id
+            and entry.get("tenant_id", "default") == tenant_id
+        ):
             entry.update(
                 {
                     k: v
@@ -4001,12 +4253,49 @@ async def db_delete_budget_entry(entry_id: str, tenant_id: str = "default") -> b
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "DELETE FROM budget_entries WHERE entry_id = %s;", (entry_id,)
+                        "SELECT trip_id FROM budget_entries WHERE entry_id = %s AND tenant_id = %s FOR UPDATE;",
+                        (entry_id, tenant_id),
                     )
-                    return cur.rowcount > 0
+                    row = await cur.fetchone()
+                    if not row:
+                        return False
+                    real_trip_id = row[0]
+                    await cur.execute(
+                        "SELECT trip_id, status FROM trips WHERE trip_id = %s AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
+                        (real_trip_id, tenant_id),
+                    )
+                    budget_parent = await cur.fetchone()
+                    if not budget_parent:
+                        return False
+                    if budget_parent[1] in ("PLANNING", "EDITING", "ARCHIVED"):
+                        raise TripStateConflictError(
+                            f"Trip cannot be edited while in state '{budget_parent[1]}'"
+                        )
+                    await cur.execute(
+                        "DELETE FROM budget_entries WHERE entry_id = %s AND tenant_id = %s;",
+                        (entry_id, tenant_id),
+                    )
+                    if cur.rowcount:
+                        await cur.execute(
+                            "UPDATE trips SET lock_version = lock_version + 1, updated_at = NOW() WHERE trip_id = %s AND tenant_id = %s;",
+                            (real_trip_id, tenant_id),
+                        )
+                        await db_create_trip_version(
+                            tenant_id,
+                            real_trip_id,
+                            "user",
+                            f"Deleted budget entry '{entry_id}'",
+                            conn=conn,
+                        )
+                        return True
+                    return False
     before = len(_in_memory_db["budget_entries"])
     _in_memory_db["budget_entries"] = [
-        b for b in _in_memory_db["budget_entries"] if b.get("entry_id") != entry_id
+        b
+        for b in _in_memory_db["budget_entries"]
+        if not (
+            b.get("entry_id") == entry_id and b.get("tenant_id", "default") == tenant_id
+        )
     ]
     return len(_in_memory_db["budget_entries"]) < before
 
@@ -4250,14 +4539,20 @@ async def db_purge_expired_outbox(
     days: int = 7, dry_run: bool = False, batch_size: int = 1000
 ) -> int:
     """Purges processed outbox records older than retention threshold across all tenants in bounded batches."""
-    pool = await init_db_pool()
+    if days < 0 or batch_size < 1:
+        raise ValueError(
+            "Retention days must be non-negative and batch_size must be positive"
+        )
+    pool = await init_db_pool(service_name="trip_store")
     if pool is not None:
         if dry_run:
-            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+            async with get_admin_conn(
+                service_name="trip_store", statement_timeout_ms=60000
+            ) as conn:
                 if conn:
                     async with conn.cursor() as cur:
                         await cur.execute(
-                            "SELECT COUNT(*) FROM outbox WHERE processed = TRUE AND processed_at < NOW() - (%s || ' days')::INTERVAL;",
+                            "SELECT COUNT(*) FROM outbox WHERE processed = TRUE AND processed_at < NOW() - (%s * INTERVAL '1 day');",
                             (days,),
                         )
                         row = await cur.fetchone()
@@ -4271,7 +4566,7 @@ async def db_purge_expired_outbox(
                     await cur.execute(
                         "WITH del AS ("
                         "  SELECT id FROM outbox "
-                        "  WHERE processed = TRUE AND processed_at < NOW() - (%s || ' days')::INTERVAL "
+                        "  WHERE processed = TRUE AND processed_at < NOW() - (%s * INTERVAL '1 day') "
                         "  LIMIT %s"
                         ") DELETE FROM outbox WHERE id IN (SELECT id FROM del);",
                         (days, batch_size),
@@ -4302,28 +4597,36 @@ async def db_purge_expired_trip_events(
     days: int = 90, dry_run: bool = False, batch_size: int = 1000
 ) -> int:
     """Purges transient audit trip_events records older than retention threshold across all tenants in bounded batches."""
-    pool = await init_db_pool()
+    if days < 0 or batch_size < 1:
+        raise ValueError(
+            "Retention days must be non-negative and batch_size must be positive"
+        )
+    pool = await init_db_pool(service_name="trip_store")
     if pool is not None:
         if dry_run:
-            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+            async with get_admin_conn(
+                service_name="trip_store", statement_timeout_ms=60000
+            ) as conn:
                 if conn:
                     async with conn.cursor() as cur:
                         await cur.execute(
-                            "SELECT COUNT(*) FROM trip_events WHERE created_at < NOW() - (%s || ' days')::INTERVAL;",
+                            "SELECT COUNT(*) FROM trip_events WHERE created_at < NOW() - (%s * INTERVAL '1 day');",
                             (days,),
                         )
                         row = await cur.fetchone()
                         return row[0] if row else 0
         total_deleted = 0
         while True:
-            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+            async with get_admin_conn(
+                service_name="trip_store", statement_timeout_ms=60000
+            ) as conn:
                 if not conn:
                     break
                 async with conn.cursor() as cur:
                     await cur.execute(
                         "WITH del AS ("
                         "  SELECT id FROM trip_events "
-                        "  WHERE created_at < NOW() - (%s || ' days')::INTERVAL "
+                        "  WHERE created_at < NOW() - (%s * INTERVAL '1 day') "
                         "  LIMIT %s"
                         ") DELETE FROM trip_events WHERE id IN (SELECT id FROM del);",
                         (days, batch_size),
@@ -4349,48 +4652,104 @@ async def db_purge_expired_trip_events(
 async def db_archive_expired_trips(
     active_years: int = 2, dry_run: bool = False, batch_size: int = 1000
 ) -> int:
-    """Transitions completed trips older than active threshold to ARCHIVED status across all tenants in bounded batches."""
-    pool = await init_db_pool()
+    """Archive old completed/partial trips through the lifecycle CAS and audit path."""
+    if active_years < 0 or batch_size < 1:
+        raise ValueError(
+            "Retention years must be non-negative and batch_size must be positive"
+        )
+    pool = await init_db_pool(service_name="trip_store")
     if pool is not None:
         if dry_run:
-            async with get_admin_conn(statement_timeout_ms=60000) as conn:
-                if conn:
-                    async with conn.cursor() as cur:
-                        await cur.execute(
-                            "SELECT COUNT(*) FROM trips WHERE status IN ('COMPLETED', 'PARTIAL', 'DONE') AND updated_at < NOW() - (%s || ' years')::INTERVAL;",
-                            (active_years,),
-                        )
-                        row = await cur.fetchone()
-                        return row[0] if row else 0
-        total_archived = 0
-        while True:
-            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+            async with get_admin_conn(
+                service_name="trip_store", statement_timeout_ms=60000
+            ) as conn:
                 if not conn:
-                    break
+                    raise ServiceUnavailableError(
+                        "Admin database connection unavailable for retention dry-run"
+                    )
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "WITH upd AS ("
-                        "  SELECT trip_id FROM trips "
-                        "  WHERE status IN ('COMPLETED', 'PARTIAL', 'DONE') AND updated_at < NOW() - (%s || ' years')::INTERVAL "
-                        "  LIMIT %s"
-                        ") UPDATE trips SET status = 'ARCHIVED', archived_at = NOW(), updated_at = NOW() "
-                        "WHERE trip_id IN (SELECT trip_id FROM upd);",
+                        "SELECT COUNT(*) FROM trips WHERE status IN ('COMPLETED', 'PARTIAL') AND deleted_at IS NULL AND updated_at < NOW() - (%s * INTERVAL '1 year');",
+                        (active_years,),
+                    )
+                    row = await cur.fetchone()
+                    return row[0] if row else 0
+        total_archived = 0
+        while True:
+            batch_archived = 0
+            async with get_admin_conn(
+                service_name="trip_store", statement_timeout_ms=60000
+            ) as conn:
+                if not conn:
+                    raise ServiceUnavailableError(
+                        "Admin database connection unavailable for retention archive"
+                    )
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        """
+                        SELECT trip_id, tenant_id, status, correlation_id
+                        FROM trips
+                        WHERE status IN ('COMPLETED', 'PARTIAL')
+                          AND deleted_at IS NULL
+                          AND updated_at < NOW() - (%s * INTERVAL '1 year')
+                        ORDER BY updated_at ASC
+                        LIMIT %s
+                        FOR UPDATE SKIP LOCKED;
+                        """,
                         (active_years, batch_size),
                     )
-                    updated = cur.rowcount
-                    total_archived += updated
-                    if updated < batch_size:
-                        break
+                    candidates = await cur.fetchall()
+                    for (
+                        real_trip_id,
+                        tenant_id,
+                        prior_status,
+                        correlation_id,
+                    ) in candidates:
+                        await cur.execute(
+                            "SELECT set_tenant_context(%s);", (tenant_id,)
+                        )
+                        try:
+                            await transition_trip(
+                                tenant_id=tenant_id,
+                                trip_id=real_trip_id,
+                                expected_status=[prior_status],
+                                new_status="ARCHIVED",
+                                actor_user_id="system:retention",
+                                correlation_id=correlation_id,
+                                event_type="com.travelbrain.trip.archived.v1",
+                                event_payload={
+                                    "trip_id": real_trip_id,
+                                    "tenant_id": tenant_id,
+                                    "previous_status": prior_status,
+                                    "reason": "retention_policy",
+                                },
+                                conn=conn,
+                                outbox_stream="stream:travel:trip:events",
+                                outbox_event_type="com.travelbrain.trip.archived.v1",
+                                version_summary="Archived by retention policy",
+                                version_source_kind="retention_archive",
+                            )
+                            batch_archived += 1
+                        except TripStateConflictError:
+                            # Concurrent user action won the row-level CAS; leave it untouched.
+                            continue
+            total_archived += batch_archived
+            if len(candidates) < batch_size:
+                break
         return total_archived
     cutoff = datetime.now(UTC) - timedelta(days=active_years * 365)
     archived_count = 0
     for trip in _in_memory_db["trips"].values():
-        if trip.get("status") in ("COMPLETED", "PARTIAL", "DONE"):
+        if trip.get("status") in ("COMPLETED", "PARTIAL") and not trip.get(
+            "deleted_at"
+        ):
             upd = trip.get("updated_at") or trip.get("created_at")
             if upd and str(upd) < cutoff.isoformat():
                 if not dry_run:
+                    trip["archived_from_status"] = trip.get("status")
                     trip["status"] = "ARCHIVED"
                     trip["archived_at"] = datetime.now(UTC).isoformat()
+                    trip["lock_version"] = trip.get("lock_version", 0) + 1
                 archived_count += 1
     return archived_count
 
@@ -4406,7 +4765,9 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
     pool = await init_db_pool()
     cleaned_count = 0
     if pool is not None:
-        async with get_admin_conn(statement_timeout_ms=60000) as conn:
+        async with get_admin_conn(
+            service_name="trip_store", statement_timeout_ms=60000
+        ) as conn:
             if not conn:
                 return 0
             async with conn.cursor() as cur:
@@ -4420,7 +4781,9 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
         for r in rows:
             uid, _tid, _email = r[0], r[1], r[2]
             anon_dict = anonymize_user_profile_data({"user_id": uid})
-            async with get_admin_conn(statement_timeout_ms=60000) as conn:
+            async with get_admin_conn(
+                service_name="trip_store", statement_timeout_ms=60000
+            ) as conn:
                 if not conn:
                     continue
                 async with conn.cursor() as cur:
@@ -4589,7 +4952,7 @@ async def transition_trip(
         for s in source_states
         if target_new_status not in ALLOWED_TRIP_TRANSITIONS.get(s, set())
     ]
-    if len(invalid_sources) == len(source_states):
+    if invalid_sources:
         raise ValueError(
             f"Invalid trip transition from {source_states} to '{target_new_status}'"
         )
@@ -4608,6 +4971,7 @@ async def transition_trip(
                         updated_at = NOW(),
                         updated_by = %s,
                         lock_version = lock_version + 1,
+                        planning_attempt_count = CASE WHEN %s = 'PLANNING' THEN planning_attempt_count + 1 ELSE planning_attempt_count END,
                         active_correlation_id = CASE
                             WHEN %s = 'PLANNING' THEN COALESCE(%s, active_correlation_id)
                             WHEN %s IN ('COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED') THEN NULL
@@ -4634,6 +4998,7 @@ async def transition_trip(
                     (
                         target_new_status,
                         target_actor,
+                        target_new_status,
                         target_new_status,
                         target_correlation_id,
                         target_new_status,
@@ -4817,7 +5182,7 @@ async def db_create_draft_trip(
                             tenant_id,
                             user_id,
                             cid,
-                            cid,
+                            None,
                             user_query,
                             title,
                             destination,
@@ -4834,7 +5199,7 @@ async def db_create_draft_trip(
                         "tenant_id": row[1],
                         "user_id": row[2],
                         "correlation_id": row[3],
-                        "active_correlation_id": row[3],
+                        "active_correlation_id": None,
                         "title": title,
                         "user_query": user_query,
                         "destination": destination,
@@ -4911,7 +5276,7 @@ async def db_create_draft_trip(
         "tenant_id": tenant_id,
         "user_id": user_id,
         "correlation_id": cid,
-        "active_correlation_id": cid,
+        "active_correlation_id": None,
         "title": title,
         "user_query": user_query,
         "destination": destination,
@@ -4955,12 +5320,19 @@ async def db_start_trip_planning(
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
+                    # Serialize requests sharing a tenant-scoped idempotency key.
+                    await cur.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0));",
+                        (f"{tenant_id}:{idem_key}",),
+                    )
                     # 1. Idempotency Gate (Finding F-03 & F-11)
                     await cur.execute(
                         """
-                        SELECT attempt_id, trip_id, correlation_id, status, attempt_number
-                        FROM trip_workflow_attempts
-                        WHERE tenant_id = %s AND idempotency_key = %s;
+                        SELECT a.attempt_id, a.trip_id, a.correlation_id, a.status, a.attempt_number,
+                               t.status, t.lock_version
+                        FROM trip_workflow_attempts a
+                        JOIN trips t ON t.trip_id = a.trip_id AND t.tenant_id = a.tenant_id
+                        WHERE a.tenant_id = %s AND a.idempotency_key = %s;
                         """,
                         (tenant_id, idem_key),
                     )
@@ -4969,11 +5341,12 @@ async def db_start_trip_planning(
                         return {
                             "trip_id": existing_attempt[1],
                             "correlation_id": existing_attempt[2],
-                            "status": "PLANNING",
+                            "status": existing_attempt[5],
+                            "attempt_status": existing_attempt[3],
                             "attempt_id": existing_attempt[0],
                             "idempotency_key": idem_key,
                             "planning_attempt_count": existing_attempt[4],
-                            "lock_version": 1,
+                            "lock_version": existing_attempt[6],
                         }
                     # 2. Lock trip row and retrieve metadata
                     await cur.execute(
@@ -4991,6 +5364,30 @@ async def db_start_trip_planning(
                         raise TripStateConflictError(
                             f"Cannot plan trip '{trip_id}': trip not found, soft-deleted, or not in plan-eligible status"
                         )
+                    # Recheck idempotency after acquiring the trip row lock. A concurrent
+                    # request may have committed the same key while this request waited.
+                    await cur.execute(
+                        """
+                        SELECT a.attempt_id, a.trip_id, a.correlation_id, a.status, a.attempt_number,
+                               t.status, t.lock_version
+                        FROM trip_workflow_attempts a
+                        JOIN trips t ON t.trip_id = a.trip_id AND t.tenant_id = a.tenant_id
+                        WHERE a.tenant_id = %s AND a.idempotency_key = %s;
+                        """,
+                        (tenant_id, idem_key),
+                    )
+                    existing_attempt = await cur.fetchone()
+                    if existing_attempt:
+                        return {
+                            "trip_id": existing_attempt[1],
+                            "correlation_id": existing_attempt[2],
+                            "status": existing_attempt[5],
+                            "attempt_status": existing_attempt[3],
+                            "attempt_id": existing_attempt[0],
+                            "idempotency_key": idem_key,
+                            "planning_attempt_count": existing_attempt[4],
+                            "lock_version": existing_attempt[6],
+                        }
                     real_trip_id = t_row[0]
                     existing_query = t_row[2]
                     attempt_count = (t_row[4] or 0) + 1
@@ -5040,7 +5437,6 @@ async def db_start_trip_planning(
                             "COMPLETED",
                             "FAILED",
                             "CANCELLED",
-                            "EDITING",
                         ],
                         new_status="PLANNING",
                         actor_user_id=user_id,
@@ -5060,8 +5456,7 @@ async def db_start_trip_planning(
                             started_at, deadline_at, created_by, created_at, updated_at
                         )
                         VALUES (%s, %s, %s, %s, %s, %s, 'RUNNING', %s::jsonb, %s, NOW(), NOW() + INTERVAL '300 seconds', %s, NOW(), NOW())
-                        ON CONFLICT (tenant_id, idempotency_key) DO UPDATE
-                        SET status = 'RUNNING', updated_at = NOW();
+                        ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;
                         """,
                         (
                             att_id,
@@ -5109,7 +5504,6 @@ async def db_start_trip_planning(
                 "COMPLETED",
                 "FAILED",
                 "CANCELLED",
-                "EDITING",
             ):
                 raise TripStateConflictError(
                     f"Cannot plan trip '{trip_id}': status {t.get('status')} not eligible"
@@ -5262,10 +5656,7 @@ async def require_trip_permission(
         role = "owner"
     else:
         canonical_trip_id = trip.get("trip_id") or trip_id
-        try:
-            pool = await init_db_pool()
-        except Exception:  # noqa: BLE001
-            pool = None
+        pool = await init_db_pool()
         if pool is not None:
             async with get_tenant_conn(tenant_id) as conn:
                 if conn:
@@ -5320,7 +5711,7 @@ async def require_trip_permission(
         "cancel": {"co_owner", "owner", "admin"},
         "archive": {"co_owner", "owner", "admin"},
         "restore": {"co_owner", "owner", "admin"},
-        "delete": {"owner", "admin"},
+        "delete": {"co_owner", "owner", "admin"},
         "share": {"co_owner", "owner", "admin"},
         "duplicate": {"editor", "co_owner", "owner", "admin"},
         "restore_version": {"editor", "co_owner", "owner", "admin"},
@@ -5334,9 +5725,9 @@ async def require_trip_permission(
 
 
 async def db_create_trip_version(
-    tenant_id_or_dict: str | dict[str, Any] | None = None,
-    trip_id: str | None = None,
-    created_by: str | None = None,
+    tenant_id: str,
+    trip_id: str,
+    created_by: str,
     change_summary: str | None = None,
     conn: Any = None,
     source_kind: str | None = None,
@@ -5344,52 +5735,14 @@ async def db_create_trip_version(
     base_version_number: int | None = None,
 ) -> dict[str, Any] | str:
     """
-    Automatically creates an immutable snapshot in trip_versions (schema_version=1,
-    snapshot_payload, change_summary, created_by) within the exact same transaction
-    as every user-visible mutation (Sections 5.2, 5.3, 5.4).
-    Also supports dict parameter for legacy version creation.
+    Automatically creates an immutable snapshot in trip_versions inside the same
+    tenant-scoped transaction as the user-visible mutation.
     """
-    if isinstance(tenant_id_or_dict, dict):
-        version_dict = tenant_id_or_dict
-        v_id = version_dict.get("version_id") or f"ver_{uuid.uuid4().hex[:12]}"
-        t_id = version_dict["trip_id"]
-        ten_id = version_dict.get("tenant_id", "default")
-        v_num = version_dict.get("version_number", 1)
-        snapshot = json.dumps(version_dict["snapshot_payload"])
-        c_summary = version_dict.get("change_summary")
-        c_by = version_dict["created_by"]
-        pool = await init_db_pool()
-        if pool is not None:
-            async with get_tenant_conn(ten_id) as c:
-                if c:
-                    async with c.transaction(), c.cursor() as cur:
-                        await cur.execute(
-                            "INSERT INTO trip_versions (version_id, trip_id, tenant_id, version_number, snapshot_payload, change_summary, created_by) "
-                            "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s);",
-                            (
-                                v_id,
-                                t_id,
-                                ten_id,
-                                v_num,
-                                snapshot,
-                                c_summary,
-                                c_by,
-                            ),
-                        )
-                    return v_id
-        _in_memory_db["trip_versions"].append(version_dict)
-        return v_id
-
-    if isinstance(tenant_id_or_dict, dict):
-        tenant_id = tenant_id_or_dict.get("tenant_id") or "default"
-    elif isinstance(tenant_id_or_dict, str) and tenant_id_or_dict:
-        tenant_id = tenant_id_or_dict
-    else:
-        tenant_id = "default"
-
-    assert trip_id is not None
-    assert created_by is not None
-
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ValueError("db_create_trip_version requires a non-empty tenant_id")
+    if not trip_id or not created_by:
+        raise ValueError("db_create_trip_version requires trip_id and created_by")
+    tenant_id = tenant_id.strip()
     version_id = f"ver_{uuid.uuid4().hex[:12]}"
     pool = await init_db_pool()
     if pool is not None:
@@ -5467,54 +5820,47 @@ async def db_create_trip_version(
                 ]
                 # 4. Fetch provider provenance
                 provenance = []
-                try:
-                    await cur.execute(
-                        """
-                        SELECT prov_id, provider_name, domain, status, query_hash, latency_ms, metadata, created_at
-                        FROM provider_provenance
-                        WHERE trip_id = %s AND tenant_id = %s
-                        ORDER BY created_at;
-                        """,
-                        (real_trip_id, tenant_id),
-                    )
-                    provenance = [
-                        {
-                            "prov_id": r[0],
-                            "provider_name": r[1],
-                            "domain": r[2],
-                            "status": r[3],
-                            "query_hash": r[4],
-                            "latency_ms": float(r[5] or 0.0),
-                            "metadata": r[6] or {},
-                            "created_at": str(r[7]) if r[7] else None,
-                        }
-                        for r in await cur.fetchall()
-                    ]
-                except _DB_ERRORS as exc:
-                    logger.debug(f"Provider provenance snapshot fetch trace: {exc}")
+                await cur.execute(
+                    """
+                    SELECT provenance_id, provider_name, domain, fetch_status, raw_payload_hash, latency_ms, fetched_at
+                    FROM provider_provenance
+                    WHERE trip_id = %s AND tenant_id = %s
+                    ORDER BY fetched_at;
+                    """,
+                    (real_trip_id, tenant_id),
+                )
+                provenance = [
+                    {
+                        "provenance_id": r[0],
+                        "provider_name": r[1],
+                        "domain": r[2],
+                        "fetch_status": r[3],
+                        "raw_payload_hash": r[4],
+                        "latency_ms": float(r[5] or 0.0),
+                        "fetched_at": str(r[6]) if r[6] else None,
+                    }
+                    for r in await cur.fetchall()
+                ]
                 # 5. Fetch collaborators
                 collaborators = []
-                try:
-                    await cur.execute(
-                        """
-                        SELECT user_id, role, invited_by, created_at
-                        FROM trip_collaborators
-                        WHERE trip_id = %s AND tenant_id = %s
-                        ORDER BY created_at;
-                        """,
-                        (real_trip_id, tenant_id),
-                    )
-                    collaborators = [
-                        {
-                            "user_id": r[0],
-                            "role": r[1],
-                            "invited_by": r[2],
-                            "created_at": str(r[3]) if r[3] else None,
-                        }
-                        for r in await cur.fetchall()
-                    ]
-                except _DB_ERRORS as exc:
-                    logger.debug(f"Collaborators snapshot fetch trace: {exc}")
+                await cur.execute(
+                    """
+                    SELECT user_id, role, invited_by, created_at
+                    FROM trip_collaborators
+                    WHERE trip_id = %s AND tenant_id = %s
+                    ORDER BY created_at;
+                    """,
+                    (real_trip_id, tenant_id),
+                )
+                collaborators = [
+                    {
+                        "user_id": r[0],
+                        "role": r[1],
+                        "invited_by": r[2],
+                        "created_at": str(r[3]) if r[3] else None,
+                    }
+                    for r in await cur.fetchall()
+                ]
                 # 6. Next version number
                 await cur.execute(
                     "SELECT COALESCE(MAX(version_number), 0) + 1 FROM trip_versions WHERE trip_id = %s AND tenant_id = %s;",
@@ -5630,6 +5976,26 @@ async def db_create_trip_version(
                         json.dumps(evt_payload),
                     ),
                 )
+                await cur.execute(
+                    "INSERT INTO outbox (tenant_id, correlation_id, stream_name, event_type, payload) VALUES (%s, %s, %s, %s, %s::jsonb);",
+                    (
+                        tenant_id,
+                        eff_cid,
+                        "stream:travel:trip:events",
+                        event_type,
+                        json.dumps(
+                            {
+                                "specversion": "1.0",
+                                "id": evt_id,
+                                "source": "/services/common/db",
+                                "type": event_type,
+                                "subject": eff_cid,
+                                "datacontenttype": "application/json",
+                                "data": evt_payload,
+                            }
+                        ),
+                    ),
+                )
                 return {
                     "version_id": v_row[0],
                     "trip_id": real_trip_id,
@@ -5665,23 +6031,49 @@ async def db_reorder_itinerary_items(
     user_id: str,
     day_number: int,
     ordered_item_ids: list[str],
+    expected_lock_version: int | None = None,
 ) -> list[dict[str, Any]]:
     """
     Reorders items in a day using trip row lock and continuous sort order (Gap C).
     """
+    if expected_lock_version is None:
+        raise ValueError("expected_lock_version is required for itinerary reorder")
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT trip_id FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        "SELECT trip_id, status, lock_version FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
                         (trip_id, trip_id, tenant_id),
                     )
                     t_row = await cur.fetchone()
                     if not t_row:
                         raise KeyError(f"Trip '{trip_id}' not found")
                     real_trip_id = t_row[0]
+                    if t_row[1] in ("PLANNING", "EDITING", "ARCHIVED"):
+                        raise TripStateConflictError(
+                            f"Trip cannot be edited while in state '{t_row[1]}'"
+                        )
+                    if int(t_row[2]) != int(expected_lock_version):
+                        raise TripStateConflictError(
+                            f"Lock version conflict: expected {expected_lock_version}, current is {t_row[2]}"
+                        )
+                    if len(ordered_item_ids) != len(set(ordered_item_ids)):
+                        raise ValueError("ordered_item_ids must not contain duplicates")
+                    await cur.execute(
+                        "SELECT item_id FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s FOR UPDATE;",
+                        (real_trip_id, tenant_id, day_number),
+                    )
+                    existing_ids = {r[0] for r in await cur.fetchall()}
+                    if set(ordered_item_ids) != existing_ids:
+                        raise ValueError(
+                            "Reorder must include every item in the requested day exactly once"
+                        )
+                    await cur.execute(
+                        "UPDATE itinerary_items SET sort_order = sort_order + 1000000 WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
+                        (real_trip_id, tenant_id, day_number),
+                    )
                     for idx, item_id in enumerate(ordered_item_ids, start=1):
                         await cur.execute(
                             """
@@ -5691,17 +6083,29 @@ async def db_reorder_itinerary_items(
                                 metadata = jsonb_set(
                                     COALESCE(metadata, '{}'::jsonb),
                                     '{edit}',
-                                    jsonb_build_object(
+                                    COALESCE(metadata->'edit', '{}'::jsonb) || jsonb_build_object(
                                         'is_user_edited', true,
                                         'edited_by', %s,
                                         'edited_at', NOW(),
-                                        'edit_source', 'reorder'
+                                        'edit_source', 'reorder',
+                                        'locked_from_regeneration', true
                                     )
                                 )
-                            WHERE item_id = %s AND trip_id = %s AND tenant_id = %s;
+                            WHERE item_id = %s AND trip_id = %s AND tenant_id = %s AND day_number = %s;
                             """,
-                            (idx, user_id, item_id, real_trip_id, tenant_id),
+                            (
+                                idx,
+                                user_id,
+                                item_id,
+                                real_trip_id,
+                                tenant_id,
+                                day_number,
+                            ),
                         )
+                    await cur.execute(
+                        "UPDATE trips SET lock_version = lock_version + 1, updated_at = NOW(), updated_by = %s WHERE trip_id = %s AND tenant_id = %s AND deleted_at IS NULL;",
+                        (user_id, real_trip_id, tenant_id),
+                    )
                     await cur.execute(
                         "SELECT item_id, day_number, sort_order, title, category, metadata FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s ORDER BY sort_order;",
                         (real_trip_id, tenant_id, day_number),
@@ -5759,7 +6163,7 @@ async def db_mark_event_processed(
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "INSERT INTO processed_events (event_id, tenant_id, consumer_group, processed_at) VALUES (%s, %s, %s, NOW()) ON CONFLICT (event_id, consumer_group) DO NOTHING;",
+                        "INSERT INTO processed_events (event_id, tenant_id, consumer_group, processed_at) VALUES (%s, %s, %s, NOW()) ON CONFLICT (tenant_id, event_id, consumer_group) DO NOTHING;",
                         (event_id, tenant_id, consumer_group),
                     )
                     return True
@@ -5782,7 +6186,7 @@ async def db_get_planning_status(tenant_id: str, trip_id: str) -> dict[str, Any]
                 async with conn.cursor() as cur:
                     await cur.execute(
                         """
-                        SELECT attempt_id, correlation_id, mode, status, requested_domains, domain_states,
+                        SELECT attempt_id, correlation_id, workflow_mode, status, requested_domains, domain_states,
                                attempt_number, started_at, deadline_at, last_heartbeat_at, error_code, error_message
                         FROM trip_workflow_attempts
                         WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s
@@ -5796,7 +6200,11 @@ async def db_get_planning_status(tenant_id: str, trip_id: str) -> dict[str, Any]
                         (canonical_trip_id, tenant_id),
                     )
                     v_row = await cur.fetchone()
-                    version_num = v_row[0] if v_row and v_row[0] else 1
+                    version_num = v_row[0] if v_row and v_row[0] else 0
+                    if not attempt and trip.get("status") in ("PLANNING", "EDITING"):
+                        raise RuntimeError(
+                            "Trip lifecycle is active but no durable workflow attempt exists"
+                        )
                     if attempt:
                         return {
                             "trip_id": canonical_trip_id,
@@ -5839,7 +6247,7 @@ async def db_archive_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[st
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT trip_id, status, archived_from_status FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        "SELECT trip_id, status, archived_from_status FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
                         (trip_id, trip_id, tenant_id),
                     )
                     row = await cur.fetchone()
@@ -5894,7 +6302,7 @@ async def db_restore_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[st
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT trip_id, status, archived_from_status FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        "SELECT trip_id, status, archived_from_status FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
                         (trip_id, trip_id, tenant_id),
                     )
                     row = await cur.fetchone()
@@ -5982,7 +6390,7 @@ async def db_duplicate_trip(
                             tenant_id,
                             user_id,
                             new_cid,
-                            new_cid,
+                            None,
                             source_trip.get("user_query", ""),
                             new_title,
                             source_trip.get("destination"),
@@ -6086,7 +6494,7 @@ async def db_duplicate_trip(
         "tenant_id": tenant_id,
         "user_id": user_id,
         "correlation_id": new_cid,
-        "active_correlation_id": new_cid,
+        "active_correlation_id": None,
         "title": new_title,
         "user_query": source_trip.get("user_query", ""),
         "destination": source_trip.get("destination"),
@@ -6121,13 +6529,19 @@ async def db_update_trip_metadata(
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT trip_id, lock_version FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        "SELECT trip_id, lock_version, status, deleted_at FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
                         (trip_id, trip_id, tenant_id),
                     )
                     row = await cur.fetchone()
                     if not row:
                         raise KeyError(f"Trip '{trip_id}' not found")
                     real_trip_id, current_lock = row[0], row[1]
+                    if row[3] is not None:
+                        raise KeyError(f"Trip '{trip_id}' not found")
+                    if row[2] in ("PLANNING", "EDITING", "ARCHIVED"):
+                        raise TripStateConflictError(
+                            f"Trip cannot be edited while in state '{row[2]}'"
+                        )
                     expected_lock = (
                         expected_lock_version
                         if expected_lock_version is not None
@@ -6225,19 +6639,80 @@ async def db_update_trip_metadata(
 
 
 async def db_soft_delete_trip(tenant_id: str, trip_id: str, user_id: str) -> bool:
-    """
-    Soft-deletes a trip (Section 3.5).
-    """
+    """Soft-delete a trip with an atomic lifecycle audit and outbox record."""
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "UPDATE trips SET deleted_at = NOW(), deleted_by = %s WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s;",
-                        (user_id, trip_id, trip_id, tenant_id),
+                        "UPDATE trips SET deleted_at = NOW(), deleted_by = %s, updated_by = %s, updated_at = NOW(), lock_version = lock_version + 1 WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s AND deleted_at IS NULL AND status NOT IN ('PLANNING', 'EDITING') RETURNING trip_id, correlation_id, status;",
+                        (user_id, user_id, trip_id, trip_id, tenant_id),
+                    )
+                    row = await cur.fetchone()
+                    if not row:
+                        return False
+                    real_trip_id, cid, prior_status = row
+                    await db_create_trip_version(
+                        tenant_id,
+                        real_trip_id,
+                        user_id,
+                        f"Soft-deleted trip from status {prior_status}",
+                        conn=conn,
+                        source_kind="soft_delete",
+                    )
+                    event_id = f"evt_{uuid.uuid4().hex[:12]}"
+                    payload = {
+                        "trip_id": real_trip_id,
+                        "tenant_id": tenant_id,
+                        "actor_user_id": user_id,
+                        "status": "DELETED",
+                        "previous_status": prior_status,
+                    }
+                    await cur.execute(
+                        "INSERT INTO trip_events (id, tenant_id, correlation_id, event_type, payload) VALUES (%s, %s, %s, %s, %s::jsonb);",
+                        (
+                            event_id,
+                            tenant_id,
+                            cid or real_trip_id,
+                            "com.travelbrain.trip.deleted.v1",
+                            json.dumps(payload),
+                        ),
+                    )
+                    await cur.execute(
+                        "INSERT INTO outbox (tenant_id, correlation_id, stream_name, event_type, payload) VALUES (%s, %s, %s, %s, %s::jsonb);",
+                        (
+                            tenant_id,
+                            cid or real_trip_id,
+                            "stream:travel:trip:events",
+                            "com.travelbrain.trip.deleted.v1",
+                            json.dumps(
+                                {
+                                    "specversion": "1.0",
+                                    "id": event_id,
+                                    "source": "/services/bff-gateway",
+                                    "type": "com.travelbrain.trip.deleted.v1",
+                                    "subject": cid or real_trip_id,
+                                    "datacontenttype": "application/json",
+                                    "data": payload,
+                                }
+                            ),
+                        ),
                     )
                     return True
+    for trip in _in_memory_db.get("trips", {}).values():
+        if trip.get("tenant_id") == tenant_id and (
+            trip.get("trip_id") == trip_id or trip.get("correlation_id") == trip_id
+        ):
+            if trip.get("deleted_at") is not None or trip.get("status") in (
+                "PLANNING",
+                "EDITING",
+            ):
+                return False
+            trip["deleted_at"] = datetime.now(UTC).isoformat()
+            trip["deleted_by"] = user_id
+            trip["lock_version"] = trip.get("lock_version", 0) + 1
+            return True
     return False
 
 
@@ -6260,7 +6735,7 @@ async def db_restore_trip_version(
                 async with conn.transaction(), conn.cursor() as cur:
                     # 1. Lock trip row
                     await cur.execute(
-                        "SELECT trip_id, user_id, status, lock_version FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        "SELECT trip_id, user_id, status, lock_version FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
                         (trip_id, trip_id, tenant_id),
                     )
                     t_row = await cur.fetchone()
@@ -6323,10 +6798,17 @@ async def db_restore_trip_version(
                             itinerary = %s,
                             final_response = %s,
                             status = %s,
+                            active_correlation_id = NULL,
+                            planning_started_at = NULL,
+                            planning_completed_at = CASE WHEN %s IN ('COMPLETED', 'PARTIAL') THEN NOW() ELSE NULL END,
+                            cancelled_at = CASE WHEN %s = 'CANCELLED' THEN NOW() ELSE NULL END,
+                            last_failed_at = CASE WHEN %s = 'FAILED' THEN NOW() ELSE NULL END,
+                            archived_at = CASE WHEN %s = 'ARCHIVED' THEN COALESCE(archived_at, NOW()) ELSE NULL END,
                             metadata = %s::jsonb,
+                            updated_by = %s,
                             updated_at = NOW(),
                             lock_version = lock_version + 1
-                        WHERE trip_id = %s AND tenant_id = %s;
+                        WHERE trip_id = %s AND tenant_id = %s AND deleted_at IS NULL;
                         """,
                         (
                             snap_trip.get("title"),
@@ -6342,7 +6824,12 @@ async def db_restore_trip_version(
                             snap_trip.get("itinerary", ""),
                             snap_trip.get("final_response", ""),
                             target_status,
+                            target_status,
+                            target_status,
+                            target_status,
+                            target_status,
                             json.dumps(snap_trip.get("metadata", {})),
+                            user_id,
                             real_trip_id,
                             tenant_id,
                         ),
@@ -6411,37 +6898,31 @@ async def db_restore_trip_version(
                                 b.get("notes"),
                             ),
                         )
-                    # 9. Restore provider provenance if present
-                    if snap_prov:
-                        try:
-                            await cur.execute(
-                                "DELETE FROM provider_provenance WHERE trip_id = %s AND tenant_id = %s;",
-                                (real_trip_id, tenant_id),
-                            )
-                            for prov in snap_prov:
-                                prov_id = (
-                                    prov.get("prov_id")
-                                    or f"prov_{uuid.uuid4().hex[:12]}"
-                                )
-                                await cur.execute(
-                                    """
-                                    INSERT INTO provider_provenance (prov_id, trip_id, tenant_id, provider_name, domain, status, query_hash, latency_ms, metadata, created_at)
-                                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, NOW());
-                                    """,
-                                    (
-                                        prov_id,
-                                        real_trip_id,
-                                        tenant_id,
-                                        prov.get("provider_name", "unknown"),
-                                        prov.get("domain", "general"),
-                                        prov.get("status", "OK"),
-                                        prov.get("query_hash"),
-                                        prov.get("latency_ms", 0.0),
-                                        json.dumps(prov.get("metadata", {})),
-                                    ),
-                                )
-                        except _DB_ERRORS as exc:
-                            logger.debug(f"Provenance restore trace: {exc}")
+                    # 9. Restore the exact provenance snapshot, including an empty snapshot.
+                    await cur.execute(
+                        "DELETE FROM provider_provenance WHERE trip_id = %s AND tenant_id = %s;",
+                        (real_trip_id, tenant_id),
+                    )
+                    for prov in snap_prov:
+                        provenance_id = (
+                            prov.get("provenance_id") or f"prov_{uuid.uuid4().hex[:12]}"
+                        )
+                        await cur.execute(
+                            """
+                                INSERT INTO provider_provenance (provenance_id, trip_id, tenant_id, provider_name, domain, fetch_status, latency_ms, raw_payload_hash, fetched_at)
+                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW());
+                                """,
+                            (
+                                provenance_id,
+                                real_trip_id,
+                                tenant_id,
+                                prov.get("provider_name", "unknown"),
+                                prov.get("domain", "general"),
+                                prov.get("fetch_status", "live"),
+                                prov.get("latency_ms", 0.0),
+                                prov.get("raw_payload_hash"),
+                            ),
+                        )
                     # 10. Create NEW version snapshot representing the rollback with source.kind='version_restore'
                     summary_text = (
                         change_summary
@@ -6455,6 +6936,35 @@ async def db_restore_trip_version(
                         conn=conn,
                         source_kind="version_restore",
                         base_version_number=version_number,
+                    )
+                    restore_event_id = f"evt_{uuid.uuid4().hex[:12]}"
+                    restore_payload = {
+                        "trip_id": real_trip_id,
+                        "tenant_id": tenant_id,
+                        "restored_version": version_number,
+                        "source": "version_restore",
+                        "actor_user_id": user_id,
+                        "status": target_status,
+                    }
+                    await cur.execute(
+                        "INSERT INTO outbox (tenant_id, correlation_id, stream_name, event_type, payload) VALUES (%s, %s, %s, %s, %s::jsonb);",
+                        (
+                            tenant_id,
+                            real_trip_id,
+                            "stream:travel:trip:events",
+                            "com.travelbrain.trip.version_restored.v1",
+                            json.dumps(
+                                {
+                                    "specversion": "1.0",
+                                    "id": restore_event_id,
+                                    "source": "/services/bff-gateway",
+                                    "type": "com.travelbrain.trip.version_restored.v1",
+                                    "subject": real_trip_id,
+                                    "datacontenttype": "application/json",
+                                    "data": restore_payload,
+                                }
+                            ),
+                        ),
                     )
                     return {
                         "trip_id": real_trip_id,
@@ -6472,45 +6982,68 @@ async def db_move_itinerary_item(
     item_id: str,
     target_day_number: int,
     target_sort_order: int | None = None,
+    expected_lock_version: int | None = None,
 ) -> dict[str, Any]:
-    """
-    Moves an item to another day and updates sort orders (Section 4.2).
-    """
+    """Move an item with parent-row serialization and collision-free contiguous rebalancing."""
+    if target_day_number < 1 or (
+        target_sort_order is not None and target_sort_order < 1
+    ):
+        raise ValueError("day_number and sort_order must be positive integers")
+    if expected_lock_version is None:
+        raise ValueError("expected_lock_version is required for itinerary item moves")
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT trip_id FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        "SELECT trip_id, status, lock_version FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s AND deleted_at IS NULL FOR UPDATE;",
                         (trip_id, trip_id, tenant_id),
                     )
-                    t_row = await cur.fetchone()
-                    if not t_row:
+                    parent = await cur.fetchone()
+                    if not parent:
                         raise KeyError(f"Trip '{trip_id}' not found")
-                    real_trip_id = t_row[0]
-                    await cur.execute(
-                        "SELECT day_number FROM itinerary_items WHERE item_id = %s AND tenant_id = %s;",
-                        (item_id, tenant_id),
-                    )
-                    old_day_row = await cur.fetchone()
-                    old_day_num = old_day_row[0] if old_day_row else None
-                    if target_sort_order is None:
-                        await cur.execute(
-                            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
-                            (real_trip_id, tenant_id, target_day_number),
+                    real_trip_id, trip_status, current_lock_version = parent
+                    if trip_status in ("PLANNING", "EDITING", "ARCHIVED"):
+                        raise TripStateConflictError(
+                            f"Trip cannot be edited while in state '{trip_status}'"
                         )
-                        target_sort_order = (await cur.fetchone())[0]
+                    if int(current_lock_version) != int(expected_lock_version):
+                        raise TripStateConflictError(
+                            f"Lock version conflict: expected {expected_lock_version}, current is {current_lock_version}"
+                        )
+                    await cur.execute(
+                        "SELECT day_number, sort_order FROM itinerary_items WHERE item_id = %s AND tenant_id = %s AND trip_id = %s FOR UPDATE;",
+                        (item_id, tenant_id, real_trip_id),
+                    )
+                    item_row = await cur.fetchone()
+                    if not item_row:
+                        raise KeyError(
+                            f"Item '{item_id}' not found on trip '{trip_id}'"
+                        )
+                    old_day_number, old_sort_order = int(item_row[0]), int(item_row[1])
+                    same_day = old_day_number == target_day_number
+                    await cur.execute(
+                        "SELECT COUNT(*), COALESCE(MAX(sort_order), 0) FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s AND item_id <> %s;",
+                        (real_trip_id, tenant_id, target_day_number, item_id),
+                    )
+                    target_count, target_max = await cur.fetchone()
+                    if target_sort_order is None:
+                        target_sort_order = int(target_count) + 1
+                    if target_sort_order > int(target_count) + 1:
+                        raise ValueError(
+                            "target_sort_order cannot exceed the destination day's item count plus one"
+                        )
                     await cur.execute(
                         """
                         UPDATE itinerary_items
                         SET day_number = %s,
-                            sort_order = %s,
+                            sort_order = -1,
                             updated_at = NOW(),
                             metadata = jsonb_set(
                                 COALESCE(metadata, '{}'::jsonb),
                                 '{edit}',
-                                jsonb_build_object(
+                                COALESCE(metadata->'edit', '{}'::jsonb) || jsonb_build_object(
                                     'is_user_edited', true,
                                     'edited_by', %s,
                                     'edited_at', NOW(),
@@ -6518,61 +7051,73 @@ async def db_move_itinerary_item(
                                     'locked_from_regeneration', true
                                 )
                             )
-                        WHERE item_id = %s AND trip_id = %s AND tenant_id = %s
-                        RETURNING item_id, day_number, sort_order, title, category, metadata;
+                        WHERE item_id = %s AND trip_id = %s AND tenant_id = %s;
                         """,
-                        (
-                            target_day_number,
-                            target_sort_order,
-                            user_id,
-                            item_id,
-                            real_trip_id,
-                            tenant_id,
-                        ),
+                        (target_day_number, user_id, item_id, real_trip_id, tenant_id),
                     )
-                    row = await cur.fetchone()
-                    if not row:
-                        raise KeyError(
-                            f"Item '{item_id}' not found on trip '{trip_id}'"
-                        )
-                    # Rebalance sort order on target day and old source day
+                    # Offset all other destination keys so assigning 1..N cannot collide
+                    # with an immediate unique (trip_id, day_number, sort_order) index.
+                    await cur.execute(
+                        "UPDATE itinerary_items SET sort_order = sort_order + 1000000 WHERE trip_id = %s AND tenant_id = %s AND day_number = %s AND item_id <> %s;",
+                        (real_trip_id, tenant_id, target_day_number, item_id),
+                    )
                     await cur.execute(
                         """
-                        WITH reordered AS (
-                            SELECT item_id, ROW_NUMBER() OVER (ORDER BY sort_order, updated_at, created_at) AS new_sort
+                        WITH desired AS (
+                            SELECT item_id,
+                                CASE
+                                    WHEN item_id = %s THEN %s
+                                    ELSE
+                                        (sort_order - 1000000)
+                                        - CASE WHEN %s AND (sort_order - 1000000) > %s THEN 1 ELSE 0 END
+                                        + CASE WHEN (
+                                            (sort_order - 1000000)
+                                            - CASE WHEN %s AND (sort_order - 1000000) > %s THEN 1 ELSE 0 END
+                                          ) >= %s THEN 1 ELSE 0 END
+                                END AS desired_order
                             FROM itinerary_items
                             WHERE trip_id = %s AND tenant_id = %s AND day_number = %s
+                        ), ranked AS (
+                            SELECT item_id, ROW_NUMBER() OVER (ORDER BY desired_order, item_id) AS new_sort
+                            FROM desired
                         )
                         UPDATE itinerary_items i
-                        SET sort_order = r.new_sort, updated_at = NOW()
-                        FROM reordered r
-                        WHERE i.item_id = r.item_id;
+                        SET sort_order = ranked.new_sort, updated_at = NOW()
+                        FROM ranked WHERE i.item_id = ranked.item_id;
                         """,
-                        (real_trip_id, tenant_id, target_day_number),
+                        (
+                            item_id,
+                            target_sort_order,
+                            same_day,
+                            old_sort_order,
+                            same_day,
+                            old_sort_order,
+                            target_sort_order,
+                            real_trip_id,
+                            tenant_id,
+                            target_day_number,
+                        ),
                     )
-                    if old_day_num is not None and old_day_num != target_day_number:
+                    if not same_day:
+                        await cur.execute(
+                            "UPDATE itinerary_items SET sort_order = sort_order + 1000000 WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
+                            (real_trip_id, tenant_id, old_day_number),
+                        )
                         await cur.execute(
                             """
-                            WITH reordered AS (
-                                SELECT item_id, ROW_NUMBER() OVER (ORDER BY sort_order, updated_at, created_at) AS new_sort
-                                FROM itinerary_items
-                                WHERE trip_id = %s AND tenant_id = %s AND day_number = %s
+                            WITH ranked AS (
+                                SELECT item_id, ROW_NUMBER() OVER (ORDER BY sort_order, created_at, item_id) AS new_sort
+                                FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s
                             )
-                            UPDATE itinerary_items i
-                            SET sort_order = r.new_sort, updated_at = NOW()
-                            FROM reordered r
-                            WHERE i.item_id = r.item_id;
+                            UPDATE itinerary_items i SET sort_order = ranked.new_sort, updated_at = NOW()
+                            FROM ranked WHERE i.item_id = ranked.item_id;
                             """,
-                            (real_trip_id, tenant_id, old_day_num),
+                            (real_trip_id, tenant_id, old_day_number),
                         )
-                    res = {
-                        "item_id": row[0],
-                        "day_number": row[1],
-                        "sort_order": row[2],
-                        "title": row[3],
-                        "category": row[4],
-                        "metadata": row[5],
-                    }
+                    await cur.execute(
+                        "UPDATE trips SET lock_version = lock_version + 1, updated_at = NOW(), updated_by = %s WHERE trip_id = %s AND tenant_id = %s AND deleted_at IS NULL;",
+                        (user_id, real_trip_id, tenant_id),
+                    )
                     await db_create_trip_version(
                         tenant_id,
                         real_trip_id,
@@ -6580,17 +7125,29 @@ async def db_move_itinerary_item(
                         f"Moved item {item_id} to day {target_day_number}",
                         conn=conn,
                     )
-                    return res
+                    await cur.execute(
+                        "SELECT item_id, day_number, sort_order, title, category, metadata FROM itinerary_items WHERE item_id = %s AND trip_id = %s AND tenant_id = %s;",
+                        (item_id, real_trip_id, tenant_id),
+                    )
+                    row = await cur.fetchone()
+                    return {
+                        "item_id": row[0],
+                        "day_number": row[1],
+                        "sort_order": row[2],
+                        "title": row[3],
+                        "category": row[4],
+                        "metadata": row[5],
+                    }
     raise KeyError(f"Trip '{trip_id}' not found")
 
 
 async def db_is_workflow_cancelled(
-    tenant_id: str, correlation_id: str, replica: bool = True
+    tenant_id: str, correlation_id: str, replica: bool = False
 ) -> bool:
     """Checks if a trip or workflow attempt has been cancelled in PostgreSQL (Gap F / Section 6.5)."""
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=replica) as conn:
+        async with get_tenant_conn(tenant_id, replica=False) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
@@ -6601,8 +7158,8 @@ async def db_is_workflow_cancelled(
                     if row and row[0] == "CANCELLED":
                         return True
                     await cur.execute(
-                        "SELECT status FROM trip_workflow_attempts WHERE (correlation_id = %s OR trip_id = %s) AND tenant_id = %s;",
-                        (correlation_id, correlation_id, tenant_id),
+                        "SELECT status FROM trip_workflow_attempts WHERE correlation_id = %s AND tenant_id = %s ORDER BY created_at DESC LIMIT 1;",
+                        (correlation_id, tenant_id),
                     )
                     row2 = await cur.fetchone()
                     if row2 and row2[0] == "CANCELLED":
@@ -6614,38 +7171,43 @@ workflow_is_cancelled = db_is_workflow_cancelled
 
 
 async def db_is_workflow_current(
-    tenant_id: str, trip_id: str, correlation_id: str, replica: bool = True
+    tenant_id: str, trip_id: str, correlation_id: str, replica: bool = False
 ) -> bool:
-    """Checks if a workflow attempt is the current active execution for a trip (Section 6.6)."""
+    """Checks the durable primary workflow fence; missing/mismatched state is never current."""
     pool = await init_db_pool()
     if pool is not None:
-        async with get_tenant_conn(tenant_id, replica=replica) as conn:
+        async with get_tenant_conn(tenant_id, replica=False) as conn:
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT status, active_correlation_id FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s;",
+                        "SELECT status, active_correlation_id FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s AND deleted_at IS NULL;",
                         (trip_id, trip_id, tenant_id),
                     )
                     row = await cur.fetchone()
                     if not row:
                         return False
                     status, active_cid = row[0], row[1]
-                    if status in ("CANCELLED", "FAILED", "ARCHIVED"):
-                        return False
                     if (
-                        active_cid
-                        and active_cid != correlation_id
-                        and correlation_id != trip_id
+                        status not in ("PLANNING", "EDITING")
+                        or active_cid != correlation_id
                     ):
                         return False
                     await cur.execute(
-                        "SELECT status FROM trip_workflow_attempts WHERE (correlation_id = %s OR trip_id = %s) AND tenant_id = %s ORDER BY created_at DESC LIMIT 1;",
-                        (correlation_id, correlation_id, tenant_id),
+                        "SELECT status FROM trip_workflow_attempts WHERE correlation_id = %s AND trip_id = %s AND tenant_id = %s ORDER BY created_at DESC LIMIT 1;",
+                        (correlation_id, trip_id, tenant_id),
                     )
-                    row2 = await cur.fetchone()
-                    if row2 and row2[0] in ("CANCELLED", "FAILED"):
-                        return not (row2 and row2[0] in ("CANCELLED", "FAILED"))
-    return True
+                    attempt = await cur.fetchone()
+                    return bool(attempt and attempt[0] in ("QUEUED", "RUNNING"))
+    # The only permitted no-database path is explicitly enabled development fallback.
+    for trip in _in_memory_db.get("trips", {}).values():
+        if trip.get("tenant_id") == tenant_id and (
+            trip.get("trip_id") == trip_id or trip.get("correlation_id") == trip_id
+        ):
+            return (
+                trip.get("status") in ("PLANNING", "EDITING")
+                and trip.get("active_correlation_id") == correlation_id
+            )
+    return False
 
 
 workflow_is_current = db_is_workflow_current
@@ -6878,10 +7440,7 @@ async def db_get_trip_detail(
     collaborators = []
     provenance = []
     current_version = 0
-    try:
-        pool = await init_db_pool()
-    except Exception:  # noqa: BLE001
-        pool = None
+    pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
@@ -7251,12 +7810,19 @@ async def db_create_and_start_trip_plan(
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
+                    # Serialize requests sharing a tenant-scoped idempotency key.
+                    await cur.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0));",
+                        (f"{tenant_id}:{idem_key}",),
+                    )
                     # 1. Idempotency Gate (Finding F-03 & F-11)
                     await cur.execute(
                         """
-                        SELECT attempt_id, trip_id, correlation_id, status, attempt_number
-                        FROM trip_workflow_attempts
-                        WHERE tenant_id = %s AND idempotency_key = %s;
+                        SELECT a.attempt_id, a.trip_id, a.correlation_id, a.status, a.attempt_number,
+                               t.status, t.lock_version
+                        FROM trip_workflow_attempts a
+                        JOIN trips t ON t.trip_id = a.trip_id AND t.tenant_id = a.tenant_id
+                        WHERE a.tenant_id = %s AND a.idempotency_key = %s;
                         """,
                         (tenant_id, idem_key),
                     )
@@ -7265,11 +7831,12 @@ async def db_create_and_start_trip_plan(
                         return {
                             "trip_id": existing_attempt[1],
                             "correlation_id": existing_attempt[2],
-                            "status": "PLANNING",
+                            "status": existing_attempt[5],
+                            "attempt_status": existing_attempt[3],
                             "attempt_id": existing_attempt[0],
                             "idempotency_key": idem_key,
                             "planning_attempt_count": existing_attempt[4],
-                            "lock_version": 1,
+                            "lock_version": existing_attempt[6],
                         }
                     # 2. User profile
                     await cur.execute(
@@ -7326,8 +7893,7 @@ async def db_create_and_start_trip_plan(
                             started_at, deadline_at, created_by, created_at, updated_at
                         )
                         VALUES (%s, %s, %s, %s, %s, %s, 'RUNNING', %s::jsonb, 1, NOW(), NOW() + INTERVAL '300 seconds', %s, NOW(), NOW())
-                        ON CONFLICT (tenant_id, idempotency_key) DO UPDATE
-                        SET status = 'RUNNING', updated_at = NOW();
+                        ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;
                         """,
                         (
                             att_id,

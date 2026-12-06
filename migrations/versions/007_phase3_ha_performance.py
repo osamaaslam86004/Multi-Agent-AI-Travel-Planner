@@ -36,6 +36,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("SET lock_timeout = '5s';")
     with op.get_context().autocommit_block():
         op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_provider_provenance_trip;")
         op.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_notifications_user_unread;")
