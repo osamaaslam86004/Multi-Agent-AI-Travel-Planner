@@ -49,9 +49,11 @@ def upgrade() -> None:
         CREATE INDEX IF NOT EXISTS idx_trip_workflow_trip_created
         ON trip_workflow_attempts (tenant_id, trip_id, created_at DESC);
         ALTER TABLE trip_workflow_attempts ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE trip_workflow_attempts FORCE ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS tenant_isolation_trip_workflow_attempts ON trip_workflow_attempts;
         CREATE POLICY tenant_isolation_trip_workflow_attempts ON trip_workflow_attempts
-        FOR ALL USING (tenant_id = current_setting('app.current_tenant_id', true));
+        FOR ALL USING (tenant_id = current_setting('app.current_tenant_id', false))
+        WITH CHECK (tenant_id = current_setting('app.current_tenant_id', false));
         -- Table for consumer idempotency tracking (Gap H)
         CREATE TABLE IF NOT EXISTS processed_events (
             event_id VARCHAR(128) NOT NULL,
@@ -62,9 +64,11 @@ def upgrade() -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_processed_events_tenant ON processed_events (tenant_id, event_id, consumer_group);
         ALTER TABLE processed_events ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE processed_events FORCE ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS tenant_isolation_processed_events ON processed_events;
         CREATE POLICY tenant_isolation_processed_events ON processed_events
-        FOR ALL USING (tenant_id = current_setting('app.current_tenant_id', true));
+        FOR ALL USING (tenant_id = current_setting('app.current_tenant_id', false))
+        WITH CHECK (tenant_id = current_setting('app.current_tenant_id', false));
         """
     )
 

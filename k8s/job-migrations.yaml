@@ -27,7 +27,6 @@ spec:
                 secretKeyRef:
                   name: travelbrain-secrets
                   key: POSTGRES_MIGRATION_USER
-                  optional: true
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:

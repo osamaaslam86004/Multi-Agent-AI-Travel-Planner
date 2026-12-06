@@ -727,10 +727,7 @@ class SCIM2Service:
             )
             return
         from services.auth_service.user_lifecycle import lifecycle_service
-        from services.common.db import (
-            db_revoke_role,
-            init_db_pool,
-        )
+        from services.common.db import db_revoke_role, get_admin_conn
 
         current_member_user_ids = set()
         for member in group.members:
@@ -749,24 +746,26 @@ class SCIM2Service:
                         "scim_group_reconciliation",
                     )
                     await lifecycle_service.logout_all_devices(profile.user_id)
-        # Bidirectional revocation for removed members
-        pool = await init_db_pool()
-        if pool is not None:
-            async with pool.connection() as conn, conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT user_id FROM role_assignments WHERE scope_type = 'organization' AND scope_id = %s AND role = %s;",
-                    (org_id, mapped_role),
-                )
-                assigned_users = [r[0] for r in await cur.fetchall()]
-                for uid in assigned_users:
-                    if uid not in current_member_user_ids:
-                        await db_revoke_role(
-                            uid,
-                            mapped_role,
-                            scope_type="organization",
-                            scope_id=org_id,
-                        )
-                        await lifecycle_service.logout_all_devices(uid)
+        # Bidirectional revocation for removed members. Role assignments are
+        # organization-global records, so this operation uses the dedicated
+        # BYPASSRLS maintenance connection rather than an unscoped app checkout.
+        async with get_admin_conn(service_name="auth_service") as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT user_id FROM role_assignments WHERE scope_type = 'organization' AND scope_id = %s AND role = %s;",
+                        (org_id, mapped_role),
+                    )
+                    assigned_users = [r[0] for r in await cur.fetchall()]
+                    for uid in assigned_users:
+                        if uid not in current_member_user_ids:
+                            await db_revoke_role(
+                                uid,
+                                mapped_role,
+                                scope_type="organization",
+                                scope_id=org_id,
+                            )
+                            await lifecycle_service.logout_all_devices(uid)
 
 
 enterprise_service = EnterpriseIdentityService()

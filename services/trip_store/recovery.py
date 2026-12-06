@@ -18,12 +18,10 @@ from aiohttp import web
 from services.common.db import (
     db_health_check,
     get_admin_conn,
-    get_tenant_conn,
     init_db_pool,
     transition_trip,
 )
 from services.common.event_bus import EventBus
-from services.common.schemas import CloudEvent
 from services.common.telemetry import configure_structured_logging, setup_telemetry
 from services.core.config import get_settings
 
@@ -55,14 +53,14 @@ async def reconcile_stale_workflows() -> int:
     or transitioning exhausted workflows to FAILED / PARTIAL (Section 6.7).
     """
     reconciled_count = 0
-    pool = await init_db_pool()
+    pool = await init_db_pool(service_name="trip_store")
     if pool is None:
         return 0
     settings = get_settings().workflow
     stale_threshold_seconds = settings.stale_workflow_seconds
     max_domain_attempts = settings.max_domain_attempts
     # 1. Query stale attempts using admin pool to scan across all tenants
-    async with get_admin_conn() as admin_conn:
+    async with get_admin_conn(service_name="trip_store") as admin_conn:
         if not admin_conn:
             return 0
         async with admin_conn.cursor() as cur:
@@ -70,11 +68,11 @@ async def reconcile_stale_workflows() -> int:
                 """
                 SELECT a.attempt_id, a.tenant_id, a.trip_id, a.correlation_id, a.idempotency_key,
                        a.status, a.requested_domains, a.domain_states, a.attempt_number,
-                       a.created_by, t.status AS trip_status, t.active_correlation_id, t.user_query
+                       a.created_by, t.status AS trip_status, t.active_correlation_id, t.user_query, t.lock_version
                 FROM trip_workflow_attempts a
                 JOIN trips t ON (t.trip_id = a.trip_id AND t.tenant_id = a.tenant_id)
                 WHERE a.status IN ('QUEUED', 'RUNNING')
-                  AND (a.deadline_at < NOW() OR COALESCE(a.last_heartbeat_at, a.started_at, a.created_at) < NOW() - INTERVAL '%s seconds')
+                  AND (a.deadline_at < NOW() OR COALESCE(a.last_heartbeat_at, a.started_at, a.created_at) < NOW() - (%s * INTERVAL '1 second'))
                   AND t.deleted_at IS NULL
                 FOR UPDATE OF a SKIP LOCKED;
                 """,
@@ -96,12 +94,16 @@ async def reconcile_stale_workflows() -> int:
                     trip_status,
                     active_cid,
                     user_query,
+                    lock_version,
                 ) = row
                 logger.warning(
                     f"Reconciler evaluating stale attempt '{attempt_id}' for trip '{trip_id}' (correlation: '{correlation_id}')"
                 )
                 # Check active execution fence
-                if active_cid and active_cid != correlation_id:
+                if trip_status != "CANCELLED" and (
+                    active_cid != correlation_id
+                    or trip_status not in ("PLANNING", "EDITING")
+                ):
                     logger.info(
                         f"Attempt '{attempt_id}' is no longer active for trip '{trip_id}' (active: '{active_cid}'); marking STALE."
                     )
@@ -127,27 +129,28 @@ async def reconcile_stale_workflows() -> int:
                         "UPDATE trip_workflow_attempts SET status = 'CANCELLED', cancelled_at = NOW(), updated_at = NOW() WHERE attempt_id = %s;",
                         (attempt_id,),
                     )
-                    async with get_tenant_conn(tenant_id) as t_conn:
-                        if t_conn:
-                            try:
-                                await transition_trip(
-                                    tenant_id=tenant_id,
-                                    trip_id=trip_id,
-                                    expected_status=["PLANNING", "EDITING", "DRAFT"],
-                                    new_status="CANCELLED",
-                                    actor_user_id=created_by,
-                                    correlation_id=correlation_id,
-                                    conn=t_conn,
-                                )
-                            except (
-                                RuntimeError,
-                                ValueError,
-                                KeyError,
-                                TypeError,
-                                OSError,
-                                AttributeError,
-                            ) as exc:
-                                logger.debug(f"Transition to CANCELLED skipped: {exc}")
+                    await cur.execute("SELECT set_tenant_context(%s);", (tenant_id,))
+                    t_conn = admin_conn
+                    if t_conn:
+                        try:
+                            await transition_trip(
+                                tenant_id=tenant_id,
+                                trip_id=trip_id,
+                                expected_status=["PLANNING", "EDITING", "DRAFT"],
+                                new_status="CANCELLED",
+                                actor_user_id=created_by,
+                                correlation_id=correlation_id,
+                                conn=t_conn,
+                            )
+                        except (
+                            RuntimeError,
+                            ValueError,
+                            KeyError,
+                            TypeError,
+                            OSError,
+                            AttributeError,
+                        ) as exc:
+                            logger.debug(f"Transition to CANCELLED skipped: {exc}")
                     reconciled_count += 1
                     continue
                 # Parse domain states and requested domains
@@ -206,196 +209,189 @@ async def reconcile_stale_workflows() -> int:
                         if d_attempts < max_domain_attempts:
                             eligible_for_retry.append(domain)
                 # Execute tenant-scoped recovery logic
-                async with get_tenant_conn(tenant_id) as t_conn:
-                    if not t_conn:
-                        continue
-                    # Case A: Missing/failed domains exist and have retry budget remaining
-                    if eligible_for_retry:
-                        new_attempt_num = attempt_num + 1
-                        logger.info(
-                            f"Reconciler re-dispatching domains {eligible_for_retry} for trip '{trip_id}' (attempt {new_attempt_num})"
-                        )
-                        for domain in eligible_for_retry:
-                            curr_cnt = (
-                                domain_states.get(domain, {}).get("attempt_count", 0)
-                                if isinstance(domain_states.get(domain), dict)
-                                else 0
-                            )
-                            domain_states[domain] = {
-                                "status": "QUEUED",
-                                "attempt_count": curr_cnt + 1,
-                                "started_at": datetime.now(UTC).isoformat(),
-                                "last_error_code": "STALE_RECOVERY_RETRY",
-                                "retryable": True,
-                            }
-                        # Update attempt row
-                        await cur.execute(
-                            """
-                            UPDATE trip_workflow_attempts
-                            SET domain_states = %s::jsonb,
-                                attempt_number = %s,
-                                last_heartbeat_at = NOW(),
-                                updated_at = NOW()
-                            WHERE attempt_id = %s;
-                            """,
-                            (json.dumps(domain_states), new_attempt_num, attempt_id),
-                        )
-                        # Construct & dispatch recovery event
-                        evt_id = f"evt_{uuid.uuid4().hex[:12]}"
-                        payload_dict = {
-                            "trip_id": trip_id,
-                            "correlation_id": correlation_id,
-                            "user_id": created_by,
-                            "tenant_id": tenant_id,
-                            "user_query": user_query or "",
-                            "workflow_mode": "full",
-                            "idempotency_key": idem_key,
-                            "planning_attempt_count": new_attempt_num,
-                            "attempt_id": attempt_id,
-                            "requested_domains": eligible_for_retry,
-                            "preserve_user_edits": True,
-                            "created_at": datetime.now(UTC).isoformat(),
-                        }
-                        ce_payload = {
-                            "specversion": "1.0",
-                            "id": evt_id,
-                            "source": "/services/trip-store-recovery",
-                            "type": "com.travelbrain.trip.planning_initiated.v1",
-                            "subject": correlation_id,
-                            "datacontenttype": "application/json",
-                            "data": payload_dict,
-                        }
-                        # Record event & write to outbox
-                        async with t_conn.cursor() as t_cur:
-                            await t_cur.execute(
-                                """
-                                INSERT INTO trip_events (id, tenant_id, correlation_id, event_type, payload)
-                                VALUES (%s, %s, %s, %s, %s::jsonb);
-                                """,
-                                (
-                                    evt_id,
-                                    tenant_id,
-                                    correlation_id,
-                                    "com.travelbrain.trip.workflow.recovery_redispatched.v1",
-                                    json.dumps(payload_dict),
-                                ),
-                            )
-                            await t_cur.execute(
-                                """
-                                INSERT INTO outbox (tenant_id, correlation_id, stream_name, event_type, payload)
-                                VALUES (%s, %s, %s, %s, %s::jsonb);
-                                """,
-                                (
-                                    tenant_id,
-                                    correlation_id,
-                                    "stream:travel:planning:initiated",
-                                    "com.travelbrain.trip.planning_initiated.v1",
-                                    json.dumps(ce_payload),
-                                ),
-                            )
-                        # Publish to event bus for immediate processing
-                        ce_evt = CloudEvent[Any](
-                            id=evt_id,
-                            source="/services/trip-store-recovery",
-                            type="com.travelbrain.trip.planning_initiated.v1",
-                            subject=correlation_id,
-                            data=payload_dict,
-                        )
-                        await event_bus.publish(
-                            "stream:travel:planning:initiated", ce_evt
-                        )
-                        reconciled_count += 1
-                        continue
-                    # Case B: All agent domains completed, synthesis is pending/stale
-                    synth_state = (
-                        domain_states.get("synthesis", {}).get("status")
-                        if isinstance(domain_states.get("synthesis"), dict)
-                        else None
+                await cur.execute("SELECT set_tenant_context(%s);", (tenant_id,))
+                t_conn = admin_conn
+                if not t_conn:
+                    continue
+                # Case A: Missing/failed domains exist and retry logic shares the admin transaction
+                if eligible_for_retry:
+                    new_attempt_num = attempt_num + 1
+                    logger.info(
+                        f"Reconciler re-dispatching domains {eligible_for_retry} for trip '{trip_id}' (attempt {new_attempt_num})"
                     )
-                    if not missing_or_failed and synth_state != "COMPLETED":
-                        logger.info(
-                            f"Reconciler triggering synthesis for trip '{trip_id}' (correlation: '{correlation_id}')"
-                        )
-                        from services.synthesis_service.barrier import (
-                            BarrierStateMachine,
-                        )
-
-                        barrier_sm = BarrierStateMachine(event_bus.client)
-                        await barrier_sm.try_claim_synthesis(
-                            correlation_id, force_partial=True, tenant_id=tenant_id
-                        )
-                        curr_synth_cnt = (
-                            domain_states.get("synthesis", {}).get("attempt_count", 0)
-                            if isinstance(domain_states.get("synthesis"), dict)
+                    for domain in eligible_for_retry:
+                        curr_cnt = (
+                            domain_states.get(domain, {}).get("attempt_count", 0)
+                            if isinstance(domain_states.get(domain), dict)
                             else 0
                         )
-                        domain_states["synthesis"] = {
-                            "status": "RUNNING",
-                            "attempt_count": curr_synth_cnt + 1,
+                        domain_states[domain] = {
+                            "status": "QUEUED",
+                            "attempt_count": curr_cnt + 1,
                             "started_at": datetime.now(UTC).isoformat(),
+                            "last_error_code": "STALE_RECOVERY_RETRY",
+                            "retryable": True,
                         }
-                        await cur.execute(
+                    # Update attempt row
+                    await cur.execute(
+                        """
+                        UPDATE trip_workflow_attempts
+                        SET domain_states = %s::jsonb,
+                            attempt_number = %s,
+                            last_heartbeat_at = NOW(),
+                            updated_at = NOW()
+                        WHERE attempt_id = %s;
+                        """,
+                        (json.dumps(domain_states), new_attempt_num, attempt_id),
+                    )
+                    # Construct & dispatch recovery event
+                    evt_id = f"evt_{uuid.uuid4().hex[:12]}"
+                    payload_dict = {
+                        "trip_id": trip_id,
+                        "correlation_id": correlation_id,
+                        "user_id": created_by,
+                        "tenant_id": tenant_id,
+                        "user_query": user_query or "",
+                        "workflow_mode": "full",
+                        "idempotency_key": idem_key,
+                        "planning_attempt_count": new_attempt_num,
+                        "expected_version_number": lock_version,
+                        "attempt_id": attempt_id,
+                        "requested_domains": eligible_for_retry,
+                        "preserve_user_edits": True,
+                        "created_at": datetime.now(UTC).isoformat(),
+                    }
+                    ce_payload = {
+                        "specversion": "1.0",
+                        "id": evt_id,
+                        "source": "/services/trip-store-recovery",
+                        "type": "com.travelbrain.trip.planning_initiated.v1",
+                        "subject": correlation_id,
+                        "datacontenttype": "application/json",
+                        "data": payload_dict,
+                    }
+                    # Record event & write to outbox
+                    async with t_conn.cursor() as t_cur:
+                        await t_cur.execute(
                             """
-                            UPDATE trip_workflow_attempts
-                            SET domain_states = %s::jsonb,
-                                last_heartbeat_at = NOW(),
-                                updated_at = NOW()
-                            WHERE attempt_id = %s;
-                            """,
-                            (json.dumps(domain_states), attempt_id),
-                        )
-                        reconciled_count += 1
-                        continue
-                    # Case C: Retry budget exhausted for failed domains
-                    if missing_or_failed and not eligible_for_retry:
-                        has_any_results = any(
-                            f"{d}_results" in barrier_data for d in agent_domains
-                        )
-                        final_status = "PARTIAL" if has_any_results else "FAILED"
-                        logger.warning(
-                            f"Reconciler marking trip '{trip_id}' as {final_status} (retry budget exhausted for {missing_or_failed})"
-                        )
-                        await cur.execute(
-                            """
-                            UPDATE trip_workflow_attempts
-                            SET status = %s,
-                                error_code = 'RETRY_BUDGET_EXHAUSTED',
-                                error_message = %s,
-                                completed_at = NOW(),
-                                updated_at = NOW()
-                            WHERE attempt_id = %s;
+                            INSERT INTO trip_events (id, tenant_id, correlation_id, event_type, payload)
+                            VALUES (%s, %s, %s, %s, %s::jsonb);
                             """,
                             (
-                                final_status,
-                                f"Retry budget exhausted for domains: {', '.join(missing_or_failed)}",
-                                attempt_id,
+                                evt_id,
+                                tenant_id,
+                                correlation_id,
+                                "com.travelbrain.trip.workflow.recovery_redispatched.v1",
+                                json.dumps(payload_dict),
                             ),
                         )
-                        async with t_conn.cursor() as t_cur:
-                            try:
-                                await transition_trip(
-                                    tenant_id=tenant_id,
-                                    trip_id=trip_id,
-                                    expected_status=["PLANNING", "EDITING"],
-                                    new_status=final_status,
-                                    actor_user_id=created_by,
-                                    correlation_id=correlation_id,
-                                    error_code="RETRY_BUDGET_EXHAUSTED",
-                                    error_message=f"Retry budget exhausted for domains: {', '.join(missing_or_failed)}",
-                                    conn=t_conn,
-                                )
-                            except (
-                                RuntimeError,
-                                ValueError,
-                                KeyError,
-                                TypeError,
-                                OSError,
-                                AttributeError,
-                            ) as exc:
-                                logger.debug(
-                                    f"Transition to {final_status} during recovery skipped: {exc}"
-                                )
-                        reconciled_count += 1
+                        await t_cur.execute(
+                            """
+                            INSERT INTO outbox (tenant_id, correlation_id, stream_name, event_type, payload)
+                            VALUES (%s, %s, %s, %s, %s::jsonb);
+                            """,
+                            (
+                                tenant_id,
+                                correlation_id,
+                                "stream:travel:planning:initiated",
+                                "com.travelbrain.trip.planning_initiated.v1",
+                                json.dumps(ce_payload),
+                            ),
+                        )
+                    # The transactional outbox relay is the sole publisher. Direct XADD here
+                    # would duplicate the same recovery event and bypass commit ordering.
+                    reconciled_count += 1
+                    continue
+                # Case B: All agent domains completed, synthesis is pending/stale
+                synth_state = (
+                    domain_states.get("synthesis", {}).get("status")
+                    if isinstance(domain_states.get("synthesis"), dict)
+                    else None
+                )
+                if not missing_or_failed and synth_state != "COMPLETED":
+                    logger.info(
+                        f"Reconciler triggering synthesis for trip '{trip_id}' (correlation: '{correlation_id}')"
+                    )
+                    from services.synthesis_service.barrier import (
+                        BarrierStateMachine,
+                    )
+
+                    barrier_sm = BarrierStateMachine(event_bus.client)
+                    await barrier_sm.try_claim_synthesis(
+                        correlation_id, force_partial=True, tenant_id=tenant_id
+                    )
+                    curr_synth_cnt = (
+                        domain_states.get("synthesis", {}).get("attempt_count", 0)
+                        if isinstance(domain_states.get("synthesis"), dict)
+                        else 0
+                    )
+                    domain_states["synthesis"] = {
+                        "status": "RUNNING",
+                        "attempt_count": curr_synth_cnt + 1,
+                        "started_at": datetime.now(UTC).isoformat(),
+                    }
+                    await cur.execute(
+                        """
+                        UPDATE trip_workflow_attempts
+                        SET domain_states = %s::jsonb,
+                            last_heartbeat_at = NOW(),
+                            updated_at = NOW()
+                        WHERE attempt_id = %s;
+                        """,
+                        (json.dumps(domain_states), attempt_id),
+                    )
+                    reconciled_count += 1
+                    continue
+                # Case C: Retry budget exhausted for failed domains
+                if missing_or_failed and not eligible_for_retry:
+                    has_any_results = any(
+                        f"{d}_results" in barrier_data for d in agent_domains
+                    )
+                    final_status = "PARTIAL" if has_any_results else "FAILED"
+                    logger.warning(
+                        f"Reconciler marking trip '{trip_id}' as {final_status} (retry budget exhausted for {missing_or_failed})"
+                    )
+                    await cur.execute(
+                        """
+                        UPDATE trip_workflow_attempts
+                        SET status = %s,
+                            error_code = 'RETRY_BUDGET_EXHAUSTED',
+                            error_message = %s,
+                            completed_at = NOW(),
+                            updated_at = NOW()
+                        WHERE attempt_id = %s;
+                        """,
+                        (
+                            final_status,
+                            f"Retry budget exhausted for domains: {', '.join(missing_or_failed)}",
+                            attempt_id,
+                        ),
+                    )
+                    async with t_conn.cursor() as t_cur:
+                        try:
+                            await transition_trip(
+                                tenant_id=tenant_id,
+                                trip_id=trip_id,
+                                expected_status=["PLANNING", "EDITING"],
+                                new_status=final_status,
+                                actor_user_id=created_by,
+                                correlation_id=correlation_id,
+                                error_code="RETRY_BUDGET_EXHAUSTED",
+                                error_message=f"Retry budget exhausted for domains: {', '.join(missing_or_failed)}",
+                                conn=t_conn,
+                            )
+                        except (
+                            RuntimeError,
+                            ValueError,
+                            KeyError,
+                            TypeError,
+                            OSError,
+                            AttributeError,
+                        ) as exc:
+                            logger.debug(
+                                f"Transition to {final_status} during recovery skipped: {exc}"
+                            )
+                    reconciled_count += 1
     return reconciled_count
 
 
@@ -464,9 +460,17 @@ async def handle_liveness(request: web.Request) -> web.Response:
 
 
 async def handle_readiness(request: web.Request) -> web.Response:
-    db_ok = await db_health_check(service_name="trip_store_recovery")
-    if db_ok and not stop_event.is_set():
-        return web.json_response({"status": "READY", "database": "connected"})
+    db_ok = await db_health_check(service_name="trip_store")
+    redis_ok = await event_bus.health_check()
+    env = get_settings().app.environment.lower()
+    if db_ok and redis_ok and not stop_event.is_set():
+        return web.json_response(
+            {"status": "READY", "database": "connected", "redis": "connected"}
+        )
+    if env in ("production", "staging"):
+        return web.json_response(
+            {"status": "UNHEALTHY", "database": db_ok, "redis": redis_ok}, status=503
+        )
     return web.json_response({"status": "UNHEALTHY"}, status=503)
 
 

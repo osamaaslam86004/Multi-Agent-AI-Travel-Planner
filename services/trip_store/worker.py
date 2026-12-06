@@ -16,6 +16,7 @@ from services.common.db import (
     db_is_workflow_cancelled,
     db_is_workflow_current,
     db_mark_event_processed,
+    init_db_pool,
     upsert_trip_result,
 )
 from services.common.event_bus import EventBus
@@ -46,14 +47,24 @@ async def handle_liveness(request: web.Request) -> web.Response:
 
 async def handle_readiness(request: web.Request) -> web.Response:
     db_ok = await db_health_check(service_name="trip_store")
+    redis_ok = await event_bus.health_check()
     env = get_settings().app.environment.lower()
-    if not db_ok and env in ("production", "staging"):
+    if (not db_ok or not redis_ok) and env in ("production", "staging"):
         return web.json_response(
-            {"status": "UNHEALTHY", "database": "unavailable"}, status=503
+            {
+                "status": "UNHEALTHY",
+                "database": "connected" if db_ok else "unavailable",
+                "redis": "connected" if redis_ok else "unavailable",
+            },
+            status=503,
         )
     if is_healthy and not stop_event.is_set():
         return web.json_response(
-            {"status": "READY", "database": "connected" if db_ok else "degraded"}
+            {
+                "status": "READY",
+                "database": "connected" if db_ok else "degraded",
+                "redis": "connected" if redis_ok else "degraded",
+            }
         )
     return web.json_response({"status": "DRAINING"}, status=503)
 
@@ -79,11 +90,13 @@ async def handle_synthesis_completed(event: CloudEvent[Any]) -> None:
         return
     user_id = data.get("user_id", "guest")
     raw_tenant = data.get("tenant_id")
-    tenant_id = (
-        raw_tenant if raw_tenant and str(raw_tenant).strip() else "default"
-    ).strip()
+    if not raw_tenant or not str(raw_tenant).strip():
+        raise ValueError("Synthesis completion is missing authenticated tenant_id")
+    tenant_id = str(raw_tenant).strip()
     raw_trip_id = data.get("trip_id")
-    trip_id: str = str(raw_trip_id) if raw_trip_id is not None else str(cid)
+    if not raw_trip_id or not str(raw_trip_id).strip():
+        raise ValueError("Synthesis completion is missing durable trip_id")
+    trip_id: str = str(raw_trip_id).strip()
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
     # Gap H: Idempotency check
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
@@ -96,11 +109,15 @@ async def handle_synthesis_completed(event: CloudEvent[Any]) -> None:
         logger.warning(
             f"Workflow '{cid}' is cancelled; ignoring stale synthesis completion."
         )
+        if event.id:
+            await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
     if not await db_is_workflow_current(tenant_id, trip_id, cid):
         logger.warning(
             f"Workflow '{cid}' is no longer active correlation for trip '{trip_id}'; ignoring superseded synthesis completion."
         )
+        if event.id:
+            await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
     user_query = data.get("user_query", "")
     flight_results = data.get("flight_results", "")
@@ -140,11 +157,13 @@ async def handle_synthesis_completed(event: CloudEvent[Any]) -> None:
         gen_items=itinerary_items,
         gen_budgets=budget_entries,
     )
-    if res and event.id:
+    if event.id:
+        # Persist the no-op decision too, so a crash before XACK cannot loop a stale event forever.
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
 
 
 async def main() -> None:
+    await init_db_pool(service_name="trip_store")
     await event_bus.connect()
     loop = asyncio.get_running_loop()
 

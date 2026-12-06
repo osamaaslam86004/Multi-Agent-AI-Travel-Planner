@@ -37,6 +37,12 @@ async def replay_dlq(
     max_replays: int = 3,
 ) -> int:
     """Replays messages from DLQ back to their original stream with filtering, hard replay caps, and eligibility validation (Section 6.8)."""
+    if not tenant_id or not tenant_id.strip():
+        raise ValueError("A non-empty tenant_id is required for DLQ replay")
+    if limit < 1 or limit > 1000 or max_replays < 1 or max_replays > 10:
+        raise ValueError(
+            "DLQ replay bounds must be limit 1..1000 and max_replays 1..10"
+        )
     r = aioredis.from_url(
         REDIS_URL, password=REDIS_PASSWORD or None, decode_responses=True
     )
@@ -70,7 +76,15 @@ async def replay_dlq(
             # Extract replay count
             curr_replay_count = 0
             if isinstance(event_dict, dict):
-                curr_replay_count = int(event_dict.get("replay_count", 0))
+                prior_data = event_dict.get("data", {})
+                replay_meta = (
+                    prior_data.get("_dlq_replay", {})
+                    if isinstance(prior_data, dict)
+                    else {}
+                )
+                curr_replay_count = int(
+                    replay_meta.get("replay_count", event_dict.get("replay_count", 0))
+                )
             # Enforce hard replay cap
             if curr_replay_count >= max_replays:
                 logger.warning(
@@ -95,51 +109,69 @@ async def replay_dlq(
                     )
                     await r.xdel(DLQ_STREAM, msg_id)
                 continue
-            # Extract correlation ID / trip ID
-            msg_cid = None
-            if isinstance(event_dict, dict):
-                msg_cid = event_dict.get("subject") or (
-                    event_dict.get("data", {}).get("correlation_id")
-                    if isinstance(event_dict.get("data"), dict)
-                    else None
+            # Extract and validate immutable event identity before considering replay.
+            msg_data = (
+                event_dict.get("data", {}) if isinstance(event_dict, dict) else {}
+            )
+            msg_cid = (
+                event_dict.get("subject") if isinstance(event_dict, dict) else None
+            )
+            msg_cid = msg_cid or (
+                msg_data.get("correlation_id") if isinstance(msg_data, dict) else None
+            )
+            event_tenant = (
+                msg_data.get("tenant_id") if isinstance(msg_data, dict) else None
+            )
+            event_trip_id = (
+                msg_data.get("trip_id") if isinstance(msg_data, dict) else None
+            )
+            if not event_tenant or str(event_tenant) != tenant_id:
+                logger.warning(
+                    "Skipping DLQ message %s: tenant identity missing or mismatched",
+                    msg_id,
                 )
-            if trip_id and msg_cid != trip_id:
+                continue
+            if trip_id and trip_id not in (msg_cid, event_trip_id):
                 logger.debug(
                     f"Skipping msg {msg_id}: correlation '{msg_cid}' does not match target '{trip_id}'"
                 )
                 continue
-            # Eligibility check against PostgreSQL (Section 6.8)
-            if eligibility_check and msg_cid:
-                try:
-                    trip = await get_trip_by_id(msg_cid, tenant_id=tenant_id)
-                    if trip and trip.get("status") in (
-                        "CANCELLED",
-                        "ARCHIVED",
-                        "DELETED",
-                    ):
-                        logger.warning(
-                            f"Skipping replay for msg {msg_id}: trip '{msg_cid}' is in terminal status '{trip.get('status')}'"
-                        )
-                        continue
-                    attempt = await db_get_workflow_attempt(tenant_id, msg_cid)
-                    if attempt and attempt.get("status") in (
-                        "CANCELLED",
-                        "COMPLETED",
-                        "FAILED",
-                    ):
-                        logger.warning(
-                            f"Skipping replay for msg {msg_id}: workflow attempt '{msg_cid}' is in status '{attempt.get('status')}'"
-                        )
-                        continue
-                except (
-                    RuntimeError,
-                    ValueError,
-                    KeyError,
-                    TypeError,
-                    OSError,
-                    AttributeError,
-                ) as exc:
-                    logger.debug(f"Eligibility lookup exception for {msg_cid}: {exc}")
+            # PostgreSQL is authoritative: replay only the currently active workflow.
+            if not msg_cid or not event_trip_id:
+                logger.warning(
+                    "Skipping DLQ message %s: durable trip/workflow identity missing",
+                    msg_id,
+                )
+                continue
+            if eligibility_check:
+                trip = await get_trip_by_id(
+                    str(event_trip_id), tenant_id=tenant_id, replica=False
+                )
+                if not trip or trip.get("deleted_at") is not None:
+                    logger.warning(
+                        "Skipping DLQ message %s: trip is missing or deleted", msg_id
+                    )
+                    continue
+                if trip.get("active_correlation_id") != msg_cid or trip.get(
+                    "status"
+                ) not in ("PLANNING", "EDITING"):
+                    logger.warning(
+                        "Skipping DLQ message %s: workflow is no longer active", msg_id
+                    )
+                    continue
+                attempt = await db_get_workflow_attempt(tenant_id, msg_cid)
+                if (
+                    not attempt
+                    or attempt.get("trip_id") != event_trip_id
+                    or attempt.get("status") not in ("QUEUED", "RUNNING")
+                ):
+                    logger.warning(
+                        "Skipping DLQ message %s: workflow attempt is not replay-eligible",
+                        msg_id,
+                    )
+                    continue
+            else:
+                raise ValueError("DLQ replay eligibility checks cannot be disabled")
             if dry_run:
                 logger.info(
                     f"[DRY-RUN] Would replay msg {msg_id} -> {orig_stream} (CID: {msg_cid}, attempt: {curr_replay_count + 1})"
@@ -149,9 +181,15 @@ async def replay_dlq(
             # Perform actual replay preserving event ID and adding replay metadata
             new_replay_count = curr_replay_count + 1
             if isinstance(event_dict, dict):
-                event_dict["replayed_at"] = datetime.now(UTC).isoformat()
-                event_dict["replayed_by"] = f"dlq_replay_operator_{tenant_id}"
-                event_dict["replay_count"] = new_replay_count
+                event_data = event_dict.setdefault("data", {})
+                if not isinstance(event_data, dict):
+                    event_data = {"payload": event_data}
+                    event_dict["data"] = event_data
+                event_data["_dlq_replay"] = {
+                    "replayed_at": datetime.now(UTC).isoformat(),
+                    "replayed_by": f"dlq_replay_operator_{tenant_id}",
+                    "replay_count": new_replay_count,
+                }
             ce = (
                 CloudEvent[Any](**event_dict)
                 if isinstance(event_dict, dict) and "specversion" in event_dict
@@ -161,27 +199,17 @@ async def replay_dlq(
             )
             # Record persistent audit event in PostgreSQL
             if msg_cid:
-                try:
-                    await record_trip_event(
-                        tenant_id=tenant_id,
-                        correlation_id=msg_cid,
-                        event_type="com.travelbrain.dlq.replayed.v1",
-                        payload={
-                            "dlq_msg_id": msg_id,
-                            "original_stream": orig_stream,
-                            "replay_count": new_replay_count,
-                            "replayed_at": datetime.now(UTC).isoformat(),
-                        },
-                    )
-                except (
-                    RuntimeError,
-                    ValueError,
-                    KeyError,
-                    TypeError,
-                    OSError,
-                    AttributeError,
-                ) as exc:
-                    logger.debug(f"Audit event recording failed for DLQ replay: {exc}")
+                await record_trip_event(
+                    tenant_id=tenant_id,
+                    correlation_id=msg_cid,
+                    event_type="com.travelbrain.dlq.replayed.v1",
+                    payload={
+                        "dlq_msg_id": msg_id,
+                        "original_stream": orig_stream,
+                        "replay_count": new_replay_count,
+                        "replayed_at": datetime.now(UTC).isoformat(),
+                    },
+                )
             payload = ce.model_dump()
             await r.xadd(
                 orig_stream,
@@ -230,13 +258,13 @@ def main() -> None:
     parser.add_argument(
         "--tenant-id",
         type=str,
-        default="default",
+        required=True,
         help="Tenant ID for eligibility checks",
     )
     parser.add_argument(
         "--no-eligibility-check",
         action="store_true",
-        help="Bypass PostgreSQL trip status check",
+        help="Deprecated; eligibility checks cannot be bypassed",
     )
     parser.add_argument(
         "--max-replays",

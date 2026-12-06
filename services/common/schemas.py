@@ -60,6 +60,7 @@ class PlanningInitiatedPayload(BaseModel):
 
 class FlightResultPayload(BaseModel):
     correlation_id: str
+    trip_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -73,6 +74,7 @@ class FlightResultPayload(BaseModel):
 
 class HotelResultPayload(BaseModel):
     correlation_id: str
+    trip_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -86,6 +88,7 @@ class HotelResultPayload(BaseModel):
 
 class WeatherResultPayload(BaseModel):
     correlation_id: str
+    trip_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""

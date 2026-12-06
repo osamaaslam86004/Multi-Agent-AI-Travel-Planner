@@ -6,14 +6,11 @@ login history tracking, active sessions, invitations, grace period soft-deletion
 
 import hashlib
 import logging
-import os
 import secrets
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-
-import httpx
 
 from services.auth_service.models import (
     AccountStatus,
@@ -51,6 +48,22 @@ _in_memory_sessions: dict[str, list[dict[str, Any]]] = {}
 
 class UserLifecycleService:
     """Core User Profile and Account Lifecycle Service with Postgres persistence."""
+
+    async def _tenant_for_user(self, user_id: str) -> str:
+        from services.common.db import get_admin_conn
+
+        async with get_admin_conn(service_name="auth_service") as conn:
+            if not conn:
+                raise RuntimeError("Cannot resolve tenant for session revocation")
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT tenant_id FROM user_profiles WHERE user_id = %s LIMIT 1;",
+                    (user_id,),
+                )
+                row = await cur.fetchone()
+                if not row or not row[0]:
+                    raise KeyError(f"Tenant for user '{user_id}' not found")
+                return str(row[0])
 
     def __init__(self, redis_client: Any = None):
         self.redis = redis_client
@@ -246,7 +259,11 @@ class UserLifecycleService:
         _in_memory_profiles[user_id] = profile
         r = await get_redis_client()
         if r is not None:
-            await r.set(f"user_status:{user_id}", new_status.value)
+            await r.set(
+                f"tenant:{profile.tenant_id}:auth:user_status:{user_id}",
+                new_status.value,
+                ex=86400 * 30,
+            )
         if new_status in (
             AccountStatus.SUSPENDED,
             AccountStatus.DEACTIVATED,
@@ -567,49 +584,40 @@ class UserLifecycleService:
         return res
 
     async def revoke_session(self, user_id: str, session_id: str) -> bool:
-        if user_id in _in_memory_sessions:
-            _in_memory_sessions[user_id] = [
-                s for s in _in_memory_sessions[user_id] if s["session_id"] != session_id
-            ]
+        tenant_id = await self._tenant_for_user(user_id)
         r = await get_redis_client()
-        if r:
-            await r.setex(f"revoked:sid:{session_id}", 86400, "true")
+        if r is None:
+            raise RuntimeError("Distributed session revocation unavailable")
+        import hashlib
+
+        sid_digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+        await r.setex(
+            f"tenant:{tenant_id}:auth:revoked:sid:{sid_digest}", 86400, "true"
+        )
+        await r.delete(f"tenant:{tenant_id}:auth:session:{session_id}")
+        await r.srem(f"tenant:{tenant_id}:auth:user_sessions:{user_id}", session_id)
         return True
 
     async def logout_all_devices(self, user_id: str) -> int:
-        count = len(_in_memory_sessions.get(user_id, []))
-        _in_memory_sessions[user_id] = []
+        tenant_id = await self._tenant_for_user(user_id)
         r = await get_redis_client()
-        if r is None and os.getenv("ENVIRONMENT", "development").lower() in (
-            "production",
-            "staging",
-        ):
+        if r is None:
             raise RuntimeError("Distributed revocation state unavailable")
-        if r:
-            now_ts = str(time.time())
-            await r.set(f"tokens_valid_after:{user_id}", now_ts)
-            await r.set(f"user_tokens_valid_after:{user_id}", now_ts)
-            try:
-                idx_keys = await r.keys(f"user_sessions:*:{user_id}")
-                for idx_key in idx_keys:
-                    parts = idx_key.split(":", 2)
-                    tenant = parts[1] if len(parts) == 3 else "default"
-                    sids = await r.smembers(idx_key)
-                    for sid in sids:
-                        await r.delete(f"session:{tenant}:{sid}")
-                        count += 1
-                    await r.delete(idx_key)
-            except (
-                httpx.HTTPError,
-                RuntimeError,
-                ValueError,
-                OSError,
-                AttributeError,
-                TypeError,
-            ) as exc:
-                logger.warning(f"Failed deleting BFF sessions for {user_id}: {exc}")
-        logger.info(f"User '{user_id}' logged out from all {count} devices.")
-        return count
+        now_ts = str(time.time())
+        await r.set(
+            f"tenant:{tenant_id}:auth:user_tokens_valid_after:{user_id}",
+            now_ts,
+            ex=86400 * 30,
+        )
+        index_key = f"tenant:{tenant_id}:auth:user_sessions:{user_id}"
+        session_ids = await r.smembers(index_key)
+        for sid in session_ids:
+            await r.delete(f"tenant:{tenant_id}:auth:session:{sid}")
+        await r.delete(index_key)
+        logger.info(
+            "User '%s' logged out from all %s devices.", user_id, len(session_ids)
+        )
+        return len(session_ids)
 
 
 lifecycle_service = UserLifecycleService()
