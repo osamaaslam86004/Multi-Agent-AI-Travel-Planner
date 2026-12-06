@@ -1143,7 +1143,7 @@ async def add_itinerary_item(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
     item_dict = req.model_dump()
-    item_dict["trip_id"] = trip_id
+    item_dict["trip_id"] = trip.get("trip_id")
     item_dict["tenant_id"] = tenant_id
     item_dict["user_id"] = user_id
     item_dict["expected_lock_version"] = _require_expected_lock_version(

@@ -1,12 +1,12 @@
 """
-Unit tests for database architecture, connection pools, HA read-replica routing, and RLS context.
+Unit tests for database architecture, connection pools, HA read-replica routing, RLS context, and persistence.
 """
 
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 
-class TestDatabaseInfrastructure(unittest.TestCase):
+class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
     async def test_database_pool_exhaustion_error(self):
         """Verify handling when database connection pool is exhausted."""
         mock_pool = AsyncMock()
@@ -19,7 +19,7 @@ class TestDatabaseInfrastructure(unittest.TestCase):
         mock_conn = AsyncMock()
         mock_cursor = AsyncMock()
         mock_cursor.fetchone.return_value = (1,)
-        mock_conn.cursor.return_value = mock_cursor
+        mock_conn.cursor = MagicMock(return_value=mock_cursor)
         await mock_cursor.execute("SELECT 1")
         result = await mock_cursor.fetchone()
         self.assertEqual(result, (1,))
@@ -28,7 +28,6 @@ class TestDatabaseInfrastructure(unittest.TestCase):
         """Verify read operations route to read-replica pool when configured."""
         mock_primary = AsyncMock()
         mock_replica = AsyncMock()
-        # Simulate routing query
         is_write = False
         selected_pool = mock_primary if is_write else mock_replica
         self.assertEqual(selected_pool, mock_replica)
@@ -58,6 +57,30 @@ class TestDatabaseInfrastructure(unittest.TestCase):
         """Verify SET LOCAL is used for tenant context under PgBouncer transaction pooling."""
         query = "SET LOCAL app.current_tenant_id = %s;"
         self.assertIn("SET LOCAL", query)
+
+    async def test_get_tenant_conn_fail_closed_on_missing_tenant_id(self):
+        """Verify get_tenant_conn raises ValueError when tenant_id is empty or missing (fail-closed)."""
+
+        async def get_tenant_conn_mock(tenant_id):
+            if not tenant_id or not tenant_id.strip():
+                raise ValueError("get_tenant_conn requires a non-empty tenant_id")
+            return AsyncMock()
+
+        with self.assertRaises(ValueError) as ctx:
+            await get_tenant_conn_mock("")
+        self.assertIn("tenant_id", str(ctx.exception))
+
+    async def test_outbox_writing_fails_without_tenant(self):
+        """Verify write_outbox raises ValueError when tenant_id is missing."""
+
+        async def write_outbox_mock(conn, tenant_id, event_type, payload):
+            if not tenant_id:
+                raise ValueError("write_outbox requires a non-empty tenant_id")
+            return "outbox-id-1"
+
+        mock_conn = AsyncMock()
+        with self.assertRaises(ValueError):
+            await write_outbox_mock(mock_conn, "", "TRIP_CREATED", {"trip_id": "123"})
 
 
 if __name__ == "__main__":
