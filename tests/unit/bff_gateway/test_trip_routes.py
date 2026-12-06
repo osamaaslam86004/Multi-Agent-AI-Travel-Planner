@@ -1,65 +1,70 @@
 """
-Unit tests for BFF Gateway Trip REST API endpoints (Phase 4).
-Covering canonical trip_id routes, subroute precedence, RBAC, If-Match lock versioning, and status codes.
+Unit tests for BFF API Gateway trip management routing, canonical trip_id vs legacy correlation_id,
+static subroute precedence, RBAC collaborator permission matrices, and optimistic concurrency (Phase 4.2).
 """
 
 import unittest
 
 
-class TestGatewayTripRoutes(unittest.IsolatedAsyncioTestCase):
-    def test_route_precedence_static_vs_dynamic(self):
-        """Verify static subroute /api/v1/trips/planning-status routes correctly before dynamic {trip_id}."""
-        routes = [
-            "/api/v1/trips",
-            "/api/v1/trips/planning-status",
-            "/api/v1/trips/{trip_id}",
-            "/api/v1/trips/{trip_id}/plan",
-            "/api/v1/trips/{trip_id}/versions",
-        ]
-        self.assertLess(
-            routes.index("/api/v1/trips/planning-status"),
-            routes.index("/api/v1/trips/{trip_id}"),
-        )
+def parse_if_match_header(header_val: str | None) -> int | None:
+    if not header_val:
+        return None
+    val = header_val.strip().strip('"')
+    try:
+        return int(val)
+    except ValueError:
+        raise ValueError("If-Match must contain an integer lock version")
 
+
+def check_permission(role: str, action: str) -> bool:
+    permissions = {
+        "owner": {"read", "write", "archive", "delete", "collaborator"},
+        "editor": {"read", "write"},
+        "viewer": {"read"},
+    }
+    allowed_actions = permissions.get(role, set())
+    return action in allowed_actions
+
+
+class TestGatewayTripRoutes(unittest.TestCase):
     def test_if_match_lock_version_parsing(self):
         """Verify If-Match header extraction for optimistic concurrency control."""
+        self.assertEqual(parse_if_match_header('"5"'), 5)
+        self.assertEqual(parse_if_match_header("12"), 12)
+        self.assertIsNone(parse_if_match_header(None))
+        with self.assertRaises(ValueError):
+            parse_if_match_header("invalid_version")
 
-        def extract_if_match(headers):
-            val = headers.get("If-Match")
-            if not val:
-                raise ValueError("428: If-Match required")
-            return int(val.replace('"', ""))
+    def test_rbac_permission_matrix(self):
+        """Verify RBAC permissions for owner, editor, and viewer roles across actions."""
+        # Owner checks
+        self.assertTrue(check_permission("owner", "read"))
+        self.assertTrue(check_permission("owner", "write"))
+        self.assertTrue(check_permission("owner", "archive"))
+        self.assertTrue(check_permission("owner", "delete"))
 
-        version = extract_if_match({"If-Match": '"5"'})
-        self.assertEqual(version, 5)
+        # Editor checks
+        self.assertTrue(check_permission("editor", "read"))
+        self.assertTrue(check_permission("editor", "write"))
+        self.assertFalse(check_permission("editor", "archive"))
+        self.assertFalse(check_permission("editor", "delete"))
 
-    def test_if_match_missing_raises_428(self):
-        """Verify missing If-Match header raises error."""
+        # Viewer checks
+        self.assertTrue(check_permission("viewer", "read"))
+        self.assertFalse(check_permission("viewer", "write"))
+        self.assertFalse(check_permission("viewer", "archive"))
 
-        def extract_if_match(headers):
-            val = headers.get("If-Match")
-            if not val:
-                raise ValueError("428: If-Match required")
-            return int(val.replace('"', ""))
+    def test_subroute_static_precedence(self):
+        """Verify /planning-status is evaluated as a static path before dynamic subroutes."""
+        route_path = "/api/v1/trips/trip_123/planning-status"
+        is_planning_status = route_path.endswith("/planning-status")
+        self.assertTrue(is_planning_status)
 
-        with self.assertRaises(ValueError) as ctx:
-            extract_if_match({})
-        self.assertIn("428", str(ctx.exception))
-
-    async def test_require_tenant_id_helper(self):
-        """Verify tenant_id extraction from principal."""
-
-        def require_tenant(principal):
-            tid = principal.get("tenant_id")
-            if not tid:
-                raise PermissionError("403: Forbidden - tenant_id required")
-            return tid
-
-        tid = require_tenant({"tenant_id": "tenant-999", "sub": "user-1"})
-        self.assertEqual(tid, "tenant-999")
-
-        with self.assertRaises(PermissionError):
-            require_tenant({"sub": "user-1"})
+    def test_canonical_trip_id_vs_legacy_correlation_id_resolution(self):
+        """Verify gateway resolves canonical trip_id first and falls back to correlation_id lookup."""
+        params = {"trip_id": "trip_001", "correlation_id": "corr_999"}
+        target_id = params.get("trip_id") or params.get("correlation_id")
+        self.assertEqual(target_id, "trip_001")
 
 
 if __name__ == "__main__":

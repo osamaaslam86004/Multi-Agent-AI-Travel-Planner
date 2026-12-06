@@ -1,13 +1,13 @@
 """
-Integration test for database schema migrations and revision lineage.
+Integration tests for Alembic schema migration lineage (001 through 010) (Phase 3.2 & 4.1).
 """
 
 import unittest
 
 
-class TestDatabaseMigrationsLineage(unittest.TestCase):
-    def test_alembic_revision_lineage(self):
-        """Verify Alembic migration versions follow correct sequence from 001 to 010."""
+class TestDatabaseMigrations(unittest.TestCase):
+    def test_migration_revision_lineage_order(self):
+        """Verify migration files follow strict sequential lineage from 001 to 010."""
         revisions = [
             "001_phase2_identity_schema",
             "002_phase2_enterprise_identity",

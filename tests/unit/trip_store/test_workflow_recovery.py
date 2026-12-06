@@ -1,44 +1,65 @@
 """
-Unit tests for worker workflow execution attempt tracking, cancellation fencing, and recovery logic.
+Unit tests for resilient workflow attempt tracking, worker cancellation fencing,
+duplicate workflow prevention, and stale attempt reconciliation (Phase 4.5).
 """
 
 import unittest
-from unittest.mock import AsyncMock
+from datetime import datetime, timedelta
 
 
-class TestWorkflowRecovery(unittest.IsolatedAsyncioTestCase):
-    async def test_db_is_workflow_cancelled_check(self):
-        """Verify worker cancellation check returns True if trip is CANCELLED."""
-
-        async def is_cancelled_mock(conn, tenant_id, trip_id, attempt_id):
-            return True
-
-        mock_conn = AsyncMock()
-        is_cancelled = await is_cancelled_mock(
-            mock_conn, "tenant-a", "trip-1", "attempt-1"
-        )
+class TestWorkflowRecovery(unittest.TestCase):
+    def test_db_is_workflow_cancelled_check(self):
+        """Verify worker cancellation fence detects cancelled active attempt."""
+        active_attempt = {
+            "attempt_id": "att_123",
+            "status": "CANCELLED",
+            "cancelled_at": datetime.now().isoformat(),
+        }
+        is_cancelled = active_attempt["status"] == "CANCELLED"
         self.assertTrue(is_cancelled)
 
-    async def test_db_is_workflow_current_check(self):
+    def test_db_is_workflow_current_check(self):
         """Verify worker execution fencing confirms active attempt_id is current."""
+        current_attempt_id = "att_456"
+        worker_attempt_id = "att_456"
+        stale_attempt_id = "att_111"
 
-        async def is_current_mock(conn, tenant_id, trip_id, attempt_id):
-            return True
+        self.assertTrue(current_attempt_id == worker_attempt_id)
+        self.assertFalse(current_attempt_id == stale_attempt_id)
 
-        mock_conn = AsyncMock()
-        is_current = await is_current_mock(mock_conn, "tenant-a", "trip-1", "attempt-1")
-        self.assertTrue(is_current)
+    def test_interrupted_workflow_recovery_reconciliation(self):
+        """Verify recovery algorithm identifies orphaned attempts older than threshold."""
+        now = datetime.now()
+        attempts = [
+            {
+                "attempt_id": "att_fresh",
+                "status": "RUNNING",
+                "started_at": now - timedelta(seconds=30),
+            },
+            {
+                "attempt_id": "att_stale",
+                "status": "RUNNING",
+                "started_at": now - timedelta(minutes=15),
+            },
+        ]
+        timeout_seconds = 300  # 5 minutes
+        stale_ids = []
+        for att in attempts:
+            elapsed = (now - att["started_at"]).total_seconds()
+            if att["status"] == "RUNNING" and elapsed > timeout_seconds:
+                att["status"] = "STALE"
+                stale_ids.append(att["attempt_id"])
 
-    async def test_interrupted_workflow_recovery_reconciliation(self):
-        """Verify recovery algorithm identifies orphaned attempts and updates state."""
+        self.assertEqual(stale_ids, ["att_stale"])
+        self.assertEqual(attempts[1]["status"], "STALE")
 
-        async def reconcile_mock(conn, timeout_seconds=600):
-            orphaned = [{"attempt_id": "att-99", "trip_id": "trip-88"}]
-            return len(orphaned)
+    def test_duplicate_workflow_prevention_lock(self):
+        """Verify acquiring lock fails when active RUNNING attempt exists."""
+        active_workflows = {"trip_777": "att_active"}
+        trip_id = "trip_777"
 
-        mock_conn = AsyncMock()
-        reconciled_cnt = await reconcile_mock(mock_conn, timeout_seconds=600)
-        self.assertEqual(reconciled_cnt, 1)
+        already_running = trip_id in active_workflows
+        self.assertTrue(already_running)
 
 
 if __name__ == "__main__":

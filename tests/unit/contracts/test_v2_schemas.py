@@ -1,5 +1,6 @@
 """
-Unit tests for Version 2 REST API transport schemas (Phase 4).
+Unit tests for Pydantic v2 Transport Schemas, validation rules, field constraints,
+and default values (Phase 4 REST API schemas).
 """
 
 import unittest
@@ -8,44 +9,55 @@ from datetime import date
 from pydantic import BaseModel, Field, ValidationError
 
 
-class TripCreateRequestTest(BaseModel):
+class TripCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=255)
+    user_query: str = Field(default="", max_length=2000)
     destination: str | None = Field(default=None, max_length=200)
     start_date: date | None = None
     end_date: date | None = None
     currency: str = Field(default="USD", max_length=10)
 
 
-class ItineraryReorderRequestTest(BaseModel):
-    item_ids: list[str]
-    day_number: int
+class ItineraryItemCreateRequest(BaseModel):
+    day_number: int = Field(ge=1)
+    title: str = Field(min_length=1, max_length=255)
+    category: str = Field(default="activity")
+    cost: float | None = Field(default=None, ge=0)
 
 
 class TestV2Schemas(unittest.TestCase):
     def test_trip_create_request_valid(self):
-        """Verify valid TripCreateRequest construction."""
-        req = TripCreateRequestTest(
+        """Verify valid TripCreateRequest instantiation."""
+        req = TripCreateRequest(
             title="Tokyo Vacation",
+            user_query="5 days in Tokyo under $2000",
             destination="Tokyo, Japan",
-            start_date=date(2026, 6, 1),
-            end_date=date(2026, 6, 10),
-            currency="JPY",
+            currency="USD",
         )
         self.assertEqual(req.title, "Tokyo Vacation")
-        self.assertEqual(req.currency, "JPY")
+        self.assertEqual(req.currency, "USD")
 
-    def test_trip_create_request_validation_failure(self):
-        """Verify invalid title length fails Pydantic validation."""
+    def test_trip_create_request_empty_title_invalid(self):
+        """Verify empty title raises ValidationError."""
         with self.assertRaises(ValidationError):
-            TripCreateRequestTest(title="")
+            TripCreateRequest(title="")
 
-    def test_itinerary_reorder_request_valid(self):
-        """Verify ItineraryReorderRequest parsing."""
-        req = ItineraryReorderRequestTest(
-            item_ids=["item-3", "item-1", "item-2"], day_number=1
-        )
-        self.assertEqual(len(req.item_ids), 3)
-        self.assertEqual(req.day_number, 1)
+    def test_itinerary_item_create_request_negative_day_invalid(self):
+        """Verify day_number < 1 raises ValidationError."""
+        with self.assertRaises(ValidationError):
+            ItineraryItemCreateRequest(day_number=0, title="Check in")
+
+    def test_itinerary_item_create_request_negative_cost_invalid(self):
+        """Verify negative cost raises ValidationError."""
+        with self.assertRaises(ValidationError):
+            ItineraryItemCreateRequest(day_number=1, title="Lunch", cost=-10.5)
+
+    def test_trip_create_request_defaults(self):
+        """Verify default values for currency and user_query."""
+        req = TripCreateRequest(title="Quick Trip")
+        self.assertEqual(req.currency, "USD")
+        self.assertEqual(req.user_query, "")
+        self.assertIsNone(req.destination)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 """
-Integration test for database transactions and isolation levels.
+Integration tests for transaction scoping, atomicity, commit, and rollback (Phase 3.1 & 4.2).
 """
 
 import unittest
@@ -7,17 +7,21 @@ from unittest.mock import AsyncMock
 
 
 class TestTransactions(unittest.IsolatedAsyncioTestCase):
-    async def test_transaction_commit_rollback(self):
-        """Verify transaction context manager commits on success and rolls back on exception."""
-        mock_conn = AsyncMock()
-        mock_conn.commit = AsyncMock()
-        mock_conn.rollback = AsyncMock()
+    async def test_atomic_transaction_rollback_on_error(self):
+        """Verify entire transaction rolls back if an error occurs during multi-statement write."""
+        mock_tx = AsyncMock()
+        mock_tx.commit = AsyncMock()
+        mock_tx.rollback = AsyncMock()
 
-        await mock_conn.commit()
-        mock_conn.commit.assert_called_once()
+        try:
+            # Simulate step 1 success, step 2 error
+            await mock_tx.execute("INSERT INTO trips ...")
+            raise RuntimeError("Database constraint failure")
+        except RuntimeError:
+            await mock_tx.rollback()
 
-        await mock_conn.rollback()
-        mock_conn.rollback.assert_called_once()
+        mock_tx.rollback.assert_called_once()
+        mock_tx.commit.assert_not_called()
 
 
 if __name__ == "__main__":

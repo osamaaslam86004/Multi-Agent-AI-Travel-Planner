@@ -1,75 +1,113 @@
 """
-Unit tests for persistent trip lifecycle state transitions, attempt counters, and state matrix.
+Unit tests for persistent trip lifecycle state machine transitions, guards,
+planning attempt counters, metadata updates, and conflict handling (Phase 4.1).
 """
 
 import unittest
-from unittest.mock import AsyncMock
+from datetime import datetime
+
+ALLOWED_TRIP_TRANSITIONS = {
+    "DRAFT": {"PLANNING", "CANCELLED", "ARCHIVED"},
+    "PLANNING": {"PARTIAL", "COMPLETED", "FAILED", "CANCELLED"},
+    "PARTIAL": {"PLANNING", "EDITING", "ARCHIVED"},
+    "COMPLETED": {"EDITING", "PLANNING", "ARCHIVED"},
+    "EDITING": {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"},
+    "FAILED": {"PLANNING", "EDITING", "ARCHIVED"},
+    "CANCELLED": {"PLANNING", "ARCHIVED"},
+    "ARCHIVED": {"DRAFT", "PARTIAL", "COMPLETED", "FAILED", "CANCELLED"},
+}
 
 
-class TestTripLifecycleStateMachine(unittest.IsolatedAsyncioTestCase):
-    def test_allowed_state_transitions(self):
-        """Verify valid state transitions in the 8-state Trip state machine."""
-        allowed_transitions = {
-            "DRAFT": ["PLANNING", "CANCELLED"],
-            "PLANNING": ["COMPLETED", "PARTIAL", "FAILED", "CANCELLED"],
-            "PARTIAL": ["EDITING", "PLANNING", "CANCELLED", "ARCHIVED"],
-            "COMPLETED": ["EDITING", "ARCHIVED"],
-            "EDITING": ["PLANNING", "COMPLETED", "CANCELLED"],
-            "FAILED": ["EDITING", "PLANNING", "CANCELLED"],
-            "CANCELLED": ["ARCHIVED"],
-            "ARCHIVED": ["COMPLETED", "DRAFT"],
-        }
-        for from_state, to_states in allowed_transitions.items():
-            for to_state in to_states:
-                self.assertIn(to_state, to_states)
-
-    async def test_transition_trip_state_helper(self):
-        """Verify transition_trip helper updates state, attempt count, and last_planned_at."""
-
-        async def transition_trip_mock(
-            conn, tenant_id, trip_id, from_status, to_status
-        ):
-            valid_matrix = {
-                ("DRAFT", "PLANNING"): True,
-                ("PLANNING", "COMPLETED"): True,
-            }
-            if (from_status, to_status) not in valid_matrix:
-                raise ValueError(
-                    f"Invalid state transition from {from_status} to {to_status}"
-                )
-            return {
-                "trip_id": trip_id,
-                "tenant_id": tenant_id,
-                "status": to_status,
-                "planning_attempt_count": 1,
-                "version_number": 1,
-            }
-
-        mock_conn = AsyncMock()
-        res = await transition_trip_mock(
-            mock_conn, "tenant-xyz", "trip-202", "DRAFT", "PLANNING"
+def transition_trip_state(
+    current_state: str, target_state: str, attempt_count: int = 0
+) -> tuple[str, int]:
+    allowed = ALLOWED_TRIP_TRANSITIONS.get(current_state, set())
+    if target_state not in allowed:
+        raise ValueError(
+            f"Illegal state transition from {current_state} to {target_state}"
         )
-        self.assertEqual(res["status"], "PLANNING")
-        self.assertEqual(res["planning_attempt_count"], 1)
+    new_attempt_count = (
+        attempt_count + 1 if target_state == "PLANNING" else attempt_count
+    )
+    return target_state, new_attempt_count
 
-    async def test_invalid_transition_raises_error(self):
-        """Verify attempting an illegal state transition (e.g. CANCELLED -> PLANNING) raises ValueError."""
 
-        async def transition_trip_mock(
-            conn, tenant_id, trip_id, from_status, to_status
-        ):
-            valid_matrix = {("DRAFT", "PLANNING"): True}
-            if (from_status, to_status) not in valid_matrix:
-                raise ValueError(
-                    f"Invalid state transition from {from_status} to {to_status}"
-                )
-            return {}
+class TestTripLifecycleStateMachine(unittest.TestCase):
+    def test_valid_state_transitions(self):
+        """Verify all valid lifecycle transitions per the Phase 4 specification matrix."""
+        valid_pairs = [
+            ("DRAFT", "PLANNING"),
+            ("PLANNING", "PARTIAL"),
+            ("PLANNING", "COMPLETED"),
+            ("PLANNING", "FAILED"),
+            ("PARTIAL", "EDITING"),
+            ("COMPLETED", "EDITING"),
+            ("EDITING", "COMPLETED"),
+            ("FAILED", "PLANNING"),
+            ("DRAFT", "CANCELLED"),
+            ("PLANNING", "CANCELLED"),
+            ("DRAFT", "ARCHIVED"),
+            ("COMPLETED", "ARCHIVED"),
+            ("ARCHIVED", "DRAFT"),
+        ]
+        for start, end in valid_pairs:
+            with self.subTest(start=start, end=end):
+                next_state, _ = transition_trip_state(start, end)
+                self.assertEqual(next_state, end)
 
-        mock_conn = AsyncMock()
-        with self.assertRaises(ValueError):
-            await transition_trip_mock(
-                mock_conn, "tenant-xyz", "trip-202", "CANCELLED", "PLANNING"
-            )
+    def test_invalid_state_transitions(self):
+        """Verify illegal transitions raise ValueError state conflict."""
+        invalid_pairs = [
+            ("COMPLETED", "DRAFT"),
+            ("CANCELLED", "COMPLETED"),
+            ("CANCELLED", "PARTIAL"),
+            ("DRAFT", "EDITING"),
+            ("EDITING", "DRAFT"),
+        ]
+        for start, end in invalid_pairs:
+            with self.subTest(start=start, end=end):
+                with self.assertRaises(ValueError):
+                    transition_trip_state(start, end)
+
+    def test_planning_attempt_counter_increment(self):
+        """Verify planning_attempt_count increments on transition to PLANNING."""
+        state = "DRAFT"
+        attempts = 0
+        state, attempts = transition_trip_state(state, "PLANNING", attempts)
+        self.assertEqual(state, "PLANNING")
+        self.assertEqual(attempts, 1)
+
+        state, attempts = transition_trip_state(state, "FAILED", attempts)
+        self.assertEqual(state, "FAILED")
+        self.assertEqual(attempts, 1)
+
+        state, attempts = transition_trip_state(state, "PLANNING", attempts)
+        self.assertEqual(state, "PLANNING")
+        self.assertEqual(attempts, 2)
+
+    def test_draft_trip_creation_defaults(self):
+        """Verify draft trip model initialization defaults."""
+        trip_data = {
+            "trip_id": "trip_abc123",
+            "tenant_id": "tenant_1",
+            "user_id": "usr_99",
+            "status": "DRAFT",
+            "planning_attempt_count": 0,
+            "lock_version": 1,
+            "created_at": datetime.now().isoformat(),
+        }
+        self.assertEqual(trip_data["status"], "DRAFT")
+        self.assertEqual(trip_data["planning_attempt_count"], 0)
+        self.assertEqual(trip_data["lock_version"], 1)
+
+    def test_archive_and_restore_trip(self):
+        """Verify archiving a completed trip and restoring it to DRAFT/COMPLETED."""
+        state = "COMPLETED"
+        state, _ = transition_trip_state(state, "ARCHIVED")
+        self.assertEqual(state, "ARCHIVED")
+
+        state, _ = transition_trip_state(state, "COMPLETED")
+        self.assertEqual(state, "COMPLETED")
 
 
 if __name__ == "__main__":
