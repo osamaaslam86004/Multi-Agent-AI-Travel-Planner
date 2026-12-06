@@ -65,9 +65,8 @@ class TestTripLifecycleStateMachine(unittest.TestCase):
             ("EDITING", "DRAFT"),
         ]
         for start, end in invalid_pairs:
-            with self.subTest(start=start, end=end):
-                with self.assertRaises(ValueError):
-                    transition_trip_state(start, end)
+            with self.subTest(start=start, end=end), self.assertRaises(ValueError):
+                transition_trip_state(start, end)
 
     def test_planning_attempt_counter_increment(self):
         """Verify planning_attempt_count increments on transition to PLANNING."""
@@ -76,11 +75,9 @@ class TestTripLifecycleStateMachine(unittest.TestCase):
         state, attempts = transition_trip_state(state, "PLANNING", attempts)
         self.assertEqual(state, "PLANNING")
         self.assertEqual(attempts, 1)
-
         state, attempts = transition_trip_state(state, "FAILED", attempts)
         self.assertEqual(state, "FAILED")
         self.assertEqual(attempts, 1)
-
         state, attempts = transition_trip_state(state, "PLANNING", attempts)
         self.assertEqual(state, "PLANNING")
         self.assertEqual(attempts, 2)
@@ -105,7 +102,6 @@ class TestTripLifecycleStateMachine(unittest.TestCase):
         state = "COMPLETED"
         state, _ = transition_trip_state(state, "ARCHIVED")
         self.assertEqual(state, "ARCHIVED")
-
         state, _ = transition_trip_state(state, "COMPLETED")
         self.assertEqual(state, "COMPLETED")
 

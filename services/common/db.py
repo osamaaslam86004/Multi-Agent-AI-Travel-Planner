@@ -570,18 +570,20 @@ async def init_admin_pool(service_name: str | None = None) -> Any:
         await pool_inst.open(wait=True, timeout=float(pool_cfg["pool_timeout_seconds"]))
         env = get_settings().app.environment.lower()
         if env in ("production", "staging"):
-            async with pool_inst.connection(
-                timeout=float(pool_cfg["pool_timeout_seconds"])
-            ) as conn:
-                async with conn.cursor() as cur:
-                    await cur.execute(
-                        "SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user;"
+            async with (
+                pool_inst.connection(
+                    timeout=float(pool_cfg["pool_timeout_seconds"])
+                ) as conn,
+                conn.cursor() as cur,
+            ):
+                await cur.execute(
+                    "SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user;"
+                )
+                role = await cur.fetchone()
+                if not role or not role[0]:
+                    raise ServiceUnavailableError(
+                        "PostgreSQL admin role must have BYPASSRLS for cross-tenant maintenance"
                     )
-                    role = await cur.fetchone()
-                    if not role or not role[0]:
-                        raise ServiceUnavailableError(
-                            "PostgreSQL admin role must have BYPASSRLS for cross-tenant maintenance"
-                        )
     except PoolTimeout as exc:
         await pool_inst.close()
         raise DatabasePoolExhaustedError(
@@ -2115,6 +2117,7 @@ async def upsert_trip_result(
                         if mode == "day":
                             continue
                         if mode == "section":
+                            sec_key = (target_section or "").lower()
                             budget_scope = {
                                 "flight": {"flight", "flights"},
                                 "flights": {"flight", "flights"},
@@ -2128,7 +2131,7 @@ async def upsert_trip_result(
                                 "food": {"meal", "food"},
                                 "transit": {"transit", "transport"},
                                 "transport": {"transit", "transport"},
-                            }.get(target_section.lower(), {target_section.lower()})
+                            }.get(sec_key, {sec_key})
                             if str(cat).lower() not in budget_scope:
                                 continue
                         alloc = float(b_item.get("allocated_amount", 0.0))
@@ -4205,6 +4208,7 @@ async def db_update_budget_entry(
                         params.append(v)
                     if not set_clauses:
                         return False
+                    query: Any
                     if psycopg_sql:
                         set_clauses.append(psycopg_sql.SQL("updated_at = NOW()"))
                         query = psycopg_sql.SQL(
@@ -5093,7 +5097,7 @@ async def transition_trip(
                     )
                 if version_summary or version_source_kind:
                     await db_create_trip_version(
-                        tenant_id_or_dict=tenant_id,
+                        tenant_id=tenant_id,
                         trip_id=t_dict["trip_id"],
                         created_by=target_actor,
                         change_summary=version_summary
@@ -7027,7 +7031,7 @@ async def db_move_itinerary_item(
                         "SELECT COUNT(*), COALESCE(MAX(sort_order), 0) FROM itinerary_items WHERE trip_id = %s AND tenant_id = %s AND day_number = %s AND item_id <> %s;",
                         (real_trip_id, tenant_id, target_day_number, item_id),
                     )
-                    target_count, target_max = await cur.fetchone()
+                    target_count, _target_max = await cur.fetchone()
                     if target_sort_order is None:
                         target_sort_order = int(target_count) + 1
                     if target_sort_order > int(target_count) + 1:

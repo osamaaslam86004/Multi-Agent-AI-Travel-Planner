@@ -44,7 +44,7 @@ class EventBus:
             return self._allow_dummy_mode
         try:
             return bool(await self.client.ping())
-        except Exception:
+        except Exception:  # noqa: BLE001
             return False
 
     async def connect(self) -> None:
@@ -69,7 +69,7 @@ class EventBus:
             except Exception as exc:
                 try:
                     await client.aclose()
-                except Exception:
+                except Exception:  # noqa: BLE001
                     logger.debug("Failed to close unavailable EventBus Redis client")
                 if self._allow_dummy_mode:
                     logger.warning(

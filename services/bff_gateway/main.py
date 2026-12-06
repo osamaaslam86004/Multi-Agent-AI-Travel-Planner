@@ -1272,7 +1272,7 @@ async def initiate_trip_plan(
 async def stream_planning_events(correlation_id: str, request: Request):
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
-    trip = await require_trip_permission(
+    await require_trip_permission(
         user_id=user_id, trip_id=correlation_id, tenant_id=tenant_id, action="read"
     )
 
@@ -1340,7 +1340,7 @@ async def stream_planning_events(correlation_id: str, request: Request):
 async def share_trip(correlation_id: str, req: TripShareWebRequest, request: Request):
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
-    trip = await require_trip_permission(
+    await require_trip_permission(
         user_id=user_id, trip_id=correlation_id, tenant_id=tenant_id, action="share"
     )
     async with httpx.AsyncClient() as c:
@@ -1433,6 +1433,7 @@ async def bff_magic_link_verify(request: Request, response: Response):
             refresh_token=data.get("refresh_token"),
             user_id=data["user_id"],
             email=data["email"],
+            tenant_id=_require_tenant_id(data),
             roles=data.get("roles", []),
         )
         response.set_cookie(
@@ -1592,6 +1593,7 @@ async def bff_refresh_tokens(request: Request, response: Response):
             refresh_token=data.get("refresh_token", refresh_token),
             user_id=data["user_id"],
             email=data["email"],
+            tenant_id=_require_tenant_id(data),
             roles=data.get("roles", []),
             old_session_id=session["session_id"],
         )

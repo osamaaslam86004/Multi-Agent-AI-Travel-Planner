@@ -136,7 +136,7 @@ async def handle_synthesis_completed(event: CloudEvent[Any]) -> None:
     expected_version_number = data.get("expected_version_number")
     itinerary_items = data.get("itinerary_items") or []
     budget_entries = data.get("budget_entries") or []
-    res = await upsert_trip_result(
+    await upsert_trip_result(
         tenant_id=tenant_id,
         user_id=user_id,
         correlation_id=cid,

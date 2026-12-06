@@ -59,7 +59,7 @@ class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
 
     async def test_pgbouncer_transaction_scoped_tenant_context(self):
         """Verify SET LOCAL app.current_tenant_id is used for tenant context under PgBouncer."""
-        tenant_id = "tenant-prod-alpha"
+        _tenant_id = "tenant-prod-alpha"
         query = "SET LOCAL app.current_tenant_id = %s;"
         self.assertIn("SET LOCAL app.current_tenant_id", query)
         self.assertIn("%s", query)
