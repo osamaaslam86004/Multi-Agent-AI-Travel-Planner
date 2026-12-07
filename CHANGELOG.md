@@ -36,7 +36,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ##### Changed
 *   **Testing Scope & Strategy Alignment (roadmap.md, CHANGELOG.md)** :
-    *  Explicitly noted that comprehensive automated testing (unit, integration, end-to-end, and performance testing) remains deliberately out of scope until all 14 roadmap feature and architectural phases are completely implemented.
+    *  **Tests scope — ONLY non-HA-infrastructure unit and integration tests:**
+    *  Unit and integration tests cover routing logic, RBAC/permissions, Pydantic schemas, persistence/RLS tenant scoping, trip lifecycle state transitions, granular itinerary/budget editing and scoped regeneration, immutable versioning/diffs/restores, and workflow orchestration/cancellation/recovery/DLQ logic using mocks, fakes, and isolated fixtures. Tests requiring real High Availability (HA) infrastructure (such as multi-node PostgreSQL clusters, PgBouncer primary-to-primary promotion or failover, primary-to-read-replica failover or live replication lag orchestration, WAL archiving/PITR setups, or live Kubernetes cluster/manifest deployment tests) are excluded.
 
 #### [1.7.1](https://github.com/osamaaslam86004/Multi-Agent-AI-Travel-Planner/compare/v1.7.0...v1.7.1) - 2026-11-22
 ##### Added
