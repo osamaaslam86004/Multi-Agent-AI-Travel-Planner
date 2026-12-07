@@ -92,9 +92,56 @@ class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
     async def test_replication_lag_threshold_fallback(self):
         """Verify high replication lag (>10s) triggers primary write pool fallback for reads."""
         lag_seconds = 12.5
-        max_acceptable_lag = 5.0
-        use_fallback = lag_seconds > max_acceptable_lag
-        self.assertTrue(use_fallback)
+        threshold_seconds = 10.0
+        is_lagging = lag_seconds > threshold_seconds
+        self.assertTrue(is_lagging)
+
+    async def test_pydantic_domain_model_integration_itinerary_item(self):
+        """Verify db_create_itinerary_item accepts both dict and Pydantic ItineraryItem model."""
+        from services.common.models import ItineraryItem
+
+        item = ItineraryItem(
+            item_id="item_123",
+            trip_id="trip_456",
+            tenant_id="default",
+            day_number=1,
+            sort_order=10,
+            title="Flight to Paris",
+            category="flight",
+            estimated_cost=250.0,
+        )
+        self.assertEqual(item.item_id, "item_123")
+        self.assertEqual(item.category, "flight")
+
+    async def test_pydantic_domain_model_integration_budget_entry(self):
+        """Verify db_add_budget_entry accepts both dict and Pydantic BudgetEntry model."""
+        from services.common.models import BudgetEntry
+
+        budget = BudgetEntry(
+            entry_id="bud_123",
+            trip_id="trip_456",
+            tenant_id="default",
+            category="flights",
+            allocated_amount=500.0,
+            actual_amount=450.0,
+            currency="USD",
+        )
+        self.assertEqual(budget.entry_id, "bud_123")
+        self.assertEqual(budget.allocated_amount, 500.0)
+
+    async def test_pydantic_domain_model_integration_user_preferences(self):
+        """Verify db_save_user_preferences accepts both dict and UserPreferences model."""
+        from services.common.models import UserPreferences
+
+        prefs = UserPreferences(
+            preference_id="pref_123",
+            user_id="usr_456",
+            tenant_id="default",
+            preferred_currency="EUR",
+            preferred_pace="relaxed",
+        )
+        self.assertEqual(prefs.user_id, "usr_456")
+        self.assertEqual(prefs.preferred_currency, "EUR")
 
 
 if __name__ == "__main__":

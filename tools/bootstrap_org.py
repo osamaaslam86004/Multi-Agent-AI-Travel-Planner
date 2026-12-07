@@ -10,7 +10,6 @@ from services.common.db import (
     db_assign_role,
     db_upsert_user_profile,
     init_db_pool,
-    init_identity_schema,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -27,15 +26,13 @@ async def bootstrap_org(
     logger.info(f"Initializing identity schema and bootstrapping org '{org_id}'...")
     pool = await init_db_pool()
     if pool is not None:
-        async with pool.connection() as conn:
-            await init_identity_schema(conn)
-            async with conn.transaction(), conn.cursor() as cur:
-                await cur.execute(
-                    "INSERT INTO orgs (org_id, org_name) "
-                    "VALUES (%s, %s) "
-                    "ON CONFLICT (org_id) DO UPDATE SET org_name = EXCLUDED.org_name;",
-                    (org_id, org_name),
-                )
+        async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            await cur.execute(
+                "INSERT INTO orgs (org_id, org_name) "
+                "VALUES (%s, %s) "
+                "ON CONFLICT (org_id) DO UPDATE SET org_name = EXCLUDED.org_name;",
+                (org_id, org_name),
+            )
         logger.info(f"Created/verified organization '{org_id}' ({org_name})")
     # Create platform owner profile
     user_id = f"usr_admin_{org_id}"

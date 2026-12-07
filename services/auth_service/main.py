@@ -137,8 +137,8 @@ from services.common.db import (
     db_verify_domain,
     get_admin_conn,
     get_trip_by_id,
+    init_admin_pool,
     init_db_pool,
-    init_identity_schema,
 )
 from services.common.mailer import get_mailer
 from services.core.config import get_settings
@@ -167,10 +167,12 @@ async def lifespan(app: FastAPI):
             logger.warning(f"Telemetry initialization warning: {exc}")
         try:
             pool = await init_db_pool(service_name="auth_service")
-            if pool is not None and ENVIRONMENT not in ("production", "staging"):
+            admin_pool = await init_admin_pool(service_name="auth_service")
+
+            if pool is not None and admin_pool is not None:
                 async with get_admin_conn(service_name="auth_service") as conn:
-                    if conn:
-                        await init_identity_schema(conn)
+                    if conn is not None:
+                        await conn.execute("SELECT 1;")
         except (RuntimeError, ValueError, OSError, AttributeError) as exc:
             logger.warning(f"Database initialization warning: {exc}")
             if ENVIRONMENT in ("production", "staging"):
