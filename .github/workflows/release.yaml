@@ -2,13 +2,13 @@ name: Release Pipeline
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release Tag (e.g. v1.0.0)'
+        description: "Release Tag (e.g. v1.0.0)"
         required: false
-        default: 'v1.0.0'
+        default: "v1.0.0"
 permissions:
   contents: write
   packages: write
@@ -60,7 +60,18 @@ jobs:
       - name: Create Source Archive
         shell: bash
         run: |
-          tar -czvf travelbrain-${{ env.TAG_NAME }}.tar.gz --exclude='.git' --exclude='venv' .
+          ARCHIVE_NAME="travelbrain-${{ env.TAG_NAME }}.tar.gz"
+          tar -czvf "/tmp/${ARCHIVE_NAME}" \
+            --exclude='.git' \
+            --exclude='venv' \
+            --exclude='.venv' \
+            --exclude='__pycache__' \
+            --exclude='.pytest_cache' \
+            --exclude='.ruff_cache' \
+            --exclude='.mypy_cache' \
+            --exclude="${ARCHIVE_NAME}" \
+            .
+          mv "/tmp/${ARCHIVE_NAME}" "./${ARCHIVE_NAME}"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
