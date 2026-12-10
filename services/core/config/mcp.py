@@ -14,6 +14,8 @@ class MCPSettings(BaseDomainSettings):
         default="npx -y @modelcontextprotocol/server-duckduckgo"
     )
     weather_mcp_command: str | None = Field(default="openweather-mcp")
+    openweather_api_key: str | None = None
+    openweather_base_url: str = "https://api.openweathermap.org/data/2.5"
     mcp_timeout_seconds: float = 15.0
 
     @classmethod
@@ -23,5 +25,7 @@ class MCPSettings(BaseDomainSettings):
             "aviationstack_api_key": "AVIATIONSTACK_API_KEY",
             "hotel_mcp_command": "DUCKDUCKGO_MCP_COMMAND",
             "weather_mcp_command": "OPENWEATHER_MCP_COMMAND",
+            "openweather_api_key": "OPENWEATHER_API_KEY",
+            "openweather_base_url": "OPENWEATHER_BASE_URL",
         }
         return cls.load_from_env(prefix="MCP", aliases=aliases)

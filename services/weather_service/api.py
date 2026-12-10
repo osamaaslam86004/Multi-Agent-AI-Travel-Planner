@@ -41,4 +41,4 @@ async def readiness():
 @app.get("/api/v1/weather/get")
 async def get_weather(query: str, user: CurrentUser):
     """Authenticated direct REST query for weather data."""
-    return await provider.get_weather(query)
+    return await provider.get_weather(query, tenant_id=user.tenant_id)

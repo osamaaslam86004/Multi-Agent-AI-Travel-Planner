@@ -179,7 +179,10 @@ async def handle_planning_initiated(
         try:
             async with asyncio.timeout(domain_timeout):
                 provider_res = await provider.get_weather(
-                    query=query, destination=destination, dates=dates
+                    query=query,
+                    destination=destination,
+                    dates=dates,
+                    tenant_id=tenant_id,
                 )
             out_event = CloudEvent[WeatherResultPayload](
                 id=f"{event.id or correlation_id}:weather",
