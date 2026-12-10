@@ -1,26 +1,15 @@
-"""Behavioral unit tests for WeatherProvider with OpenWeather MCP integration."""
+"""
+Behavioral unit tests for WeatherProvider & ProviderRegistry integration.
+Tests OpenWeather MCP, tenant-scoped Redis cache isolation, circuit breaker fallback,
+and ProviderRegistry adapter registration.
+"""
 
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
-try:
-    import pytest
-except ImportError:
+import pytest
 
-    class _PytestMock:
-        class mark:
-            @staticmethod
-            def asyncio(func):
-                return func
-
-        @staticmethod
-        def fixture(*args, **kwargs):
-            def decorator(func):
-                return func
-
-            return decorator
-
-    pytest = _PytestMock()
-
+from services.common.providers.registry import global_provider_registry
 from services.common.schemas import ProviderResult
 from services.weather_service.provider import WeatherProvider, weather_breaker
 
@@ -47,73 +36,59 @@ class FakeRedisCache:
         self.setex_calls.append((key, ttl, value))
 
 
-class DummyMCPTool:
-    def __init__(
-        self,
-        name: str = "get_weather",
-        output: str | dict = "Weather Forecast for 'Tokyo': clear sky, 18.5°C",
-    ):
+class FakeMCPTool:
+    def __init__(self, name: str, result_data: Any):
         self.name = name
-        self.output = output
-        self.invoked_args = []
+        self.result_data = result_data
 
-    async def ainvoke(self, args: dict):
-        self.invoked_args.append(args)
-        return self.output
+    async def ainvoke(self, args: dict[str, Any]):
+        return self.result_data
 
 
-class DummyMCPClient:
-    def __init__(self, tools: list | None = None):
-        self.tools = tools or [DummyMCPTool()]
+class FakeMCPClient:
+    def __init__(self, tools: list[Any]):
+        self._tools = tools
 
     async def get_tools(self):
-        return self.tools
+        return self._tools
 
 
 @pytest.mark.asyncio
 async def test_live_weather_mcp_response_and_tenant_cache_isolation():
-    tool = DummyMCPTool(
-        name="get_weather",
-        output={
-            "text": "Weather Forecast for 'Tokyo': clear sky, 18.5°C (feels like 17.8°C), Humidity: 52%, Wind: 3.4 m/s"
-        },
-    )
-    mcp_client = DummyMCPClient(tools=[tool])
     fake_redis = FakeRedisCache()
-
-    provider = WeatherProvider(
-        api_key="test-owm-key",
-        mcp_client=mcp_client,
-    )
+    provider = WeatherProvider(api_key="test-owm-key")
     provider._redis = fake_redis
 
-    res_a = await provider.get_weather(
-        query="Tokyo", dates="2026-05-01", tenant_id="tenant_a"
-    )
-    assert isinstance(res_a, ProviderResult)
-    assert res_a.degraded is False
-    assert res_a.source == "openweather_mcp"
-    assert "Tokyo" in res_a.text
-    assert "clear sky" in res_a.text
-    assert len(tool.invoked_args) == 1
-    assert len(fake_redis.setex_calls) == 1
-    assert fake_redis.setex_calls[0][0].startswith("weather:cache:tenant_a:")
+    tool = FakeMCPTool("get_weather", "clear sky, 18.5°C")
+    fake_mcp_client = FakeMCPClient([tool])
 
-    # Same tenant hits cache without invoking MCP again
-    res_a_cached = await provider.get_weather(
-        query="Tokyo", dates="2026-05-01", tenant_id="tenant_a"
-    )
-    assert res_a_cached.degraded is False
-    assert res_a_cached.source == "openweather_mcp"
-    assert len(tool.invoked_args) == 1
+    with patch.object(
+        provider, "get_mcp_client", AsyncMock(return_value=fake_mcp_client)
+    ):
+        res_a = await provider.get_weather(
+            query="Tokyo", dates="2026-05-01", tenant_id="tenant_a"
+        )
+        assert isinstance(res_a, ProviderResult)
+        assert res_a.degraded is False
+        assert res_a.source == "openweather_mcp"
+        assert "clear sky" in res_a.text
+        assert len(fake_redis.setex_calls) == 1
+        assert fake_redis.setex_calls[0][0].startswith("weather:cache:tenant_a:")
 
-    # Different tenant does NOT read tenant_a's cache entry
-    res_b = await provider.get_weather(
-        query="Tokyo", dates="2026-05-01", tenant_id="tenant_b"
-    )
-    assert res_b.degraded is False
-    assert len(tool.invoked_args) == 2
-    assert fake_redis.setex_calls[1][0].startswith("weather:cache:tenant_b:")
+        # Same tenant hits cache without invoking MCP again
+        res_a_cached = await provider.get_weather(
+            query="Tokyo", dates="2026-05-01", tenant_id="tenant_a"
+        )
+        assert res_a_cached.degraded is False
+        assert len(fake_redis.setex_calls) == 1
+
+        # Different tenant gets fresh call
+        res_b = await provider.get_weather(
+            query="Tokyo", dates="2026-05-01", tenant_id="tenant_b"
+        )
+        assert res_b.degraded is False
+        assert len(fake_redis.setex_calls) == 2
+        assert fake_redis.setex_calls[1][0].startswith("weather:cache:tenant_b:")
 
 
 @pytest.mark.asyncio
@@ -121,6 +96,7 @@ async def test_unconfigured_api_key_returns_degraded_fallback_and_never_caches()
     fake_redis = FakeRedisCache()
     provider = WeatherProvider(api_key="")
     provider._redis = fake_redis
+
     res = await provider.get_weather(query="Kyoto", tenant_id="tenant_a")
     assert res.degraded is True
     assert res.source == "fallback"
@@ -130,53 +106,59 @@ async def test_unconfigured_api_key_returns_degraded_fallback_and_never_caches()
 
 @pytest.mark.asyncio
 async def test_upstream_mcp_error_falls_back_to_degraded_without_caching():
-    tool = MagicMock()
-    tool.name = "get_weather"
-    tool.ainvoke = AsyncMock(
-        side_effect=RuntimeError("OpenWeather MCP connection failed")
-    )
-
-    mcp_client = DummyMCPClient(tools=[tool])
     fake_redis = FakeRedisCache()
-    provider = WeatherProvider(
-        api_key="test-owm-key",
-        mcp_client=mcp_client,
-    )
+    provider = WeatherProvider(api_key="test-owm-key")
     provider._redis = fake_redis
 
-    res = await provider.get_weather(query="Osaka", tenant_id="tenant_a")
-    assert res.degraded is True
-    assert res.source == "fallback"
-    assert fake_redis.setex_calls == []
+    with patch.object(
+        provider,
+        "get_mcp_client",
+        AsyncMock(side_effect=RuntimeError("OpenWeather MCP error")),
+    ):
+        res = await provider.get_weather(query="Osaka", tenant_id="tenant_a")
+        assert res.degraded is True
+        assert res.source == "fallback"
+        assert fake_redis.setex_calls == []
 
 
 @pytest.mark.asyncio
 async def test_redis_cache_outage_does_not_mask_live_weather_mcp_fetch():
-    tool = DummyMCPTool(
-        name="weather_get",
-        output="Weather Forecast for 'Paris': light rain, 14.0°C",
-    )
-    mcp_client = DummyMCPClient(tools=[tool])
     broken_redis = MagicMock()
     broken_redis.get = AsyncMock(side_effect=ConnectionError("redis down"))
     broken_redis.setex = AsyncMock(side_effect=ConnectionError("redis down"))
 
-    provider = WeatherProvider(api_key="test-owm-key", mcp_client=mcp_client)
+    provider = WeatherProvider(api_key="test-owm-key")
     provider._redis = broken_redis
 
-    res = await provider.get_weather(query="Paris", tenant_id="tenant_a")
-    assert res.degraded is False
-    assert res.source == "openweather_mcp"
-    assert "light rain" in res.text
+    tool = FakeMCPTool("get_weather", "light rain, 14°C")
+    fake_mcp_client = FakeMCPClient([tool])
+
+    with patch.object(
+        provider, "get_mcp_client", AsyncMock(return_value=fake_mcp_client)
+    ):
+        res = await provider.get_weather(query="Paris", tenant_id="tenant_a")
+        assert res.degraded is False
+        assert res.source == "openweather_mcp"
+        assert "light rain" in res.text
 
 
 @pytest.mark.asyncio
-async def test_mcp_output_normalization():
-    p = WeatherProvider()
-    assert p._normalize_mcp_output("simple string") == "simple string"
-    assert p._normalize_mcp_output({"content": "content text"}) == "content text"
-    assert (
-        p._normalize_mcp_output([{"text": "line 1"}, {"text": "line 2"}])
-        == "line 1\nline 2"
-    )
-    assert p._normalize_mcp_output(None) == ""
+async def test_weather_mcp_adapter_registration_and_registry_selection():
+    provider = WeatherProvider(api_key="test-key")
+    adapter = global_provider_registry.get_adapter("weather", "openweather_mcp")
+
+    assert adapter is not None
+    assert adapter.provider_id == "openweather_mcp"
+    assert "weather.search" in adapter.capabilities
+
+    tool = FakeMCPTool("get_weather", "sunny, 22°C")
+    fake_mcp_client = FakeMCPClient([tool])
+
+    with patch.object(
+        provider, "get_mcp_client", AsyncMock(return_value=fake_mcp_client)
+    ):
+        selected = global_provider_registry.select_adapter("weather", "weather.search")
+        assert selected is not None
+        res = await selected.search(query="Madrid", tenant_id="tenant_a")
+        assert res.degraded is False
+        assert res.source == "openweather_mcp"

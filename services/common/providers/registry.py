@@ -1,10 +1,10 @@
 """
-Provider Platform Registry & Adapter Contract.
-Supports dynamic adapter registration, capability querying, provider selection, and health checks.
+Centralized Provider Registry and Base Provider Adapter Contract.
+Enforces standardized interface across flight, hotel, weather, and domain providers.
 """
 
-import abc
 import logging
+from abc import ABC, abstractmethod
 from typing import Any
 
 from services.common.schemas import ProviderResult
@@ -12,44 +12,48 @@ from services.common.schemas import ProviderResult
 logger = logging.getLogger("travelbrain.providers.registry")
 
 
-class BaseProviderAdapter(abc.ABC):
-    """Abstract Base Class for all travel domain provider adapters (MCP & REST)."""
+class BaseProviderAdapter(ABC):
+    """Abstract base class for all domain provider adapters."""
 
-    @property
-    @abc.abstractmethod
-    def provider_id(self) -> str:
-        """Unique identifier for this provider adapter (e.g., 'aviationstack_mcp')."""
+    def __init__(
+        self,
+        provider_id: str,
+        domain: str,
+        capabilities: list[str] | None = None,
+    ):
+        self.provider_id = provider_id
+        self.domain = domain
+        self.capabilities = capabilities or []
 
-    @property
-    @abc.abstractmethod
-    def domain(self) -> str:
-        """Domain served by this provider (e.g., 'flight', 'hotel', 'weather')."""
-
-    @property
-    @abc.abstractmethod
-    def capabilities(self) -> list[str]:
-        """Supported capabilities (e.g., ['flight.search', 'flight.status'])."""
-
-    @abc.abstractmethod
+    @abstractmethod
     async def is_healthy(self) -> bool:
-        """Check whether provider prerequisites (API keys, commands, connectivity) are satisfied."""
+        """Health check for the upstream provider/MCP server."""
 
-    @abc.abstractmethod
-    async def search(self, query: str, **kwargs: Any) -> ProviderResult:
-        """Execute search operation against upstream provider."""
+    @abstractmethod
+    async def search(
+        self,
+        query: str,
+        destination: str | None = None,
+        dates: str | None = None,
+        tenant_id: str = "default",
+        **kwargs: Any,
+    ) -> ProviderResult:
+        """Execute a search query through the provider adapter."""
+
+    async def close(self) -> None:
+        """Optional resource cleanup hook."""
 
 
 class ProviderRegistry:
-    """Registry managing provider adapters and capability-based selection."""
+    """Registry managing domain provider adapters and selection policies."""
 
-    def __init__(self) -> None:
+    def __init__(self):
         self._adapters: dict[str, BaseProviderAdapter] = {}
 
     def register(self, adapter: BaseProviderAdapter) -> None:
-        """Register a provider adapter."""
-        if not isinstance(adapter, BaseProviderAdapter):
-            raise TypeError("Adapter must inherit from BaseProviderAdapter")
-        self._adapters[adapter.provider_id] = adapter
+        """Register a new provider adapter."""
+        key = f"{adapter.domain}:{adapter.provider_id}"
+        self._adapters[key] = adapter
         logger.info(
             "Registered provider adapter '%s' for domain '%s' with capabilities %s",
             adapter.provider_id,
@@ -57,33 +61,36 @@ class ProviderRegistry:
             adapter.capabilities,
         )
 
-    def unregister(self, provider_id: str) -> BaseProviderAdapter | None:
-        """Unregister a provider adapter by ID."""
-        return self._adapters.pop(provider_id, None)
+    def get_adapter(self, domain: str, provider_id: str) -> BaseProviderAdapter | None:
+        """Lookup an adapter by domain and provider ID."""
+        key = f"{domain}:{provider_id}"
+        return self._adapters.get(key)
 
-    def get_adapter(self, provider_id: str) -> BaseProviderAdapter | None:
-        """Retrieve adapter by ID."""
-        return self._adapters.get(provider_id)
-
-    def list_adapters(self, domain: str | None = None) -> list[BaseProviderAdapter]:
-        """List all adapters, optionally filtered by domain."""
-        if domain is None:
-            return list(self._adapters.values())
-        return [
-            a for a in self._adapters.values() if a.domain.lower() == domain.lower()
-        ]
-
-    def select_provider(
+    def select_adapter(
         self, domain: str, capability: str | None = None
     ) -> BaseProviderAdapter | None:
-        """Select the first healthy adapter matching the domain and requested capability."""
-        eligible = self.list_adapters(domain=domain)
-        for adapter in eligible:
-            if capability and capability not in adapter.capabilities:
-                continue
-            return adapter
+        """Select the first matching active adapter for a domain and capability."""
+        for adapter in self._adapters.values():
+            if adapter.domain == domain:
+                if capability is None or capability in adapter.capabilities:
+                    return adapter
         return None
 
+    def list_adapters(self, domain: str | None = None) -> list[BaseProviderAdapter]:
+        """List registered adapters optionally filtered by domain."""
+        if domain is None:
+            return list(self._adapters.values())
+        return [a for a in self._adapters.values() if a.domain == domain]
 
-# Global registry instance
-default_provider_registry = ProviderRegistry()
+    async def close_all(self) -> None:
+        """Close all registered adapters."""
+        for adapter in self._adapters.values():
+            try:
+                await adapter.close()
+            except Exception as exc:
+                logger.warning(
+                    "Error closing adapter '%s': %s", adapter.provider_id, exc
+                )
+
+
+global_provider_registry = ProviderRegistry()

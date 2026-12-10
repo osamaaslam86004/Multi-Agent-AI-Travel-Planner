@@ -1,15 +1,15 @@
 """
-Provider Platform Interfaces and Registry.
+Standardized Provider Contract and Registry for Multi-Agent Microservices.
 """
 
 from services.common.providers.registry import (
     BaseProviderAdapter,
     ProviderRegistry,
-    default_provider_registry,
+    global_provider_registry,
 )
 
 __all__ = [
     "BaseProviderAdapter",
     "ProviderRegistry",
-    "default_provider_registry",
+    "global_provider_registry",
 ]

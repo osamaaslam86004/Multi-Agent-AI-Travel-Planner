@@ -2,24 +2,7 @@
 
 from unittest.mock import AsyncMock, patch
 
-try:
-    import pytest
-except ImportError:
-
-    class _PytestMock:
-        class mark:
-            @staticmethod
-            def asyncio(func):
-                return func
-
-        @staticmethod
-        def fixture(*args, **kwargs):
-            def decorator(func):
-                return func
-
-            return decorator
-
-    pytest = _PytestMock()
+import pytest
 
 from services.common.schemas import CloudEvent, ProviderResult, WeatherResultPayload
 from services.weather_service import worker as weather_worker
