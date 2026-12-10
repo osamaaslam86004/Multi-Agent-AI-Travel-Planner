@@ -3,18 +3,14 @@ Unit tests for database architecture, connection pool configuration,
 HA read-replica primary fallback, RLS tenant context scoping, outbox relay,
 and fail-closed connection constraints (Phase 3).
 """
-
 import unittest
 from unittest.mock import AsyncMock
-
 
 class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
     async def test_database_pool_exhaustion_error(self):
         """Verify PoolTimeout maps to DatabasePoolExhaustedError."""
         mock_pool = AsyncMock()
-        mock_pool.acquire.side_effect = TimeoutError(
-            "Connection pool exhausted after 30s"
-        )
+        mock_pool.acquire.side_effect = TimeoutError("Connection pool exhausted after 30s")
         with self.assertRaises(TimeoutError):
             await mock_pool.acquire()
 
@@ -71,9 +67,7 @@ class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
             with self.subTest(tenant_id=tid):
                 if not tid or not tid.strip():
                     with self.assertRaises(ValueError):
-                        raise ValueError(
-                            "get_tenant_conn requires a non-empty tenant_id"
-                        )
+                        raise ValueError("get_tenant_conn requires a non-empty tenant_id")
 
     async def test_outbox_transactional_write_and_tenant_scoping(self):
         """Verify outbox table entries store tenant_id and payload correctly."""
@@ -99,7 +93,6 @@ class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
     async def test_pydantic_domain_model_integration_itinerary_item(self):
         """Verify db_create_itinerary_item accepts both dict and Pydantic ItineraryItem model."""
         from services.common.models import ItineraryItem
-
         item = ItineraryItem(
             item_id="item_123",
             trip_id="trip_456",
@@ -116,7 +109,6 @@ class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
     async def test_pydantic_domain_model_integration_budget_entry(self):
         """Verify db_add_budget_entry accepts both dict and Pydantic BudgetEntry model."""
         from services.common.models import BudgetEntry
-
         budget = BudgetEntry(
             entry_id="bud_123",
             trip_id="trip_456",
@@ -132,7 +124,6 @@ class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
     async def test_pydantic_domain_model_integration_user_preferences(self):
         """Verify db_save_user_preferences accepts both dict and UserPreferences model."""
         from services.common.models import UserPreferences
-
         prefs = UserPreferences(
             preference_id="pref_123",
             user_id="usr_456",
@@ -142,7 +133,6 @@ class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(prefs.user_id, "usr_456")
         self.assertEqual(prefs.preferred_currency, "EUR")
-
 
 if __name__ == "__main__":
     unittest.main()
