@@ -7,10 +7,18 @@ import logging
 import os
 import signal
 
-import redis.asyncio as aioredis
+try:
+    import redis.asyncio as aioredis
+except ImportError:
+    aioredis = None
 from aiohttp import web
-from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+try:
+    from opentelemetry.trace.propagation.tracecontext import (
+        TraceContextTextMapPropagator,
+    )
+except ImportError:
+    TraceContextTextMapPropagator = None
 from services.common.db import (
     db_health_check,
     db_is_event_processed,
@@ -28,6 +36,7 @@ from services.common.schemas import (
 )
 from services.common.telemetry import (
     configure_structured_logging,
+    extract_otel_context,
     get_tracer,
     set_log_context,
     setup_telemetry,
@@ -172,7 +181,7 @@ async def handle_planning_initiated(
         status="RUNNING",
     )
     carrier = {"traceparent": event.traceparent} if event.traceparent else {}
-    otel_ctx = TraceContextTextMapPropagator().extract(carrier)
+    otel_ctx = extract_otel_context(carrier)
     domain_timeout = get_settings().workflow.domain_timeout_seconds
     with tracer.start_as_current_span("flight_worker.search", context=otel_ctx):
         await event_bus.publish_progress(
@@ -191,6 +200,7 @@ async def handle_planning_initiated(
                     departure_city=departure_city,
                     destination=destination,
                     dates=dates,
+                    tenant_id=tenant_id,
                 )
             out_event = CloudEvent[FlightResultPayload](
                 id=f"{event.id or correlation_id}:flight",

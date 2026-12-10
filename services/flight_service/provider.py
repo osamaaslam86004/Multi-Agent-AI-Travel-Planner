@@ -1,6 +1,6 @@
 """
-Flight Provider with AviationStack REST / MCP, Redis Caching, Single-Flight Locks, and Resilience.
-Includes strict MCP tool allowlists, subprocess timeouts, structured cache keys, and non-caching of degraded results.
+Flight Provider with AviationStack MCP Server via stdio, Redis Caching, Single-Flight Locks, and Resilience.
+Operating strictly via Model Context Protocol (MCP) tooling.
 """
 
 import asyncio
@@ -11,25 +11,31 @@ import os
 import re
 from typing import Any, cast
 
-import redis.asyncio as aioredis
-from langchain_mcp_adapters.client import MultiServerMCPClient
+try:
+    import redis.asyncio as aioredis
+except ImportError:
+    aioredis = None
 
+try:
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+except ImportError:
+    MultiServerMCPClient = None
+
+from services.common.providers.registry import (
+    ProviderRegistry,
+    default_provider_registry,
+)
 from services.common.resilience import CircuitBreaker, resilient_execute
 from services.common.schemas import ProviderResult
+from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.flight_service")
-AVIATIONSTACK_API_KEY = (
-    os.getenv("AVIATION_STACK_API_KEY") or os.getenv("AVIATIONSTACK_API_KEY") or ""
-)
-REDIS_CACHE_URL = os.getenv(
-    "REDIS_CACHE_URL", os.getenv("REDIS_URL", "redis://localhost:6379/1")
-)
-REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "")
-AVIATIONSTACK_MCP_COMMAND = os.getenv("AVIATIONSTACK_MCP_COMMAND", "aviationstack-mcp")
+
 flight_breaker = CircuitBreaker("AviationStackBreaker", fail_max=4, reset_timeout=30.0)
 flight_mcp_breaker = CircuitBreaker(
     "AviationStackMCPBreaker", fail_max=3, reset_timeout=20.0
 )
+
 APPROVED_FLIGHT_TOOLS = {
     "search_flights",
     "get_flight_status",
@@ -42,15 +48,65 @@ APPROVED_FLIGHT_TOOLS = {
 
 
 class FlightProvider:
-    """Manages flight lookup, caching with single-flight locking, MCP, and heuristic fallback."""
+    """Manages flight lookup, tenant-scoped caching with single-flight locking, AviationStack MCP Server integration, and fallback."""
 
-    def __init__(self, redis_url: str = REDIS_CACHE_URL):
-        self.redis_url = redis_url
+    def __init__(
+        self,
+        redis_url: str | None = None,
+        api_key: str | None = None,
+        mcp_command: str | None = None,
+        timeout_seconds: float | None = None,
+        registry: ProviderRegistry | None = None,
+    ):
+        self._single_flight_locks: dict[str, asyncio.Lock] = {}
+        self.redis_url = redis_url or os.getenv(
+            "REDIS_CACHE_URL", os.getenv("REDIS_URL", "redis://localhost:6379/1")
+        )
+        self._api_key = api_key
+        self._mcp_command = mcp_command
+        self._timeout_seconds = timeout_seconds
         self._redis: Any = None
         self._mcp_client: Any = None
-        self._single_flight_locks: dict[str, asyncio.Lock] = {}
+        self.registry = registry or default_provider_registry
+
+    def _resolve_api_key(self) -> str:
+        if self._api_key is not None:
+            return self._api_key.strip()
+        try:
+            cfg_key = get_settings().mcp.aviationstack_api_key
+            if cfg_key:
+                return cfg_key.strip()
+        except Exception:
+            pass
+        key = (
+            os.getenv("AVIATIONSTACK_API_KEY")
+            or os.getenv("AVIATION_STACK_API_KEY")
+            or ""
+        )
+        return key.strip()
+
+    def _resolve_mcp_command(self) -> str:
+        if self._mcp_command is not None:
+            return self._mcp_command.strip()
+        try:
+            cfg_cmd = get_settings().mcp.flight_mcp_command
+            if cfg_cmd:
+                return cfg_cmd.strip()
+        except Exception:
+            pass
+        return os.getenv("AVIATIONSTACK_MCP_COMMAND", "aviationstack-mcp").strip()
+
+    def _resolve_timeout(self) -> float:
+        if self._timeout_seconds is not None:
+            return float(self._timeout_seconds)
+        try:
+            return float(get_settings().mcp.mcp_timeout_seconds)
+        except Exception:
+            return 15.0
 
     async def get_redis(self) -> Any:
+        if self._redis is not None:
+            return self._redis
         if aioredis is None:
             return None
         if self._redis is None:
@@ -63,10 +119,13 @@ class FlightProvider:
         return self._redis
 
     async def get_mcp_client(self) -> Any:
+        if self._mcp_client is not None:
+            return self._mcp_client
         if MultiServerMCPClient is None:
             raise RuntimeError("langchain_mcp_adapters library not installed")
         if self._mcp_client is None:
-            cmd = AVIATIONSTACK_MCP_COMMAND
+            cmd = self._resolve_mcp_command()
+            api_key = self._resolve_api_key()
             args_env = os.getenv("AVIATIONSTACK_MCP_ARGS", "")
             args = args_env.split() if args_env else []
             server_config = {
@@ -74,7 +133,7 @@ class FlightProvider:
                     "command": cmd,
                     "args": args,
                     "transport": "stdio",
-                    "env": {"AVIATION_STACK_API_KEY": AVIATIONSTACK_API_KEY},
+                    "env": {"AVIATION_STACK_API_KEY": api_key},
                 }
             }
             self._mcp_client = MultiServerMCPClient(cast(Any, server_config))
@@ -89,13 +148,19 @@ class FlightProvider:
                         if asyncio.iscoroutine(res):
                             await res
                     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
-                        logger.warning("Error closing MCP client: %s", exc)
+                        logger.warning("Error closing Flight MCP client: %s", exc)
                     break
             self._mcp_client = None
         if self._redis is not None:
             try:
                 await self._redis.close()
-            except (OSError, RuntimeError) as exc:
+            except (
+                OSError,
+                RuntimeError,
+                ConnectionError,
+                AttributeError,
+                ValueError,
+            ) as exc:
                 logger.debug("Ignoring Redis close error during shutdown: %s", exc)
             self._redis = None
 
@@ -123,25 +188,52 @@ class FlightProvider:
         pax: int = 1,
         tenant_id: str = "default",
     ) -> ProviderResult:
-        redis = await self.get_redis()
+        redis = None
+        try:
+            redis = await self.get_redis()
+        except Exception as exc:
+            logger.debug("Flight Redis init skipped: %s", exc)
         cache_key = self._cache_key(
             departure_city, destination or query, dates, pax, tenant_id
         )
         if redis:
-            cached_data = await redis.get(cache_key)
-            if cached_data:
-                logger.info(
-                    "Flight cache hit for key '%s' (tenant: %s)", cache_key, tenant_id
-                )
-                data_dict = json.loads(cached_data)
-                return ProviderResult(**data_dict)
+            try:
+                cached_data = await redis.get(cache_key)
+                if cached_data:
+                    logger.info(
+                        "Flight cache hit for key '%s' (tenant: %s)",
+                        cache_key,
+                        tenant_id,
+                    )
+                    return ProviderResult(**json.loads(cached_data))
+            except Exception as exc:
+                logger.warning("Flight cache read failed (%s): %s", cache_key, exc)
+
         if cache_key not in self._single_flight_locks:
             self._single_flight_locks[cache_key] = asyncio.Lock()
         async with self._single_flight_locks[cache_key]:
             if redis:
-                cached_data = await redis.get(cache_key)
-                if cached_data:
-                    return ProviderResult(**json.loads(cached_data))
+                try:
+                    cached_data = await redis.get(cache_key)
+                    if cached_data:
+                        return ProviderResult(**json.loads(cached_data))
+                except Exception as exc:
+                    logger.warning(
+                        "Flight cache re-read failed (%s): %s", cache_key, exc
+                    )
+
+            if not self._resolve_api_key():
+                logger.info(
+                    "AVIATIONSTACK_API_KEY not configured; returning degraded fallback for '%s'.",
+                    query,
+                )
+                return await self._fallback_flights(
+                    query=query,
+                    departure_city=departure_city,
+                    destination=destination,
+                    dates=dates,
+                )
+
             results: ProviderResult = await resilient_execute(
                 breaker=flight_breaker,
                 primary_func=self._fetch_flights,
@@ -152,7 +244,12 @@ class FlightProvider:
                 dates=dates,
             )
             if redis and not results.degraded:
-                await redis.setex(cache_key, 86400, json.dumps(results.model_dump()))
+                try:
+                    await redis.setex(
+                        cache_key, 86400, json.dumps(results.model_dump())
+                    )
+                except Exception as exc:
+                    logger.warning("Flight cache write failed (%s): %s", cache_key, exc)
             return results
 
     async def _fetch_flights(
@@ -260,10 +357,12 @@ class FlightProvider:
         departure_city: str | None = None,
         destination: str | None = None,
     ) -> str:
-        if not AVIATIONSTACK_API_KEY:
+        api_key = self._resolve_api_key()
+        if not api_key:
             raise ValueError("AVIATION_STACK_API_KEY not configured")
         search_target = f"{departure_city or ''} to {destination or query}".strip()
-        async with asyncio.timeout(10.0):
+        timeout_val = self._resolve_timeout()
+        async with asyncio.timeout(timeout_val):
             client = await self.get_mcp_client()
             tools = await client.get_tools()
             if not tools:

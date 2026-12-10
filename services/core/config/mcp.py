@@ -8,7 +8,7 @@ from services.core.config.base import BaseDomainSettings
 
 
 class MCPSettings(BaseDomainSettings):
-    flight_mcp_command: str | None = None
+    flight_mcp_command: str | None = Field(default="aviationstack-mcp")
     aviationstack_api_key: str | None = None
     hotel_mcp_command: str | None = Field(
         default="npx -y @modelcontextprotocol/server-duckduckgo"
