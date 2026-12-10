@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 
-class TestFlightWorker(unittest.TestCase):
+class TestFlightWorker(unittest.IsolatedAsyncioTestCase):
     async def test_flight_worker_process_event(self):
         """Verify processing of flight search event from stream."""
         mock_handler = AsyncMock(return_value={"status": "completed"})

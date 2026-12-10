@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 
-class TestEventBus(unittest.TestCase):
+class TestEventBus(unittest.IsolatedAsyncioTestCase):
     async def test_outbox_write_and_relay(self):
         """Test writing event to outbox and publishing to stream."""
         mock_redis = AsyncMock()

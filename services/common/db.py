@@ -4850,17 +4850,29 @@ async def transition_trip(
                     async with c.transaction():
                         return await _exec_transition(c)
     # In-memory fallback
-    for t in _in_memory_db["trips"]:
+    for t in _in_memory_db["trips"].values():
         if (
             (t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id)
             and t.get("tenant_id") == tenant_id
             and t.get("status") in source_states
         ):
+            prior_status = t.get("status")
             t["status"] = target_new_status
-            if target_correlation_id:
+            if target_new_status == "PLANNING" and target_correlation_id:
                 t["active_correlation_id"] = target_correlation_id
-            if archived_from_status:
-                t["archived_from_status"] = archived_from_status
+            elif target_new_status in ("COMPLETED", "PARTIAL", "FAILED", "CANCELLED"):
+                t["active_correlation_id"] = None
+            if target_new_status == "ARCHIVED":
+                t["archived_from_status"] = archived_from_status or prior_status
+            elif target_new_status in (
+                "DRAFT",
+                "PLANNING",
+                "PARTIAL",
+                "COMPLETED",
+                "FAILED",
+                "CANCELLED",
+            ):
+                t["archived_from_status"] = None
             t["lock_version"] = t.get("lock_version", 0) + 1
             t["updated_by"] = target_actor
             t["updated_at"] = datetime.now(UTC).isoformat()
@@ -5351,7 +5363,7 @@ async def db_cancel_trip_planning(
                         "status": "CANCELLED",
                     }
     # In-memory fallback
-    for t in _in_memory_db["trips"]:
+    for t in _in_memory_db["trips"].values():
         if (
             t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id
         ) and t.get("tenant_id") == tenant_id:
@@ -5360,6 +5372,7 @@ async def db_cancel_trip_planning(
                     f"Trip '{trip_id}' cannot be cancelled in status {t.get('status')}"
                 )
             t["status"] = "CANCELLED"
+            t["last_cancelled_correlation_id"] = t.get("active_correlation_id") or t.get("correlation_id")
             t["active_correlation_id"] = None
             t["cancelled_at"] = datetime.now(UTC).isoformat()
             t["lock_version"] = t.get("lock_version", 0) + 1
@@ -6027,6 +6040,30 @@ async def db_archive_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[st
                         "status": res["status"],
                         "lock_version": res["lock_version"],
                     }
+    # In-memory fallback
+    for t in _in_memory_db["trips"].values():
+        if (
+            (t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id)
+            and t.get("tenant_id") == tenant_id
+            and t.get("deleted_at") is None
+        ):
+            curr = t.get("status")
+            if curr in ("PLANNING", "EDITING"):
+                raise ValueError(f"Cannot archive trip while in state '{curr}'")
+            res = await transition_trip(
+                tenant_id=tenant_id,
+                trip_id=t["trip_id"],
+                expected_status=["DRAFT", "PARTIAL", "COMPLETED", "FAILED", "CANCELLED"],
+                new_status="ARCHIVED",
+                actor_user_id=user_id,
+                archived_from_status=curr,
+            )
+            return {
+                "trip_id": res["trip_id"],
+                "correlation_id": res["correlation_id"],
+                "status": res["status"],
+                "lock_version": res["lock_version"],
+            }
     raise KeyError(f"Trip '{trip_id}' not found")
 
 
@@ -6078,6 +6115,32 @@ async def db_restore_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[st
                         "status": res["status"],
                         "lock_version": res["lock_version"],
                     }
+    # In-memory fallback
+    for t in _in_memory_db["trips"].values():
+        if (
+            (t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id)
+            and t.get("tenant_id") == tenant_id
+            and t.get("deleted_at") is None
+        ):
+            curr = t.get("status")
+            if curr != "ARCHIVED":
+                raise ValueError(f"Trip is not archived (current status: '{curr}')")
+            restore_status = t.get("archived_from_status") or "DRAFT"
+            if restore_status in ("PLANNING", "EDITING"):
+                restore_status = "PARTIAL"
+            res = await transition_trip(
+                tenant_id=tenant_id,
+                trip_id=t["trip_id"],
+                expected_status="ARCHIVED",
+                new_status=restore_status,
+                actor_user_id=user_id,
+            )
+            return {
+                "trip_id": res["trip_id"],
+                "correlation_id": res["correlation_id"],
+                "status": res["status"],
+                "lock_version": res["lock_version"],
+            }
     raise KeyError(f"Trip '{trip_id}' not found")
 
 
@@ -6903,6 +6966,16 @@ async def db_is_workflow_cancelled(
                     row2 = await cur.fetchone()
                     if row2 and row2[0] == "CANCELLED":
                         return True
+                    return False
+    for trip in _in_memory_db.get("trips", {}).values():
+        if trip.get("tenant_id") == tenant_id and (
+            trip.get("correlation_id") == correlation_id
+            or trip.get("active_correlation_id") == correlation_id
+            or trip.get("last_cancelled_correlation_id") == correlation_id
+            or trip.get("trip_id") == correlation_id
+        ):
+            if trip.get("status") == "CANCELLED":
+                return True
     return False
 
 
