@@ -1,7 +1,9 @@
 """
 Integration test fixtures for PostgreSQL database isolation.
 """
+
 import pytest
+
 
 @pytest.fixture
 def mock_postgres_db():

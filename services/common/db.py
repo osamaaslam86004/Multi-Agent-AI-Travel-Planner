@@ -5372,7 +5372,9 @@ async def db_cancel_trip_planning(
                     f"Trip '{trip_id}' cannot be cancelled in status {t.get('status')}"
                 )
             t["status"] = "CANCELLED"
-            t["last_cancelled_correlation_id"] = t.get("active_correlation_id") or t.get("correlation_id")
+            t["last_cancelled_correlation_id"] = t.get(
+                "active_correlation_id"
+            ) or t.get("correlation_id")
             t["active_correlation_id"] = None
             t["cancelled_at"] = datetime.now(UTC).isoformat()
             t["lock_version"] = t.get("lock_version", 0) + 1
@@ -6053,7 +6055,13 @@ async def db_archive_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[st
             res = await transition_trip(
                 tenant_id=tenant_id,
                 trip_id=t["trip_id"],
-                expected_status=["DRAFT", "PARTIAL", "COMPLETED", "FAILED", "CANCELLED"],
+                expected_status=[
+                    "DRAFT",
+                    "PARTIAL",
+                    "COMPLETED",
+                    "FAILED",
+                    "CANCELLED",
+                ],
                 new_status="ARCHIVED",
                 actor_user_id=user_id,
                 archived_from_status=curr,

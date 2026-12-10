@@ -1,8 +1,11 @@
 """
 Root pytest configuration and isolated test fixtures for TravelBrain AI.
 """
-import pytest
+
 import os
+
+import pytest
+
 
 @pytest.fixture(scope="session")
 def is_test_environment():

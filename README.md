@@ -40,9 +40,9 @@
 Planning a trip usually means juggling half a dozen browser tabs — one for flights, another for hotels, a third for weather, and a notes app where you try to fit it all into a sensible order.  **TravelBrain AI**  collapses that into a single conversation. You describe the trip you want in your own words —  *"Plan a 10 day Europe trip from India in April, mid-range budget"*  — and an armada of AI domain specialists researches it in parallel.
 | Specialist | Domain Intelligence | Upstream Provider |
 | ------ | ------ | ------ |
-| ✈️  **Flight Agent** | Route analysis, departure/arrival airports, airlines, fare estimates | AviationStack MCP / API |
+| ✈️  **Flight Agent** | Route analysis, departure/arrival airports, airlines, fare estimates | AviationStack MCP |
 | 🏨  **Hotel Agent** | Accommodation options matched to destination, budget, and neighborhood | Tavily MCP / Search API |
-| 🌤️  **Weather Agent** | Geocoding, real-time conditions, and 5-day predictive forecasts | OpenWeatherMap API |
+| 🌤️  **Weather Agent** | Geocoding, real-time conditions, and 5-day predictive forecasts | OpenWeather MCP  |
 | 🗺️  **Synthesis Agent** | Day-by-day scheduling, budget breakdown, and executive travel plan | Groq (Llama 3.3) -> Gemini 2.5/1.5 -> Local Hugging Face (<12GB VRAM) |
 
 

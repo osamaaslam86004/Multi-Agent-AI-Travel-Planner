@@ -11,8 +11,8 @@ import pytest
 from services.common import db
 from services.common.schemas import CloudEvent
 from services.flight_service import worker as flight_worker
-from services.synthesis_service.barrier import BarrierStateMachine
 from services.synthesis_service import worker as synthesis_worker
+from services.synthesis_service.barrier import BarrierStateMachine
 from services.trip_store import recovery as trip_recovery
 from services.trip_store import worker as trip_store_worker
 from tools import dlq_replay
@@ -46,7 +46,13 @@ class FakeRedisBarrier:
         h[field] = value
         return 1
 
-    async def hset(self, key: str, field: str | None = None, value: str | None = None, mapping: dict | None = None):
+    async def hset(
+        self,
+        key: str,
+        field: str | None = None,
+        value: str | None = None,
+        mapping: dict | None = None,
+    ):
         h = self.hashes.setdefault(key, {})
         if mapping:
             for k, v in mapping.items():
@@ -91,7 +97,9 @@ class FakeRedisBarrier:
             return 0
         if not h.get("user_query"):
             return 0
-        has_all = all(k in h for k in ("flight_results", "hotel_results", "weather_results"))
+        has_all = all(
+            k in h for k in ("flight_results", "hotel_results", "weather_results")
+        )
         if has_all or force_partial == "true":
             h["status"] = "SYNTHESIZING"
             h["synthesis_started_at"] = now_str
@@ -178,7 +186,15 @@ async def test_durable_draft_transitions_archive_restore_and_conflicts():
 async def test_duplicate_planning_request_deduplicated_by_idempotency_key():
     mock_cur = AsyncMock()
     mock_cur.fetchone = AsyncMock(
-        return_value=("att_existing", "trip_1", "cor_existing", "RUNNING", 1, "PLANNING", 2)
+        return_value=(
+            "att_existing",
+            "trip_1",
+            "cor_existing",
+            "RUNNING",
+            1,
+            "PLANNING",
+            2,
+        )
     )
     mock_conn = MagicMock()
     mock_conn.transaction.return_value.__aenter__ = AsyncMock(return_value=None)
@@ -230,8 +246,12 @@ async def test_barrier_init_idempotent_and_trip_store_skips_duplicate_event():
         data={"correlation_id": "cor_1", "tenant_id": "tenant_a", "trip_id": "trip_1"},
     )
     with (
-        patch.object(trip_store_worker, "db_is_event_processed", AsyncMock(return_value=True)),
-        patch.object(trip_store_worker, "upsert_trip_result", AsyncMock()) as mock_upsert,
+        patch.object(
+            trip_store_worker, "db_is_event_processed", AsyncMock(return_value=True)
+        ),
+        patch.object(
+            trip_store_worker, "upsert_trip_result", AsyncMock()
+        ) as mock_upsert,
     ):
         await trip_store_worker.handle_synthesis_completed(evt)
         mock_upsert.assert_not_called()
@@ -250,7 +270,12 @@ async def test_cancellation_fencing_across_barrier_and_workers():
     res = await bm.cancel("cor_cancel", tenant_id="tenant_a", reason="user_abort")
     assert res == "CANCELLED"
     assert "tenant_a:cor_cancel" not in r.zsets.get("barrier:deadlines", {})
-    assert await bm.try_claim_synthesis("cor_cancel", force_partial=True, tenant_id="tenant_a") is False
+    assert (
+        await bm.try_claim_synthesis(
+            "cor_cancel", force_partial=True, tenant_id="tenant_a"
+        )
+        is False
+    )
 
     # DB cancellation & workflow fencing checks
     with patch.object(db, "init_db_pool", AsyncMock(return_value=None)):
@@ -265,10 +290,15 @@ async def test_cancellation_fencing_across_barrier_and_workers():
             actor_user_id="usr_1",
             correlation_id="cor_cancel",
         )
-        cancelled = await db.db_cancel_trip_planning("tenant_a", draft["trip_id"], "usr_1", "user_abort")
+        cancelled = await db.db_cancel_trip_planning(
+            "tenant_a", draft["trip_id"], "usr_1", "user_abort"
+        )
         assert cancelled["status"] == "CANCELLED"
         assert await db.db_is_workflow_cancelled("tenant_a", "cor_cancel") is True
-        assert await db.db_is_workflow_current("tenant_a", draft["trip_id"], "cor_cancel") is False
+        assert (
+            await db.db_is_workflow_current("tenant_a", draft["trip_id"], "cor_cancel")
+            is False
+        )
 
     # Flight worker fences cancelled workflow before doing work
     flight_evt = CloudEvent(
@@ -284,10 +314,18 @@ async def test_cancellation_fencing_across_barrier_and_workers():
         },
     )
     with (
-        patch.object(flight_worker, "db_is_event_processed", AsyncMock(return_value=False)),
-        patch.object(flight_worker, "db_is_workflow_cancelled", AsyncMock(return_value=True)),
-        patch.object(flight_worker, "db_mark_event_processed", AsyncMock()) as mock_mark,
-        patch.object(flight_worker.provider, "search_flights", AsyncMock()) as mock_search,
+        patch.object(
+            flight_worker, "db_is_event_processed", AsyncMock(return_value=False)
+        ),
+        patch.object(
+            flight_worker, "db_is_workflow_cancelled", AsyncMock(return_value=True)
+        ),
+        patch.object(
+            flight_worker, "db_mark_event_processed", AsyncMock()
+        ) as mock_mark,
+        patch.object(
+            flight_worker.provider, "search_flights", AsyncMock()
+        ) as mock_search,
     ):
         await flight_worker.handle_planning_initiated(flight_evt)
         mock_search.assert_not_called()
@@ -299,14 +337,28 @@ async def test_cancellation_fencing_across_barrier_and_workers():
         source="/services/synthesis",
         type="com.travelbrain.synthesis.completed.v1",
         subject="cor_old",
-        data={"correlation_id": "cor_old", "tenant_id": "tenant_a", "trip_id": "trip_x"},
+        data={
+            "correlation_id": "cor_old",
+            "tenant_id": "tenant_a",
+            "trip_id": "trip_x",
+        },
     )
     with (
-        patch.object(trip_store_worker, "db_is_event_processed", AsyncMock(return_value=False)),
-        patch.object(trip_store_worker, "db_is_workflow_cancelled", AsyncMock(return_value=False)),
-        patch.object(trip_store_worker, "db_is_workflow_current", AsyncMock(return_value=False)),
-        patch.object(trip_store_worker, "db_mark_event_processed", AsyncMock()) as mock_mark_ts,
-        patch.object(trip_store_worker, "upsert_trip_result", AsyncMock()) as mock_upsert_ts,
+        patch.object(
+            trip_store_worker, "db_is_event_processed", AsyncMock(return_value=False)
+        ),
+        patch.object(
+            trip_store_worker, "db_is_workflow_cancelled", AsyncMock(return_value=False)
+        ),
+        patch.object(
+            trip_store_worker, "db_is_workflow_current", AsyncMock(return_value=False)
+        ),
+        patch.object(
+            trip_store_worker, "db_mark_event_processed", AsyncMock()
+        ) as mock_mark_ts,
+        patch.object(
+            trip_store_worker, "upsert_trip_result", AsyncMock()
+        ) as mock_upsert_ts,
     ):
         await trip_store_worker.handle_synthesis_completed(synth_evt)
         mock_upsert_ts.assert_not_called()
@@ -315,8 +367,12 @@ async def test_cancellation_fencing_across_barrier_and_workers():
     # Synthesis worker fences cancelled barrier before LLM call
     synthesis_worker.barrier_sm = bm
     with (
-        patch.object(synthesis_worker, "db_is_workflow_cancelled", AsyncMock(return_value=True)),
-        patch.object(synthesis_worker.engine, "synthesize_plan", AsyncMock()) as mock_synth,
+        patch.object(
+            synthesis_worker, "db_is_workflow_cancelled", AsyncMock(return_value=True)
+        ),
+        patch.object(
+            synthesis_worker.engine, "synthesize_plan", AsyncMock()
+        ) as mock_synth,
     ):
         await synthesis_worker.execute_synthesis("cor_cancel", tenant_id="tenant_a")
         mock_synth.assert_not_called()
@@ -334,21 +390,59 @@ async def test_reconcile_stale_workflows_redispatch_cancel_and_exhaustion():
     # Row 3: PLANNING trip with exhausted retry budget & partial barrier -> transitions to PARTIAL
     rows = [
         (
-            "att_c", "tenant_a", "trip_c", "cor_c", "idem_c", "RUNNING",
-            ["flight", "hotel", "weather", "synthesis"], {}, 1, "usr_1",
-            "CANCELLED", None, "Paris", 2,
+            "att_c",
+            "tenant_a",
+            "trip_c",
+            "cor_c",
+            "idem_c",
+            "RUNNING",
+            ["flight", "hotel", "weather", "synthesis"],
+            {},
+            1,
+            "usr_1",
+            "CANCELLED",
+            None,
+            "Paris",
+            2,
         ),
         (
-            "att_r", "tenant_a", "trip_r", "cor_r", "idem_r", "RUNNING",
+            "att_r",
+            "tenant_a",
+            "trip_r",
+            "cor_r",
+            "idem_r",
+            "RUNNING",
             ["flight", "hotel", "weather", "synthesis"],
-            {"hotel": {"status": "COMPLETED", "attempt_count": 1}, "weather": {"status": "COMPLETED", "attempt_count": 1}},
-            1, "usr_1", "PLANNING", "cor_r", "Tokyo", 2,
+            {
+                "hotel": {"status": "COMPLETED", "attempt_count": 1},
+                "weather": {"status": "COMPLETED", "attempt_count": 1},
+            },
+            1,
+            "usr_1",
+            "PLANNING",
+            "cor_r",
+            "Tokyo",
+            2,
         ),
         (
-            "att_e", "tenant_a", "trip_e", "cor_e", "idem_e", "RUNNING",
+            "att_e",
+            "tenant_a",
+            "trip_e",
+            "cor_e",
+            "idem_e",
+            "RUNNING",
             ["flight", "hotel", "weather", "synthesis"],
-            {"flight": {"status": "FAILED", "attempt_count": 3}, "hotel": {"status": "COMPLETED", "attempt_count": 1}, "weather": {"status": "COMPLETED", "attempt_count": 1}},
-            3, "usr_1", "PLANNING", "cor_e", "London", 2,
+            {
+                "flight": {"status": "FAILED", "attempt_count": 3},
+                "hotel": {"status": "COMPLETED", "attempt_count": 1},
+                "weather": {"status": "COMPLETED", "attempt_count": 1},
+            },
+            3,
+            "usr_1",
+            "PLANNING",
+            "cor_e",
+            "London",
+            2,
         ),
     ]
     mock_cur = AsyncMock()
@@ -366,7 +460,9 @@ async def test_reconcile_stale_workflows_redispatch_cancel_and_exhaustion():
     fake_redis.hget = AsyncMock(return_value=None)
     fake_redis.hgetall = AsyncMock(return_value={"hotel_results": "ok"})
     fake_redis.xpending = AsyncMock(return_value={"pending": 1})
-    fake_redis.xautoclaim = AsyncMock(return_value=("0-0", [("1-0", {"event": "{}"})], []))
+    fake_redis.xautoclaim = AsyncMock(
+        return_value=("0-0", [("1-0", {"event": "{}"})], [])
+    )
 
     with (
         patch.object(trip_recovery, "init_db_pool", AsyncMock(return_value=object())),
@@ -389,29 +485,45 @@ async def test_reconcile_stale_workflows_redispatch_cancel_and_exhaustion():
 async def test_dlq_replay_eligibility_and_max_replay_cap():
     cap_msg = {
         "original_stream": "stream:travel:planning:initiated",
-        "event": json.dumps({
-            "specversion": "1.0",
-            "id": "evt_cap",
-            "source": "/services/bff",
-            "type": "com.travelbrain.trip.planning_initiated.v1",
-            "subject": "cor_cap",
-            "data": {"tenant_id": "tenant_a", "trip_id": "trip_cap", "correlation_id": "cor_cap", "_dlq_replay": {"replay_count": 3}},
-        }),
+        "event": json.dumps(
+            {
+                "specversion": "1.0",
+                "id": "evt_cap",
+                "source": "/services/bff",
+                "type": "com.travelbrain.trip.planning_initiated.v1",
+                "subject": "cor_cap",
+                "data": {
+                    "tenant_id": "tenant_a",
+                    "trip_id": "trip_cap",
+                    "correlation_id": "cor_cap",
+                    "_dlq_replay": {"replay_count": 3},
+                },
+            }
+        ),
     }
     eligible_msg = {
         "original_stream": "stream:travel:planning:initiated",
-        "event": json.dumps({
-            "specversion": "1.0",
-            "id": "evt_ok",
-            "source": "/services/bff",
-            "type": "com.travelbrain.trip.planning_initiated.v1",
-            "subject": "cor_ok",
-            "data": {"tenant_id": "tenant_a", "trip_id": "trip_ok", "correlation_id": "cor_ok", "_dlq_replay": {"replay_count": 1}},
-        }),
+        "event": json.dumps(
+            {
+                "specversion": "1.0",
+                "id": "evt_ok",
+                "source": "/services/bff",
+                "type": "com.travelbrain.trip.planning_initiated.v1",
+                "subject": "cor_ok",
+                "data": {
+                    "tenant_id": "tenant_a",
+                    "trip_id": "trip_ok",
+                    "correlation_id": "cor_ok",
+                    "_dlq_replay": {"replay_count": 1},
+                },
+            }
+        ),
     }
     mock_redis = MagicMock()
     mock_redis.ping = AsyncMock(return_value=True)
-    mock_redis.xrange = AsyncMock(return_value=[("1-0", cap_msg), ("2-0", eligible_msg)])
+    mock_redis.xrange = AsyncMock(
+        return_value=[("1-0", cap_msg), ("2-0", eligible_msg)]
+    )
     mock_redis.xadd = AsyncMock(return_value="3-0")
     mock_redis.xdel = AsyncMock(return_value=1)
     mock_redis.close = AsyncMock()
@@ -421,12 +533,25 @@ async def test_dlq_replay_eligibility_and_max_replay_cap():
         patch.object(
             dlq_replay,
             "get_trip_by_id",
-            AsyncMock(return_value={"trip_id": "trip_ok", "status": "PLANNING", "active_correlation_id": "cor_ok", "deleted_at": None}),
+            AsyncMock(
+                return_value={
+                    "trip_id": "trip_ok",
+                    "status": "PLANNING",
+                    "active_correlation_id": "cor_ok",
+                    "deleted_at": None,
+                }
+            ),
         ),
         patch.object(
             dlq_replay,
             "db_get_workflow_attempt",
-            AsyncMock(return_value={"attempt_id": "att_ok", "trip_id": "trip_ok", "status": "RUNNING"}),
+            AsyncMock(
+                return_value={
+                    "attempt_id": "att_ok",
+                    "trip_id": "trip_ok",
+                    "status": "RUNNING",
+                }
+            ),
         ),
         patch.object(dlq_replay, "record_trip_event", AsyncMock()) as mock_rec,
     ):

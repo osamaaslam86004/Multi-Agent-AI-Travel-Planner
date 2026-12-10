@@ -1,5 +1,5 @@
 """
-Weather Provider with OpenWeather API, Redis caching, and fallback resilience.
+Weather Provider with OpenWeather MCP server integration, Redis caching, single-flight locking, and fallback resilience.
 """
 
 import asyncio
@@ -7,28 +7,51 @@ import hashlib
 import json
 import logging
 import os
-from typing import Any
+from typing import Any, cast
 
-import httpx
-import redis.asyncio as aioredis
+try:
+    import redis.asyncio as aioredis
+except ImportError:
+    aioredis = None
+
+try:
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+except ImportError:
+    MultiServerMCPClient = None
 
 from services.common.resilience import CircuitBreaker, resilient_execute
 from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.weather_service")
+
+OPENWEATHER_MCP_COMMAND = os.getenv("OPENWEATHER_MCP_COMMAND", "openweather-mcp")
 weather_breaker = CircuitBreaker("OpenWeatherBreaker", fail_max=4, reset_timeout=30.0)
+weather_mcp_breaker = CircuitBreaker(
+    "OpenWeatherMCPBreaker", fail_max=3, reset_timeout=20.0
+)
+
+APPROVED_WEATHER_TOOLS = {
+    "get_weather",
+    "weather_get",
+    "get_forecast",
+    "weather_forecast",
+    "openweather_get",
+    "get_current_weather",
+    "openweather_weather",
+    "search_weather",
+}
 
 
 class WeatherProvider:
-    """Manages weather lookups, tenant-scoped caching, live OpenWeather API, and fallback."""
+    """Manages weather lookups, tenant-scoped caching, OpenWeather MCP server integration, and fallback."""
 
     def __init__(
         self,
         redis_url: str | None = None,
         api_key: str | None = None,
-        base_url: str | None = None,
-        http_client: httpx.AsyncClient | None = None,
+        mcp_command: str | None = None,
+        mcp_client: Any = None,
         timeout_seconds: float | None = None,
     ):
         self._single_flight_locks: dict[str, asyncio.Lock] = {}
@@ -36,12 +59,11 @@ class WeatherProvider:
             "REDIS_CACHE_URL", os.getenv("REDIS_URL", "redis://localhost:6379/3")
         )
         self._api_key = api_key
-        self._base_url = base_url
-        self._http_client = http_client
-        self._owns_http_client = False
+        self._mcp_command = mcp_command
+        self._mcp_client = mcp_client
+        self._owns_mcp_client = False
         self._timeout_seconds = timeout_seconds
         self._redis: Any = None
-        self._mcp_client: Any = None
 
     def _resolve_api_key(self) -> str:
         if self._api_key is not None:
@@ -54,18 +76,16 @@ class WeatherProvider:
             pass
         return os.getenv("OPENWEATHER_API_KEY", "").strip()
 
-    def _resolve_base_url(self) -> str:
-        if self._base_url is not None:
-            return self._base_url.rstrip("/")
+    def _resolve_mcp_command(self) -> str:
+        if self._mcp_command is not None:
+            return self._mcp_command.strip()
         try:
-            cfg_url = get_settings().mcp.openweather_base_url
-            if cfg_url:
-                return cfg_url.rstrip("/")
+            cfg_cmd = get_settings().mcp.weather_mcp_command
+            if cfg_cmd:
+                return cfg_cmd.strip()
         except Exception:
             pass
-        return os.getenv(
-            "OPENWEATHER_BASE_URL", "https://api.openweathermap.org/data/2.5"
-        ).rstrip("/")
+        return OPENWEATHER_MCP_COMMAND
 
     def _resolve_timeout(self) -> float:
         if self._timeout_seconds is not None:
@@ -75,44 +95,64 @@ class WeatherProvider:
         except Exception:
             return 15.0
 
-    async def _get_http_client(self) -> httpx.AsyncClient:
-        if self._http_client is None:
-            self._http_client = httpx.AsyncClient(timeout=self._resolve_timeout())
-            self._owns_http_client = True
-        return self._http_client
+    async def get_mcp_client(self) -> Any:
+        if self._mcp_client is not None:
+            return self._mcp_client
+        if MultiServerMCPClient is None:
+            raise RuntimeError("langchain_mcp_adapters library not installed")
+        cmd = self._resolve_mcp_command()
+        args_env = os.getenv("OPENWEATHER_MCP_ARGS", "")
+        args = args_env.split() if args_env else []
+        api_key = self._resolve_api_key()
+        server_config = {
+            "openweather": {
+                "command": cmd,
+                "args": args,
+                "transport": "stdio",
+                "env": {"OPENWEATHER_API_KEY": api_key},
+            }
+        }
+        self._mcp_client = MultiServerMCPClient(cast(Any, server_config))
+        self._owns_mcp_client = True
+        return self._mcp_client
 
     async def get_redis(self) -> Any:
+        if self._redis is not None:
+            return self._redis
         if aioredis is None:
             return None
-        if self._redis is None:
-            self._redis = aioredis.from_url(
-                self.redis_url,
-                password=os.getenv("REDIS_PASSWORD", "") or None,
-                encoding="utf-8",
-                decode_responses=True,
-            )
+        self._redis = aioredis.from_url(
+            self.redis_url,
+            password=os.getenv("REDIS_PASSWORD", "") or None,
+            encoding="utf-8",
+            decode_responses=True,
+        )
         return self._redis
 
     async def close(self) -> None:
-        if self._http_client is not None and self._owns_http_client:
-            try:
-                await self._http_client.aclose()
-            except Exception as exc:
-                logger.debug(f"Ignoring HTTP client close error: {exc}")
-            self._http_client = None
-            self._owns_http_client = False
+        if self._mcp_client is not None and self._owns_mcp_client:
+            for method in ("close", "aclose"):
+                if hasattr(self._mcp_client, method):
+                    try:
+                        res = getattr(self._mcp_client, method)()
+                        if asyncio.iscoroutine(res):
+                            await res
+                    except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+                        logger.warning("Error closing Weather MCP client: %s", exc)
+                    break
+            self._mcp_client = None
+            self._owns_mcp_client = False
         if self._redis is not None:
             try:
                 await self._redis.close()
             except (
-                aioredis.RedisError,
                 ConnectionError,
                 OSError,
                 RuntimeError,
                 AttributeError,
                 ValueError,
             ) as exc:
-                logger.debug(f"Ignoring Redis close error during shutdown: {exc}")
+                logger.debug("Ignoring Redis close error during shutdown: %s", exc)
             self._redis = None
 
     def _cache_key(
@@ -122,6 +162,66 @@ class WeatherProvider:
         raw = f"{tenant_id}:{city.strip().lower()}:{dt}"
         h = hashlib.sha256(raw.encode()).hexdigest()[:16]
         return f"weather:cache:{tenant_id}:{h}"
+
+    @staticmethod
+    def _tool_fields(tool: Any) -> dict[str, Any]:
+        schema = getattr(tool, "args_schema", None)
+        if not schema:
+            return {}
+        return (
+            getattr(schema, "model_fields", None)
+            or getattr(schema, "__fields__", None)
+            or {}
+        )
+
+    @staticmethod
+    def _build_weather_tool_args(
+        tool: Any, city: str, dates: str | None = None
+    ) -> dict[str, Any]:
+        fields = WeatherProvider._tool_fields(tool)
+        if not fields:
+            return {"q": city}
+        args: dict[str, Any] = {}
+        city_fields = (
+            "q",
+            "city",
+            "location",
+            "destination",
+            "query",
+            "search",
+            "place",
+        )
+        for field in city_fields:
+            if field in fields:
+                args[field] = city
+                break
+        if "dates" in fields and dates:
+            args["dates"] = dates
+        return args if args else {"q": city}
+
+    @staticmethod
+    def _normalize_mcp_output(output: Any) -> str:
+        if output is None:
+            return ""
+        if isinstance(output, str):
+            return output.strip()
+        if isinstance(output, (int, float, bool)):
+            return str(output)
+        if isinstance(output, dict):
+            for key in ("text", "content", "result", "data", "output"):
+                if key in output:
+                    normalized = WeatherProvider._normalize_mcp_output(output[key])
+                    if normalized:
+                        return normalized
+            return json.dumps(output, ensure_ascii=False, default=str)
+        if isinstance(output, list):
+            parts = [WeatherProvider._normalize_mcp_output(item) for item in output]
+            return "\n".join(part for part in parts if part)
+        if hasattr(output, "content"):
+            return WeatherProvider._normalize_mcp_output(output.content)
+        if hasattr(output, "text"):
+            return WeatherProvider._normalize_mcp_output(output.text)
+        return str(output)
 
     async def get_weather(
         self,
@@ -142,7 +242,9 @@ class WeatherProvider:
                 cached_data = await redis.get(cache_key)
                 if cached_data:
                     logger.info(
-                        "Weather cache hit for key '%s' (tenant: %s)", cache_key, tenant_id
+                        "Weather cache hit for key '%s' (tenant: %s)",
+                        cache_key,
+                        tenant_id,
                     )
                     return ProviderResult(**json.loads(cached_data))
             except Exception as exc:
@@ -156,7 +258,9 @@ class WeatherProvider:
                     if cached_data:
                         return ProviderResult(**json.loads(cached_data))
                 except Exception as exc:
-                    logger.warning("Weather cache re-read failed (%s): %s", cache_key, exc)
+                    logger.warning(
+                        "Weather cache re-read failed (%s): %s", cache_key, exc
+                    )
             if not self._resolve_api_key():
                 logger.info(
                     "OPENWEATHER_API_KEY not configured; returning degraded fallback for '%s'.",
@@ -172,9 +276,13 @@ class WeatherProvider:
             )
             if redis and not results.degraded:
                 try:
-                    await redis.setex(cache_key, 21600, json.dumps(results.model_dump()))
+                    await redis.setex(
+                        cache_key, 21600, json.dumps(results.model_dump())
+                    )
                 except Exception as exc:
-                    logger.warning("Weather cache write failed (%s): %s", cache_key, exc)
+                    logger.warning(
+                        "Weather cache write failed (%s): %s", cache_key, exc
+                    )
             return results
 
     async def _fetch_live_weather(
@@ -185,37 +293,30 @@ class WeatherProvider:
             raise RuntimeError("OpenWeather API key is not configured")
         if not city:
             raise ValueError("Destination or query city is required for weather lookup")
-        client = await self._get_http_client()
-        url = f"{self._resolve_base_url()}/weather"
-        resp = await client.get(
-            url,
-            params={"q": city, "appid": api_key, "units": "metric"},
-            timeout=self._resolve_timeout(),
-        )
-        resp.raise_for_status()
-        payload = resp.json()
-        main = payload.get("main") or {}
-        weather_list = payload.get("weather") or []
-        wind = payload.get("wind") or {}
-        condition = (
-            weather_list[0].get("description", "unknown")
-            if weather_list and isinstance(weather_list[0], dict)
-            else "unknown"
-        )
-        temp_c = main.get("temp")
-        feels_like_c = main.get("feels_like")
-        humidity = main.get("humidity")
-        wind_mps = wind.get("speed")
-        resolved_city = payload.get("name") or city
-        date_note = f" (Dates: {dates})" if dates else ""
-        text = (
-            f"Weather Forecast for '{resolved_city}'{date_note}:\n"
-            f"- Condition: {condition}\n"
-            f"- Temperature: {temp_c}°C (feels like {feels_like_c}°C)\n"
-            f"- Humidity: {humidity}%\n"
-            f"- Wind Speed: {wind_mps} m/s"
-        )
-        return ProviderResult(text=text, source="openweather", degraded=False)
+
+        async with asyncio.timeout(self._resolve_timeout()):
+            client = await self.get_mcp_client()
+            tools = await client.get_tools()
+            if not tools:
+                raise RuntimeError("No tools discovered from OpenWeather MCP server")
+
+            matching = [
+                tool
+                for tool in tools
+                if getattr(tool, "name", "").lower() in APPROVED_WEATHER_TOOLS
+            ]
+            tool = matching[0] if matching else tools[0]
+            args = self._build_weather_tool_args(tool, city, dates)
+            output = await tool.ainvoke(args)
+            normalized = self._normalize_mcp_output(output)
+            if not normalized:
+                raise RuntimeError(
+                    f"MCP tool '{getattr(tool, 'name', '')}' returned empty output"
+                )
+
+            return ProviderResult(
+                text=normalized, source="openweather_mcp", degraded=False
+            )
 
     async def _fallback_weather(
         self, city: str, dates: str | None = None
