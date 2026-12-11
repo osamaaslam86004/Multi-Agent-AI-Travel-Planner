@@ -25,12 +25,10 @@ from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.flight_service")
-
 flight_breaker = CircuitBreaker("AviationStackBreaker", fail_max=4, reset_timeout=30.0)
 flight_mcp_breaker = CircuitBreaker(
     "AviationStackMCPBreaker", fail_max=3, reset_timeout=20.0
 )
-
 APPROVED_FLIGHT_TOOLS = {
     "search_flights",
     "get_flight_status",
@@ -165,7 +163,6 @@ class FlightProvider:
             redis = await self.get_redis()
         except Exception as exc:
             logger.warning("Flight Redis access failed: %s", exc)
-
         if redis:
             try:
                 cached_data = await redis.get(cache_key)
@@ -189,7 +186,6 @@ class FlightProvider:
                     return res
             except Exception as exc:
                 logger.warning("Flight cache read failed (%s): %s", cache_key, exc)
-
         async with self.lock_manager.lock(cache_key):
             if redis:
                 try:
@@ -209,7 +205,6 @@ class FlightProvider:
                     logger.warning(
                         "Flight cache re-read failed (%s): %s", cache_key, exc
                     )
-
             if not self._resolve_api_key():
                 logger.info(
                     "AVIATIONSTACK_API_KEY not configured; returning degraded fallback for '%s to %s'.",
@@ -219,7 +214,6 @@ class FlightProvider:
                 return await self._fallback_flights(
                     query, departure_city, destination, dates
                 )
-
             results: ProviderResult = await resilient_execute(
                 breaker=flight_breaker,
                 primary_func=self._fetch_flights,
@@ -229,7 +223,6 @@ class FlightProvider:
                 destination=destination,
                 dates=dates,
             )
-
             if redis and not results.degraded:
                 try:
                     now_utc = datetime.now(UTC)
@@ -242,7 +235,6 @@ class FlightProvider:
                     )
                 except Exception as exc:
                     logger.warning("Flight cache write failed (%s): %s", cache_key, exc)
-
             return results
 
     async def _fetch_flights(

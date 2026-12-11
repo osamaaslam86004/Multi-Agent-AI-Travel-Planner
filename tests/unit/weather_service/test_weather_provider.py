@@ -36,10 +36,8 @@ class TestWeatherProvider(unittest.IsolatedAsyncioTestCase):
         provider = WeatherProvider()
         fake_mcp = FakeMCPClient("get_weather", "Tokyo: 20C Clear sky")
         provider._mcp_client = fake_mcp
-
         with patch.object(provider, "_resolve_api_key", return_value="test-key"):
             res = await provider.get_weather(query="Tokyo Weather", destination="Tokyo")
-
         self.assertFalse(res.degraded)
         self.assertEqual(res.source, "openweather_mcp")
         self.assertIn("Tokyo", res.text)

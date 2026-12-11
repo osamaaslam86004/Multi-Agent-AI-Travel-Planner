@@ -104,13 +104,11 @@ class ProviderRegistry:
             rpm = get_settings().rate_limits.provider_default_rpm
         except Exception:
             pass
-
         timestamps = [t for t in self._rate_counters.get(key, []) if now - t < window]
         if len(timestamps) >= rpm:
             oldest = timestamps[0]
             retry_after = max(1.0, window - (now - oldest))
             return False, retry_after
-
         timestamps.append(now)
         self._rate_counters[key] = timestamps
         return True, 0.0

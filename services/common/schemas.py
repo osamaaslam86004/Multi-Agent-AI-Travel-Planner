@@ -188,3 +188,48 @@ class PlanningCancelledPayload(BaseModel):
     tenant_id: str = "default"
     reason: str | None = None
     cancelled_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+
+
+class AgentInputSnapshot(BaseModel):
+    """Read-only agent input snapshot DTO decoupling trip lifecycle internals from provider adapters (P5-H05)."""
+
+    trip_id: str
+    correlation_id: str
+    tenant_id: str = "default"
+    user_id: str = "unknown"
+    user_query: str
+    destination: str | None = None
+    departure_city: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    dates: str | None = None
+    budget_limit: float | None = None
+    traveler_count: int = 1
+    workflow_mode: str = "full"
+
+
+class IntelligenceEvidence(BaseModel):
+    """Evidence, provenance, and time semantics for travel intelligence data (P5-H08)."""
+
+    evidence_type: str = "official_advisory"
+    source_authority: str = "government_agency"
+    jurisdiction: str | None = None
+    effective_date: str | None = None
+    expiry_date: str | None = None
+    retrieval_timestamp: str = Field(
+        default_factory=lambda: datetime.now(UTC).isoformat()
+    )
+    confidence_score: float = 1.0
+    disclaimer: str = "Informational travel intelligence only; not official legal, visa, or health advice."
+
+
+class SafetyRequirementsProvenance(BaseModel):
+    """Provenance and time semantics for safety, visa, and requirements data (P5-H08)."""
+
+    source_name: str
+    source_url: str | None = None
+    jurisdiction: str | None = None
+    verified_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+    valid_until: str | None = None
+    is_official_source: bool = True
+    disclaimer: str = "Official travel advisories and visa entry requirements change frequently. Verify with official embassy portals before travel."

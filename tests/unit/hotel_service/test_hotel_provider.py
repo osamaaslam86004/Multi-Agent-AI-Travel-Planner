@@ -17,7 +17,6 @@ class TestHotelProvider(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNotNone(tavily_adapter)
         self.assertEqual(tavily_adapter.provider_id, "tavily_mcp")
-
         ddg_adapter = global_provider_registry.select_adapter(
             "hotel", "hotel.fallback_search"
         )
@@ -29,7 +28,6 @@ class TestHotelProvider(unittest.IsolatedAsyncioTestCase):
         tavily_adapter = global_provider_registry.select_adapter(
             "hotel", "hotel.recommendations"
         )
-
         with patch.object(
             tavily_adapter,
             "execute",
@@ -42,7 +40,6 @@ class TestHotelProvider(unittest.IsolatedAsyncioTestCase):
             res = await provider.search_hotels(
                 query="Hotels in Tokyo", destination="Tokyo", tenant_id="tenant_a"
             )
-
         self.assertFalse(res.degraded)
         self.assertEqual(res.source, "tavily_mcp")
 
@@ -54,7 +51,6 @@ class TestHotelProvider(unittest.IsolatedAsyncioTestCase):
         ddg_adapter = global_provider_registry.select_adapter(
             "hotel", "hotel.fallback_search"
         )
-
         with (
             patch.object(
                 tavily_adapter,
@@ -76,7 +72,6 @@ class TestHotelProvider(unittest.IsolatedAsyncioTestCase):
             res = await provider.search_hotels(
                 query="Hotels in Tokyo", destination="Tokyo"
             )
-
         self.assertFalse(res.degraded)
         self.assertEqual(res.source, "duckduckgo_mcp")
 
@@ -88,7 +83,6 @@ class TestHotelProvider(unittest.IsolatedAsyncioTestCase):
         ddg_adapter = global_provider_registry.select_adapter(
             "hotel", "hotel.fallback_search"
         )
-
         with (
             patch.object(
                 tavily_adapter,
@@ -102,7 +96,6 @@ class TestHotelProvider(unittest.IsolatedAsyncioTestCase):
             res = await provider.search_hotels(
                 query="Hotels in Rome", destination="Rome"
             )
-
         self.assertTrue(res.degraded)
         self.assertTrue(res.is_estimate)
         self.assertEqual(res.source, "fallback")

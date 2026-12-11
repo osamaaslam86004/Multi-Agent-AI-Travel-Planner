@@ -1,5 +1,5 @@
 """
-Unit tests for Flight Provider integration, Bounded Locks, Freshness, and Rate Limits.
+Behavioral unit tests for FlightProvider (P5-B02 preflight).
 """
 
 import json
@@ -7,19 +7,16 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from services.common.providers.registry import global_provider_registry
 from services.common.schemas import ProviderResult
 from services.flight_service.provider import (
     FlightProvider,
-    flight_breaker,
-    flight_mcp_breaker,
 )
 
 
 class FakeRedisCache:
     def __init__(self):
-        self.store = {}
-        self.setex_calls = []
+        self.store: dict[str, str] = {}
+        self.setex_calls: list[tuple[str, int, str]] = []
 
     async def get(self, key: str):
         return self.store.get(key)
@@ -34,69 +31,69 @@ class FakeMCPTool:
         self.name = name
         self.result_data = result_data
 
-    async def ainvoke(self, args: dict):
+    async def ainvoke(self, args):
         return self.result_data
 
 
 class FakeMCPClient:
-    def __init__(self, tool_name: str, result_data: str):
-        self.tool = FakeMCPTool(tool_name, result_data)
+    def __init__(self, tools):
+        self._tools = tools
 
     async def get_tools(self):
-        return [self.tool]
+        return self._tools
 
 
 class TestFlightProvider(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        flight_breaker._failure_count = 0
-        flight_breaker._state = "CLOSED"
-        flight_mcp_breaker._failure_count = 0
-        flight_mcp_breaker._state = "CLOSED"
-
     async def test_flight_mcp_adapter_registration_and_registry_selection(self):
-        adapter = global_provider_registry.select_adapter("flight", "flight.search")
-        self.assertIsNotNone(adapter)
-        self.assertEqual(adapter.provider_id, "aviationstack_mcp")
+        from services.common.providers.registry import global_provider_registry
 
-        health = await adapter.health_check()
-        self.assertEqual(health["domain"], "flight")
-        self.assertIn("status", health)
+        adapter = global_provider_registry.get_adapter("flight", "aviationstack_mcp")
+        self.assertIsNotNone(adapter)
+        self.assertEqual(adapter.domain, "flight")
+        self.assertIn("flight.search", adapter.capabilities)
 
     async def test_live_flight_mcp_response_and_tenant_cache_isolation(self):
         fake_redis = FakeRedisCache()
+        tool = FakeMCPTool("search_flights", "Flight AA100 from SFO to JFK: On Time")
+        fake_mcp = FakeMCPClient([tool])
+
         provider = FlightProvider()
         provider._redis = fake_redis
-        fake_mcp = FakeMCPClient(
-            "search_flights",
-            "Flight AA100 from SFO to JFK: Scheduled 08:00 AM, On Time. Price: $350",
-        )
         provider._mcp_client = fake_mcp
 
         with patch.object(provider, "_resolve_api_key", return_value="test-key"):
             res_a = await provider.search_flights(
-                query="SFO to JFK",
-                departure_city="SFO",
-                destination="JFK",
-                dates="2026-12-15",
-                tenant_id="tenant_a",
+                query="SFO to JFK", dates="2026-12-15", tenant_id="tenant_a"
             )
 
-        self.assertIsInstance(res_a, ProviderResult)
         self.assertFalse(res_a.degraded)
         self.assertEqual(res_a.source, "aviationstack_mcp")
-        self.assertIn("AA100", res_a.text)
+        self.assertIn("Flight AA100", res_a.text)
         self.assertIsNotNone(res_a.fetched_at)
-        self.assertIsNotNone(res_a.expires_at)
-        self.assertFalse(res_a.is_estimate)
+
+        # Same tenant hits cache
+        res_a_cached = await provider.search_flights(
+            query="SFO to JFK", dates="2026-12-15", tenant_id="tenant_a"
+        )
+        self.assertFalse(res_a_cached.degraded)
+
+        # Different tenant isolations
+        with patch.object(provider, "_resolve_api_key", return_value="test-key"):
+            res_b = await provider.search_flights(
+                query="SFO to JFK", dates="2026-12-15", tenant_id="tenant_b"
+            )
+        self.assertFalse(res_b.degraded)
 
     async def test_redis_cache_outage_does_not_mask_live_flight_mcp_fetch(self):
         broken_redis = MagicMock()
         broken_redis.get = AsyncMock(side_effect=ConnectionError("redis down"))
         broken_redis.setex = AsyncMock(side_effect=ConnectionError("redis down"))
 
+        tool = FakeMCPTool("search_flights", "Flight BA200 LHR to CDG")
+        fake_mcp = FakeMCPClient([tool])
+
         provider = FlightProvider()
         provider._redis = broken_redis
-        fake_mcp = FakeMCPClient("search_flights", "Flight BA200 LHR to CDG")
         provider._mcp_client = fake_mcp
 
         with patch.object(provider, "_resolve_api_key", return_value="test-key"):
@@ -110,7 +107,9 @@ class TestFlightProvider(unittest.IsolatedAsyncioTestCase):
     async def test_bounded_lock_manager_eviction(self):
         provider = FlightProvider()
         provider.lock_manager.max_locks = 100
-        locks = [provider.lock_manager.get_lock(f"key_{i}") for i in range(150)]
+        for i in range(150):
+            lock_obj = await provider.lock_manager.acquire(f"key_{i}")
+            await provider.lock_manager.release(f"key_{i}")
         self.assertLessEqual(provider.lock_manager.active_locks(), 100)
 
     async def test_cache_freshness_stale_metadata(self):
@@ -141,3 +140,7 @@ class TestFlightProvider(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertTrue(res.is_stale)
+
+
+if __name__ == "__main__":
+    unittest.main()

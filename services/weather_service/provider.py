@@ -25,7 +25,6 @@ from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.weather_service")
-
 weather_breaker = CircuitBreaker("OpenWeatherBreaker", fail_max=4, reset_timeout=30.0)
 APPROVED_WEATHER_TOOLS = {"get_weather", "weather_get", "get_forecast", "weather"}
 
@@ -154,7 +153,6 @@ class WeatherProvider:
             redis = await self.get_redis()
         except Exception as exc:
             logger.warning("Weather Redis access failed: %s", exc)
-
         if redis:
             try:
                 cached_data = await redis.get(cache_key)
@@ -176,7 +174,6 @@ class WeatherProvider:
                     return res
             except Exception as exc:
                 logger.warning("Weather cache read failed (%s): %s", cache_key, exc)
-
         async with self.lock_manager.lock(cache_key):
             if redis:
                 try:
@@ -196,14 +193,12 @@ class WeatherProvider:
                     logger.warning(
                         "Weather cache re-read failed (%s): %s", cache_key, exc
                     )
-
             if not self._resolve_api_key():
                 logger.info(
                     "OPENWEATHER_API_KEY not configured; returning degraded fallback for '%s'.",
                     city,
                 )
                 return await self._fallback_weather(city=city, dates=dates)
-
             results: ProviderResult = await resilient_execute(
                 breaker=weather_breaker,
                 primary_func=self._fetch_live_weather,
@@ -211,7 +206,6 @@ class WeatherProvider:
                 city=city,
                 dates=dates,
             )
-
             if redis and not results.degraded:
                 try:
                     now_utc = datetime.now(UTC)
@@ -226,7 +220,6 @@ class WeatherProvider:
                     logger.warning(
                         "Weather cache write failed (%s): %s", cache_key, exc
                     )
-
             return results
 
     async def _fetch_live_weather(
@@ -236,7 +229,6 @@ class WeatherProvider:
             raise RuntimeError("OpenWeather API key is not configured")
         if not city:
             raise ValueError("Destination or query city is required for weather lookup")
-
         timeout = self._resolve_timeout()
         async with asyncio.timeout(timeout):
             client = await self.get_mcp_client()

@@ -40,14 +40,12 @@ from services.weather_service.provider import WeatherProvider
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.weather_worker")
-
 REDIS_URL = get_settings().redis.url
 STREAM_IN = "stream:travel:planning:initiated"
 STREAM_OUT = "stream:travel:weather:completed"
 CONSUMER_GROUP = "cg-weather-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"weather-worker-{HOSTNAME}-{os.getpid()}"
-
 setup_telemetry(service_name="weather-service")
 tracer = get_tracer("travelbrain.weather_worker")
 event_bus = EventBus(redis_url=REDIS_URL)
@@ -105,23 +103,18 @@ async def handle_planning_initiated(
         if isinstance(data, dict)
         else getattr(data, "trip_id", correlation_id)
     ) or correlation_id
-
     set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
-
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         logger.info(f"Duplicate event '{event.id}' already processed; skipping.")
         return
-
     if await db_is_workflow_cancelled(tenant_id, correlation_id):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
-
     if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
-
     query = data.get("user_query") if isinstance(data, dict) else data.user_query
     destination = (
         data.get("destination")
@@ -131,7 +124,6 @@ async def handle_planning_initiated(
     dates = (
         data.get("dates") if isinstance(data, dict) else getattr(data, "dates", None)
     )
-
     logger.info(f"Processing weather search for trip {correlation_id}")
     await db_update_domain_attempt_state(
         tenant_id=tenant_id,
@@ -139,11 +131,9 @@ async def handle_planning_initiated(
         domain="weather",
         status="RUNNING",
     )
-
     carrier = {"traceparent": event.traceparent} if event.traceparent else {}
     otel_ctx = extract_otel_context(carrier)
     domain_timeout = get_settings().workflow.domain_timeout_seconds
-
     with tracer.start_as_current_span("weather_worker.search", context=otel_ctx):
         await event_bus.publish_progress(
             correlation_id,
@@ -158,7 +148,6 @@ async def handle_planning_initiated(
                     dates=dates,
                     tenant_id=tenant_id,
                 )
-
             out_event = CloudEvent[WeatherResultPayload](
                 id=f"{event.id or correlation_id}:weather",
                 source="/services/weather-agent",
@@ -184,14 +173,12 @@ async def handle_planning_initiated(
                     is_estimate=provider_res.is_estimate,
                 ),
             )
-
             if await db_is_workflow_cancelled(
                 tenant_id, correlation_id
             ) or not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
                 if event.id:
                     await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
                 return
-
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,
                 correlation_id=correlation_id,
