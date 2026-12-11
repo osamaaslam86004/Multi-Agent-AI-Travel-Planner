@@ -1,5 +1,5 @@
 """
-Flight Provider with AviationStack MCP, Redis Caching, Bounded Single-Flight Locking, and Resilience (P5-B02, P5-B06, P5-B07, P5-B08, P5-B09, P5-B14, P5-B15).
+Flight Provider with AviationStack MCP, Redis Caching, Bounded Single-Flight Locking, and Resilience (P5-B02, P5-B04, P5-B06, P5-B07, P5-B08, P5-B09, P5-B14, P5-B15).
 """
 
 import asyncio
@@ -15,11 +15,13 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
+
 MultiServerMCPClient: Any
 try:
     from langchain_mcp_adapters.client import MultiServerMCPClient
 except ImportError:
     MultiServerMCPClient = None
+
 from services.common.locks import BoundedLockManager
 from services.common.providers.registry import global_provider_registry
 from services.common.resilience import CircuitBreaker, resilient_execute
@@ -27,10 +29,12 @@ from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.flight_service")
+
 flight_breaker = CircuitBreaker("AviationStackBreaker", fail_max=4, reset_timeout=30.0)
 flight_mcp_breaker = CircuitBreaker(
     "AviationStackMCPBreaker", fail_max=3, reset_timeout=20.0
 )
+
 APPROVED_FLIGHT_TOOLS = {
     "search_flights",
     "get_flight_status",
@@ -165,6 +169,7 @@ class FlightProvider:
             redis = await self.get_redis()
         except Exception as exc:  # noqa: BLE001
             logger.warning("Flight Redis access failed: %s", exc)
+
         if redis:
             try:
                 cached_data = await redis.get(cache_key)
@@ -188,6 +193,7 @@ class FlightProvider:
                     return res
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Flight cache read failed (%s): %s", cache_key, exc)
+
         async with self.lock_manager.lock(cache_key):
             if redis:
                 try:
@@ -207,6 +213,7 @@ class FlightProvider:
                     logger.warning(
                         "Flight cache re-read failed (%s): %s", cache_key, exc
                     )
+
             if not self._resolve_api_key():
                 logger.info(
                     "AVIATIONSTACK_API_KEY not configured; returning degraded fallback for '%s to %s'.",
@@ -214,8 +221,9 @@ class FlightProvider:
                     destination or query,
                 )
                 return await self._fallback_flights(
-                    query, departure_city, destination, dates
+                    query, departure_city, destination, dates, tenant_id=tenant_id
                 )
+
             results: ProviderResult = await resilient_execute(
                 breaker=flight_breaker,
                 primary_func=self._fetch_flights,
@@ -224,6 +232,7 @@ class FlightProvider:
                 departure_city=departure_city,
                 destination=destination,
                 dates=dates,
+                tenant_id=tenant_id,
             )
             if redis and not results.degraded:
                 try:
@@ -245,8 +254,30 @@ class FlightProvider:
         departure_city: str | None = None,
         destination: str | None = None,
         dates: str | None = None,
+        tenant_id: str = "default",
     ) -> ProviderResult:
         errors: list[str] = []
+        adapter = global_provider_registry.select_adapter(
+            "flight", "flight.search", tenant_id
+        )
+        if adapter:
+            try:
+                return await adapter.execute(
+                    query=query,
+                    departure_city=departure_city,
+                    destination=destination,
+                    dates=dates,
+                    tenant_id=tenant_id,
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"Adapter ({adapter.provider_id}): {exc}")
+                logger.warning(
+                    "Flight adapter '%s' failed for query '%s': %s",
+                    adapter.provider_id,
+                    query,
+                    exc,
+                )
+
         try:
             text = await flight_mcp_breaker.call(
                 self._fetch_aviationstack_mcp,
@@ -273,6 +304,7 @@ class FlightProvider:
         except Exception as exc:  # noqa: BLE001
             errors.append(f"MCP: {exc}")
             logger.warning("AviationStack MCP failed: %s", exc)
+
         raise RuntimeError("Flight provider tiers exhausted: " + "; ".join(errors))
 
     async def _fetch_aviationstack_mcp(
@@ -307,6 +339,8 @@ class FlightProvider:
         departure_city: str | None = None,
         destination: str | None = None,
         dates: str | None = None,
+        tenant_id: str = "default",
+        **kwargs: Any,
     ) -> ProviderResult:
         dep = departure_city or "origin"
         dest = destination or query

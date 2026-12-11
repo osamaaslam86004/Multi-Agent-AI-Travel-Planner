@@ -2,6 +2,7 @@
 AviationStack MCP Provider Adapter (P5-B02, P5-B12).
 """
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from services.common.providers.registry import (
@@ -45,16 +46,22 @@ class AviationStackMCPAdapter(BaseProviderAdapter):
         query = kwargs.get("query", "")
         departure_city = kwargs.get("departure_city")
         destination = kwargs.get("destination")
-        dates = kwargs.get("dates")
-        tenant_id = kwargs.get("tenant_id", "default")
-        res = await self.provider.search_flights(
+        text = await self.provider._fetch_aviationstack_mcp(
             query=query,
             departure_city=departure_city,
             destination=destination,
-            dates=dates,
-            tenant_id=tenant_id,
         )
-        res.domain = self.domain
-        res.provider_id = self.provider_id
-        res.provider_name = "AviationStack MCP"
-        return res
+        now_utc = datetime.now(UTC)
+        return ProviderResult(
+            text=text,
+            source="aviationstack_mcp",
+            degraded=False,
+            schema_version="1.0",
+            domain=self.domain,
+            provider_id=self.provider_id,
+            provider_name="AviationStack MCP",
+            fetched_at=now_utc.isoformat(),
+            expires_at=(now_utc + timedelta(seconds=86400)).isoformat(),
+            is_stale=False,
+            is_estimate=False,
+        )
