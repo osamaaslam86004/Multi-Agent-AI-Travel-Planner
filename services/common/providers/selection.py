@@ -196,7 +196,7 @@ class SelectionEngine:
                     continue
 
             # 8. Check rate limit
-            allowed, _ = registry.check_rate_limit(domain, pid, tenant_id)
+            allowed, _ = await registry.check_rate_limit(domain, pid, tenant_id)
             if not allowed:
                 diagnostics.excluded_providers[pid] = ExcludedReasonCode.RATE_LIMITED
                 continue

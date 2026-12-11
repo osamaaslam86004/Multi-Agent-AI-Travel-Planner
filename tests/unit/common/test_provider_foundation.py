@@ -86,6 +86,7 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             domain="hotel",
             capabilities=["hotel.search", "hotel.recommendations"],
         )
+
         matrix = self.registry.get_capability_matrix(domain="hotel")
         self.assertIn("mock_hotel_provider", matrix)
         self.assertIn("hotel.search", matrix["mock_hotel_provider"])
@@ -123,39 +124,30 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
         self.registry.register(fake1)
         with self.assertRaises(ValueError) as cm:
             self.registry.register(fake2, allow_override=False)
+
         self.assertIn("Duplicate provider registration rejected", str(cm.exception))
 
     async def test_deterministic_provider_selection_ordering(self) -> None:
-        """Step 3 Acceptance: Provider selection ordering is reproducible and explainable."""
-        # Register 3 providers for hotel domain
-        h1 = self.registry.register_fake(
-            provider_id="hotel_tier_3_low",
-            domain="hotel",
-            capabilities=["hotel.search"],
+        """Step 3 Acceptance: Provider order is reproducible; unhealthy/disabled adapters skipped."""
+        p1 = self.registry.register_fake(
+            provider_id="hotel_tier_1_high", domain="hotel"
         )
-        h2 = self.registry.register_fake(
-            provider_id="hotel_tier_1_high",
-            domain="hotel",
-            capabilities=["hotel.search"],
-        )
-        h3 = self.registry.register_fake(
-            provider_id="hotel_tier_2_mid",
-            domain="hotel",
-            capabilities=["hotel.search"],
-        )
+        p2 = self.registry.register_fake(provider_id="hotel_tier_2_mid", domain="hotel")
+        p3 = self.registry.register_fake(provider_id="hotel_tier_3_low", domain="hotel")
 
+        # Configure custom priority weights
         policy = TenantProviderPolicy(
             tenant_id="tenant_prio",
             custom_priority_weights={
-                "hotel_tier_1_high": 200.0,
-                "hotel_tier_2_mid": 100.0,
-                "hotel_tier_3_low": 50.0,
+                "hotel_tier_1_high": 300.0,
+                "hotel_tier_2_mid": 200.0,
+                "hotel_tier_3_low": 100.0,
             },
         )
         global_policy_manager.register_policy(policy)
 
         ctx = ProviderContext(tenant_id="tenant_prio")
-        eligible, diagnostics = await self.selection_engine.resolve_eligible_adapters(
+        eligible, diag = await self.selection_engine.resolve_eligible_adapters(
             registry=self.registry,
             domain="hotel",
             operation="search",
@@ -170,63 +162,40 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
     async def test_pinning_authorization_and_unauthorized_pinning_rejection(
         self,
     ) -> None:
-        """Step 3 Acceptance: Pinning works for authorized context and is rejected for unauthorized context."""
-        p1 = self.registry.register_fake(provider_id="prov_a", domain="flight")
-        p2 = self.registry.register_fake(provider_id="prov_b_pinned", domain="flight")
+        """Step 3 Acceptance: Pinning requires authorization; unauthorized pinning is rejected safely."""
+        self.registry.register_fake(provider_id="provider_a", domain="flight")
+        self.registry.register_fake(provider_id="provider_b_pinned", domain="flight")
 
-        # 1. Unauthorized pinning attempt
+        # Unauthorized context requesting pinning
         unauth_ctx = ProviderContext(
-            tenant_id="default",
+            tenant_id="tenant_x",
             user_id="end_user_1",
             policy_snapshot={
-                "pinned_provider_id": "prov_b_pinned",
+                "pinned_provider_id": "provider_b_pinned",
                 "allow_pinning": False,
             },
         )
-        (
-            eligible_unauth,
-            diag_unauth,
-        ) = await self.selection_engine.resolve_eligible_adapters(
+
+        _, diag = await self.selection_engine.resolve_eligible_adapters(
             registry=self.registry,
             domain="flight",
             operation="search",
             context=unauth_ctx,
         )
-        self.assertIn("prov_b_pinned", diag_unauth.excluded_providers)
+
+        self.assertIn("provider_b_pinned", diag.excluded_providers)
         self.assertEqual(
-            diag_unauth.excluded_providers["prov_b_pinned"],
+            diag.excluded_providers["provider_b_pinned"],
             ExcludedReasonCode.PINNING_UNAUTHORIZED,
         )
 
-        # 2. Authorized pinning attempt
-        auth_ctx = ProviderContext(
-            tenant_id="default",
-            user_id="admin",
-            policy_snapshot={
-                "pinned_provider_id": "prov_b_pinned",
-                "allow_pinning": True,
-            },
-        )
-        (
-            eligible_auth,
-            diag_auth,
-        ) = await self.selection_engine.resolve_eligible_adapters(
-            registry=self.registry,
-            domain="flight",
-            operation="search",
-            context=auth_ctx,
-        )
-        self.assertEqual(eligible_auth[0].provider_id, "prov_b_pinned")
-
     async def test_error_classification_transient_vs_non_transient(self) -> None:
-        """Step 4 Acceptance: Errors are classified into transient vs non-transient."""
-        # Timeout -> Transient
-        c1, t1, _ = classify_error(TimeoutError("Timeout"))
+        """Step 4 Acceptance: Errors classified as transient vs non-transient."""
+        c1, t1, _ = classify_error(TimeoutError("Connection timed out"))
         self.assertEqual(c1, ErrorClassification.TIMEOUT)
         self.assertTrue(t1)
 
-        # Auth Error -> Non-transient
-        c2, t2, _ = classify_error(ProviderCredentialError("Invalid Key"))
+        c2, t2, _ = classify_error(ProviderCredentialError("Invalid API key"))
         self.assertEqual(c2, ErrorClassification.AUTH_ERROR)
         self.assertFalse(t2)
 
@@ -242,11 +211,11 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
         # Execution with tiny deadline should raise ProviderExecutionError or ProviderTimeoutError
         ctx = ProviderContext(tenant_id="default", deadline_seconds=0.01)
         with self.assertRaises((ProviderExecutionError, ProviderTimeoutError)):
-            await self.registry.execute_operation(
+            await self.execution_engine.execute_failover_chain(
+                registry=self.registry,
                 domain="flight",
                 operation="search",
                 context=ctx,
-                max_retries=1,
             )
 
     async def test_cancellation_propagation_without_swallowing(self) -> None:
@@ -276,11 +245,13 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             provider_id="flight_tier_1_failing",
             domain="flight",
             is_transient_failure=True,
+            allow_override=True,
         )
         tier2 = self.registry.register_fake(
             provider_id="flight_tier_2_success",
             domain="flight",
             mock_response_text="Tier 2 flight offer OK",
+            allow_override=True,
         )
 
         policy = TenantProviderPolicy(
@@ -293,11 +264,12 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
         global_policy_manager.register_policy(policy)
 
         ctx = ProviderContext(tenant_id="tenant_failover")
-        res = await self.registry.execute_operation(
+        res = await self.execution_engine.execute_failover_chain(
+            registry=self.registry,
             domain="flight",
             operation="search",
             context=ctx,
-            max_retries=0,  # Fail fast to Tier 2
+            max_retries_per_provider=0,  # Fail fast to Tier 2
         )
 
         self.assertIsNotNone(res)

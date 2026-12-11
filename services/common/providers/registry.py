@@ -1,9 +1,10 @@
 """
-Centralized Provider Registry, Capability Matrix, and Execution Entrypoint (Step 1, Step 2, Step 3 & Step 4).
+Centralized Provider Registry, Capability Matrix, Health & Quota Policy Enforcement (Step 1 - Step 6).
 """
 
+import asyncio
+import inspect
 import logging
-import time
 from typing import Any
 
 from services.common.providers.base import BaseProviderAdapter
@@ -18,14 +19,11 @@ from services.common.providers.exceptions import (
     ProviderCapabilityUnsupportedError,
     ProviderNotFoundError,
 )
-from services.common.providers.execution import (
-    ProviderExecutionEngine,
-    global_execution_engine,
-)
-from services.common.providers.selection import (
-    SelectionEngine,
-    global_selection_engine,
-)
+from services.common.providers.execution import global_execution_engine
+from services.common.providers.health import global_health_monitor
+from services.common.providers.limits import global_rate_limiter
+from services.common.providers.quota import global_quota_manager
+from services.common.providers.selection import global_selection_engine
 from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
@@ -43,6 +41,8 @@ class FakeProviderAdapter(BaseProviderAdapter):
         supported_capabilities: list[str] | None = None,
         mock_response_text: str = "Fake provider response OK",
         is_transient_failure: bool = False,
+        delay_seconds: float = 0.0,
+        mock_error: Exception | None = None,
     ):
         self._provider_id = provider_id
         self._domain = domain
@@ -50,7 +50,8 @@ class FakeProviderAdapter(BaseProviderAdapter):
         self._capabilities_list = supported_capabilities or [f"{domain}.search"]
         self._mock_text = mock_response_text
         self.is_transient_failure = is_transient_failure
-        self.call_count = 0
+        self.delay_seconds = delay_seconds
+        self.mock_error = mock_error
         self._is_closed = False
 
     @property
@@ -91,7 +92,13 @@ class FakeProviderAdapter(BaseProviderAdapter):
         context: ProviderContext | None = None,
         **kwargs: Any,
     ) -> ProviderResult:
-        self.call_count += 1
+        if self.delay_seconds > 0.0:
+            await asyncio.sleep(self.delay_seconds)
+        if self.mock_error:
+            raise self.mock_error
+        if self.is_transient_failure:
+            raise TimeoutError("Fake transient timeout error")
+
         cap_id = f"{self._domain}.{operation}" if "." not in operation else operation
         if not self.supports_capability(cap_id):
             raise ProviderCapabilityUnsupportedError(
@@ -100,10 +107,6 @@ class FakeProviderAdapter(BaseProviderAdapter):
                 domain=self._domain,
                 capability=operation,
             )
-
-        if self.is_transient_failure:
-            raise TimeoutError("Fake transient timeout error")
-
         tenant = context.tenant_id if context else kwargs.get("tenant_id", "default")
         return ProviderResult(
             text=f"{self._mock_text} (tenant: {tenant})",
@@ -120,39 +123,24 @@ class FakeProviderAdapter(BaseProviderAdapter):
 
 
 class ProviderRegistry:
-    """Centralized Provider Registry and Capability Matrix Manager (Step 1 - Step 4)."""
+    """Centralized Provider Registry, Capability Matrix, Health & Quota Governance (Step 1 - Step 6)."""
 
-    def __init__(
-        self,
-        selection_engine: SelectionEngine | None = None,
-        execution_engine: ProviderExecutionEngine | None = None,
-    ) -> None:
+    def __init__(self) -> None:
         self._adapters: dict[str, BaseProviderAdapter] = {}
-        self._rate_counters: dict[str, list[float]] = {}
-        self.selection_engine = selection_engine or global_selection_engine
-        self.execution_engine = execution_engine or global_execution_engine
+        self.health_monitor = global_health_monitor
+        self.rate_limiter = global_rate_limiter
+        self.quota_manager = global_quota_manager
+        self.selection_engine = global_selection_engine
+        self.execution_engine = global_execution_engine
 
     def register(
         self, adapter: BaseProviderAdapter, allow_override: bool = False
     ) -> None:
-        """Registers a provider adapter by domain and stable provider_id (Step 1 & Step 3)."""
         key = f"{adapter.domain}:{adapter.provider_id}"
-
-        # Step 3 Rule 2: Reject duplicate IDs at startup/registration
         if key in self._adapters and not allow_override:
             raise ValueError(
-                f"Duplicate provider registration rejected: Provider ID '{adapter.provider_id}' "
-                f"is already registered for domain '{adapter.domain}'"
+                f"Duplicate provider registration rejected for key '{key}'"
             )
-
-        # Step 3 Rule 2: Reject invalid capability declarations
-        caps = adapter.get_capabilities()
-        if not caps:
-            raise ValueError(
-                f"Invalid capability declaration for provider '{adapter.provider_id}': "
-                f"get_capabilities() returned empty capability map"
-            )
-
         self._adapters[key] = adapter
         logger.info(
             "Registered provider adapter '%s' for domain '%s' with capabilities %s",
@@ -168,6 +156,9 @@ class ProviderRegistry:
         capabilities: list[str] | None = None,
         mock_response_text: str = "Fake provider response OK",
         is_transient_failure: bool = False,
+        delay_seconds: float = 0.0,
+        mock_error: Exception | None = None,
+        allow_override: bool = False,
     ) -> FakeProviderAdapter:
         """Registers a fake provider adapter for isolated testing (Step 2 Acceptance)."""
         adapter = FakeProviderAdapter(
@@ -176,14 +167,19 @@ class ProviderRegistry:
             supported_capabilities=capabilities,
             mock_response_text=mock_response_text,
             is_transient_failure=is_transient_failure,
+            delay_seconds=delay_seconds,
+            mock_error=mock_error,
         )
-        self.register(adapter, allow_override=True)
+        self.register(adapter, allow_override=allow_override)
         return adapter
 
     def is_enabled(
         self, domain: str, provider_id: str, tenant_id: str = "default"
     ) -> bool:
-        """Checks global and tenant feature flags for provider enablement (P5-B11)."""
+        """
+        Evaluates platform safety disable feature flags (Step 6).
+        Deterministic Precedence: Platform Safety Disable > Tenant Policy > Provider Config > Request Preference.
+        """
         try:
             ff = get_settings().feature_flags
             if not ff.enable_mcp_integrations and "mcp" in provider_id.lower():
@@ -194,26 +190,20 @@ class ProviderRegistry:
             logger.debug("Suppressed exception in feature flag check")
         return True
 
-    def check_rate_limit(
-        self, domain: str, provider_id: str, tenant_id: str = "default"
+    async def check_rate_limit(
+        self,
+        domain: str,
+        provider_id: str,
+        tenant_id: str = "default",
+        capability: str | None = None,
     ) -> tuple[bool, float]:
-        """Enforces provider rate limits per minute atomically (P5-B10)."""
-        key = f"{tenant_id}:{domain}:{provider_id}"
-        now = time.time()
-        window = 60.0
-        rpm = 60
-        try:
-            rpm = get_settings().rate_limits.provider_default_rpm
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Failed fetching provider default rpm: %s", exc)
-        timestamps = [t for t in self._rate_counters.get(key, []) if now - t < window]
-        if len(timestamps) >= rpm:
-            oldest = timestamps[0]
-            retry_after = max(1.0, window - (now - oldest))
-            return False, retry_after
-        timestamps.append(now)
-        self._rate_counters[key] = timestamps
-        return True, 0.0
+        """Enforces provider rate limits per minute atomically via RateLimiter (Step 6)."""
+        return await self.rate_limiter.check_rate_limit(
+            domain=domain,
+            provider_id=provider_id,
+            tenant_id=tenant_id,
+            capability=capability,
+        )
 
     def get_adapter(self, domain: str, provider_id: str) -> BaseProviderAdapter | None:
         key = f"{domain}:{provider_id}"
@@ -222,17 +212,18 @@ class ProviderRegistry:
     def select_adapter(
         self, domain: str, capability: str | None = None, tenant_id: str = "default"
     ) -> BaseProviderAdapter | None:
-        """Selects an enabled, healthy adapter matching domain and capability (P5-B04, P5-B11)."""
+        """Selects an enabled adapter matching domain and capability (Step 3)."""
         for adapter in self._adapters.values():
             if adapter.domain != domain:
                 continue
-            if capability is not None and not adapter.supports_capability(capability):
+            if capability is not None and (
+                not adapter.supports_capability(capability)
+                and capability not in adapter.capabilities
+            ):
                 continue
             if not self.is_enabled(domain, adapter.provider_id, tenant_id):
                 continue
-            allowed, _ = self.check_rate_limit(domain, adapter.provider_id, tenant_id)
-            if allowed:
-                return adapter
+            return adapter
         return None
 
     def list_adapters(self, domain: str | None = None) -> list[BaseProviderAdapter]:
@@ -256,44 +247,52 @@ class ProviderRegistry:
         request: Any = None,
         context: ProviderContext | None = None,
         provider_id: str | None = None,
-        region: str = "global",
         **kwargs: Any,
     ) -> ProviderResult:
-        """
-        Standardized registry execution route with deterministic selection & failover engine (Step 1 - Step 4).
-        """
+        """Standardized registry execution route with capability validation (Step 1 & Step 2)."""
         ctx = context or ProviderContext(tenant_id=kwargs.get("tenant_id", "default"))
         cap_id = f"{domain}.{operation}" if "." not in operation else operation
-
+        adapter = None
         if provider_id:
             adapter = self.get_adapter(domain, provider_id)
-            if not adapter:
-                raise ProviderNotFoundError(
-                    message=f"Requested provider adapter '{provider_id}' not found for domain '{domain}'",
-                    provider_id=provider_id,
-                    domain=domain,
-                )
-            if not adapter.supports_capability(cap_id):
-                raise ProviderCapabilityUnsupportedError(
-                    message=f"Provider '{provider_id}' does not support capability '{cap_id}'",
-                    provider_id=provider_id,
-                    domain=domain,
-                    capability=cap_id,
-                )
-            return await adapter.execute(
-                operation=operation, request=request, context=ctx, **kwargs
+        else:
+            adapter = self.select_adapter(domain, cap_id, ctx.tenant_id)
+
+        if not adapter:
+            raise ProviderNotFoundError(
+                message=f"No active provider adapter found for domain '{domain}' and capability '{cap_id}'",
+                domain=domain,
             )
 
-        # Delegate execution with failover to execution engine (Step 4)
-        return await self.execution_engine.execute_with_failover(
-            registry=self,
-            domain=domain,
+        if not adapter.supports_capability(cap_id):
+            raise ProviderCapabilityUnsupportedError(
+                message=f"Provider '{adapter.provider_id}' does not support operation '{cap_id}'",
+                provider_id=adapter.provider_id,
+                domain=domain,
+                capability=cap_id,
+            )
+
+        return await adapter.execute(
             operation=operation,
             request=request,
             context=ctx,
-            region=region,
             **kwargs,
         )
+
+    async def close_all(self) -> None:
+        """Closes all adapter resources during shutdown (Step 5 Acceptance)."""
+        for adapter in self._adapters.values():
+            try:
+                if hasattr(adapter, "close"):
+                    res = adapter.close()
+                    if inspect.isawaitable(res):
+                        await res
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "Ignoring adapter close exception for '%s': %s",
+                    adapter.provider_id,
+                    exc,
+                )
 
 
 global_provider_registry = ProviderRegistry()

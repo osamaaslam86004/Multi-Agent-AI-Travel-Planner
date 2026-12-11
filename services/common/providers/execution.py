@@ -56,16 +56,12 @@ def classify_error(exc: Exception) -> tuple[ErrorClassification, bool, float | N
     """
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ProviderTimeoutError)):
         return ErrorClassification.TIMEOUT, True, None
-
     if isinstance(exc, ProviderRateLimitError):
         return ErrorClassification.RATE_LIMITED, True, exc.retry_after
-
     if isinstance(exc, ProviderCredentialError):
         return ErrorClassification.AUTH_ERROR, False, None
-
     if isinstance(exc, ProviderCapabilityUnsupportedError):
         return ErrorClassification.INVALID_REQUEST, False, None
-
     if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
         status_code = exc.response.status_code
         retry_sec = parse_retry_after(exc)
@@ -83,13 +79,10 @@ def classify_error(exc: Exception) -> tuple[ErrorClassification, bool, float | N
             return ErrorClassification.UNAVAILABLE, True, retry_sec or 2.0
         else:
             return ErrorClassification.INTERNAL_ERROR, True, None
-
     if isinstance(exc, (json.JSONDecodeError, ValueError)):
         return ErrorClassification.MALFORMED_RESPONSE, False, None
-
     if isinstance(exc, (ConnectionError, OSError, httpx.HTTPError)):
         return ErrorClassification.UNAVAILABLE, True, None
-
     return ErrorClassification.INTERNAL_ERROR, False, None
 
 
@@ -165,6 +158,7 @@ class ProviderExecutionEngine:
         region: str = "global",
         fallback_func: Callable[..., Coroutine[Any, Any, ProviderResult]] | None = None,
         deadline_config: ProviderDeadlineConfig | None = None,
+        max_retries_per_provider: int = 2,
         **kwargs: Any,
     ) -> ProviderResult:
         """
@@ -178,10 +172,11 @@ class ProviderExecutionEngine:
             if ctx.deadline_seconds > 0
             else cfg.agent_deadline_seconds
         )
-
         start_time = time.perf_counter()
         attempted_providers: set[str] = set()
         attempts_history: list[ProviderAttemptRecord] = []
+
+        max_retries = kwargs.get("max_retries", max_retries_per_provider)
 
         while True:
             # 1. Enforce overall agent deadline
@@ -193,17 +188,11 @@ class ProviderExecutionEngine:
                     agent_deadline,
                     domain,
                 )
-                if fallback_func:
-                    break  # Break loop to trigger fallback
-                raise ProviderTimeoutError(
-                    message=f"Agent deadline of {agent_deadline:.1f}s exceeded for domain '{domain}'",
-                    domain=domain,
-                    timeout_seconds=agent_deadline,
-                )
+                break
 
-            # 2. Resolve eligible adapters via Selection Engine
+            # 2. Select next eligible provider
             (
-                eligible_adapters,
+                eligible,
                 diagnostics,
             ) = await self.selection_engine.resolve_eligible_adapters(
                 registry=registry,
@@ -214,26 +203,22 @@ class ProviderExecutionEngine:
                 attempted_providers=attempted_providers,
             )
 
-            if not eligible_adapters:
+            if not eligible:
                 logger.info(
-                    "All eligible adapters exhausted for domain '%s', operation '%s'. Failover loop ending.",
+                    "No remaining eligible adapters for domain '%s' (attempted: %s)",
                     domain,
-                    operation,
+                    attempted_providers,
                 )
                 break
 
-            target_adapter = eligible_adapters[0]
+            target_adapter = eligible[0]
             pid = target_adapter.provider_id
             attempted_providers.add(pid)
-
-            # 3. Compute execution deadline for this adapter call
-            adapter_timeout = min(cfg.overall_timeout_seconds, remaining_deadline)
             breaker = self.get_circuit_breaker(pid)
 
-            # 4. Attempt execution with resilience & transient retry
-            max_retries = kwargs.get("max_retries", 2)
+            # 3. Execution loop for this provider (with retries if transient)
             retry_count = 0
-            call_success = False
+            adapter_timeout = min(cfg.overall_timeout_seconds, remaining_deadline)
 
             while retry_count <= max_retries:
                 attempt_num = len(attempts_history) + 1
@@ -275,7 +260,6 @@ class ProviderExecutionEngine:
                     attempt_rec.latency_ms = round(call_latency, 2)
                     attempt_rec.success = True
                     attempts_history.append(attempt_rec)
-                    call_success = True
 
                     total_latency = (time.perf_counter() - start_time) * 1000.0
                     report = ProviderExecutionReport(
@@ -288,7 +272,6 @@ class ProviderExecutionEngine:
                         attempts=attempts_history,
                         diagnostics=diagnostics,
                     )
-
                     res.latency_ms = round(call_latency, 2)
                     if res.structured_data is None:
                         res.structured_data = {}
@@ -303,7 +286,6 @@ class ProviderExecutionEngine:
                 except Exception as exc:
                     call_latency = (time.perf_counter() - call_start) * 1000.0
                     classification, is_transient, retry_after = classify_error(exc)
-
                     attempt_rec.latency_ms = round(call_latency, 2)
                     attempt_rec.success = False
                     attempt_rec.error_classification = classification
@@ -380,6 +362,9 @@ class ProviderExecutionEngine:
             domain=domain,
             details={"execution_report": report.model_dump()},
         )
+
+    # Alias method for backward compatibility
+    execute_failover_chain = execute_with_failover
 
 
 global_execution_engine = ProviderExecutionEngine()
