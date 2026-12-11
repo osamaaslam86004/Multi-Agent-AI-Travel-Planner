@@ -56,27 +56,22 @@ class TestFlightProvider(unittest.IsolatedAsyncioTestCase):
         fake_redis = FakeRedisCache()
         tool = FakeMCPTool("search_flights", "Flight AA100 from SFO to JFK: On Time")
         fake_mcp = FakeMCPClient([tool])
-
         provider = FlightProvider()
         provider._redis = fake_redis
         provider._mcp_client = fake_mcp
-
         with patch.object(provider, "_resolve_api_key", return_value="test-key"):
             res_a = await provider.search_flights(
                 query="SFO to JFK", dates="2026-12-15", tenant_id="tenant_a"
             )
-
         self.assertFalse(res_a.degraded)
         self.assertEqual(res_a.source, "aviationstack_mcp")
         self.assertIn("Flight AA100", res_a.text)
         self.assertIsNotNone(res_a.fetched_at)
-
         # Same tenant hits cache
         res_a_cached = await provider.search_flights(
             query="SFO to JFK", dates="2026-12-15", tenant_id="tenant_a"
         )
         self.assertFalse(res_a_cached.degraded)
-
         # Different tenant isolations
         with patch.object(provider, "_resolve_api_key", return_value="test-key"):
             res_b = await provider.search_flights(
@@ -88,19 +83,15 @@ class TestFlightProvider(unittest.IsolatedAsyncioTestCase):
         broken_redis = MagicMock()
         broken_redis.get = AsyncMock(side_effect=ConnectionError("redis down"))
         broken_redis.setex = AsyncMock(side_effect=ConnectionError("redis down"))
-
         tool = FakeMCPTool("search_flights", "Flight BA200 LHR to CDG")
         fake_mcp = FakeMCPClient([tool])
-
         provider = FlightProvider()
         provider._redis = broken_redis
         provider._mcp_client = fake_mcp
-
         with patch.object(provider, "_resolve_api_key", return_value="test-key"):
             res = await provider.search_flights(
                 query="LHR to CDG", tenant_id="tenant_a"
             )
-
         self.assertFalse(res.degraded)
         self.assertEqual(res.source, "aviationstack_mcp")
 
@@ -108,7 +99,7 @@ class TestFlightProvider(unittest.IsolatedAsyncioTestCase):
         provider = FlightProvider()
         provider.lock_manager.max_locks = 100
         for i in range(150):
-            lock_obj = await provider.lock_manager.acquire(f"key_{i}")
+            await provider.lock_manager.acquire(f"key_{i}")
             await provider.lock_manager.release(f"key_{i}")
         self.assertLessEqual(provider.lock_manager.active_locks(), 100)
 
@@ -116,7 +107,6 @@ class TestFlightProvider(unittest.IsolatedAsyncioTestCase):
         fake_redis = FakeRedisCache()
         past_time = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
         exp_time = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
-
         fake_res = ProviderResult(
             text="Cached Flight Result",
             source="aviationstack_mcp",
@@ -128,17 +118,14 @@ class TestFlightProvider(unittest.IsolatedAsyncioTestCase):
         fake_redis.store["flight:cache:tenant_a:cached_key"] = json.dumps(
             fake_res.model_dump()
         )
-
         provider = FlightProvider()
         provider._redis = fake_redis
-
         with patch.object(
             provider, "_cache_key", return_value="flight:cache:tenant_a:cached_key"
         ):
             res = await provider.search_flights(
                 query="SFO to JFK", tenant_id="tenant_a"
             )
-
         self.assertTrue(res.is_stale)
 
 

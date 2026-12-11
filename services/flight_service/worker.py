@@ -6,7 +6,9 @@ import asyncio
 import logging
 import os
 import signal
+from typing import Any
 
+aioredis: Any
 try:
     import redis.asyncio as aioredis
 except ImportError:
@@ -90,9 +92,11 @@ async def handle_planning_initiated(
     tenant_id = (
         data.get("tenant_id")
         if isinstance(data, dict)
-        else getattr(data, "tenant_id", None)
+        else getattr(data, "tenant_id", "default")
     )
-    tenant_id = str(tenant_id).strip() or None
+    tenant_id = (
+        str(tenant_id if tenant_id is not None else "default").strip() or "default"
+    )
     user_id = (
         data.get("user_id", "unknown")
         if isinstance(data, dict)
@@ -200,7 +204,7 @@ async def handle_planning_initiated(
                 tenant_id=tenant_id,
             )
             logger.info(f"Published flight results for trip {correlation_id}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error(f"Flight search failed for trip {correlation_id}: {exc}")
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,

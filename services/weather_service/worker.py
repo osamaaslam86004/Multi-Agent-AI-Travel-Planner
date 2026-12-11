@@ -6,7 +6,9 @@ import asyncio
 import logging
 import os
 import signal
+from typing import Any
 
+aioredis: Any
 try:
     import redis.asyncio as aioredis
 except ImportError:
@@ -194,7 +196,7 @@ async def handle_planning_initiated(
                 tenant_id=tenant_id,
             )
             logger.info(f"Published weather results for trip {correlation_id}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error(f"Weather search failed for trip {correlation_id}: {exc}")
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,

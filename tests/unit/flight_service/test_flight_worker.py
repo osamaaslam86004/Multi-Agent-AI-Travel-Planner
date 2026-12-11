@@ -43,12 +43,8 @@ class TestFlightWorker(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 flight_worker, "db_is_workflow_current", AsyncMock(return_value=True)
             ),
-            patch.object(
-                flight_worker, "db_update_domain_attempt_state", AsyncMock()
-            ) as mock_attempt,
-            patch.object(
-                flight_worker, "db_mark_event_processed", AsyncMock()
-            ) as mock_mark,
+            patch.object(flight_worker, "db_update_domain_attempt_state", AsyncMock()),
+            patch.object(flight_worker, "db_mark_event_processed", AsyncMock()),
             patch.object(
                 flight_worker.provider,
                 "search_flights",

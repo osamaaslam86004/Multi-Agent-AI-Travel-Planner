@@ -88,8 +88,8 @@ class ProviderRegistry:
                 return False
             if provider_id in ff.disabled_providers or domain in ff.disabled_agents:
                 return False
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001
+            logger.debug("Suppressed exception in fallback handler")
         return True
 
     def check_rate_limit(
@@ -102,8 +102,8 @@ class ProviderRegistry:
         rpm = 60
         try:
             rpm = get_settings().rate_limits.provider_default_rpm
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed fetching provider default rpm: %s", exc)
         timestamps = [t for t in self._rate_counters.get(key, []) if now - t < window]
         if len(timestamps) >= rpm:
             oldest = timestamps[0]
@@ -122,14 +122,16 @@ class ProviderRegistry:
     ) -> BaseProviderAdapter | None:
         """Selects an enabled, healthy adapter matching domain and capability (P5-B04, P5-B11)."""
         for adapter in self._adapters.values():
-            if adapter.domain == domain:
-                if capability is None or capability in adapter.capabilities:
-                    if self.is_enabled(domain, adapter.provider_id, tenant_id):
-                        allowed, _ = self.check_rate_limit(
-                            domain, adapter.provider_id, tenant_id
-                        )
-                        if allowed:
-                            return adapter
+            if (
+                adapter.domain == domain
+                and (capability is None or capability in adapter.capabilities)
+                and self.is_enabled(domain, adapter.provider_id, tenant_id)
+            ):
+                allowed, _ = self.check_rate_limit(
+                    domain, adapter.provider_id, tenant_id
+                )
+                if allowed:
+                    return adapter
         return None
 
     def list_adapters(self, domain: str | None = None) -> list[BaseProviderAdapter]:

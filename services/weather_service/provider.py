@@ -10,10 +10,12 @@ import os
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
+aioredis: Any
 try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
+MultiServerMCPClient: Any
 try:
     from langchain_mcp_adapters.client import MultiServerMCPClient
 except ImportError:
@@ -56,8 +58,8 @@ class WeatherProvider:
             cfg_key = get_settings().mcp.openweather_api_key
             if cfg_key:
                 return cfg_key.strip()
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Settings openweather_api_key not found: %s", exc)
         return os.getenv("OPENWEATHER_API_KEY", "").strip()
 
     def _resolve_mcp_command(self) -> str:
@@ -65,8 +67,8 @@ class WeatherProvider:
             cmd = get_settings().mcp.weather_mcp_command
             if cmd:
                 return cmd
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Settings weather_mcp_command not found: %s", exc)
         return os.getenv("OPENWEATHER_MCP_COMMAND", "openweather-mcp")
 
     def _resolve_timeout(self) -> float:
@@ -74,14 +76,14 @@ class WeatherProvider:
             return float(self._timeout_seconds)
         try:
             return float(get_settings().mcp.mcp_timeout_seconds)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Settings mcp_timeout_seconds error: %s", exc)
             return 15.0
 
     async def get_redis(self) -> Any:
         if self._redis is not None:
             return self._redis
-        if aioredis is None:
-            return None
+        if aioredis is not None:
             try:
                 self._redis = aioredis.from_url(
                     self.redis_url,
@@ -89,7 +91,7 @@ class WeatherProvider:
                     encoding="utf-8",
                     decode_responses=True,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("Weather Redis init error: %s", exc)
                 return None
         return self._redis
@@ -120,14 +122,14 @@ class WeatherProvider:
                         res = getattr(self._mcp_client, method)()
                         if asyncio.iscoroutine(res):
                             await res
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         logger.debug("Ignoring MCP client close error: %s", exc)
                     break
             self._mcp_client = None
         if self._redis is not None:
             try:
                 await self._redis.close()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Ignoring Redis close error: %s", exc)
             self._redis = None
 
@@ -151,7 +153,7 @@ class WeatherProvider:
         redis = None
         try:
             redis = await self.get_redis()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Weather Redis access failed: %s", exc)
         if redis:
             try:
@@ -169,10 +171,10 @@ class WeatherProvider:
                                 res.expires_at
                             ):
                                 res.is_stale = True
-                        except Exception:
-                            pass
+                        except Exception:  # noqa: BLE001
+                            logger.debug("Suppressed exception in fallback handler")
                     return res
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("Weather cache read failed (%s): %s", cache_key, exc)
         async with self.lock_manager.lock(cache_key):
             if redis:
@@ -186,10 +188,10 @@ class WeatherProvider:
                                     res.expires_at
                                 ):
                                     res.is_stale = True
-                            except Exception:
-                                pass
+                            except Exception:  # noqa: BLE001
+                                logger.debug("Suppressed exception in fallback handler")
                         return res
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Weather cache re-read failed (%s): %s", cache_key, exc
                     )
@@ -216,7 +218,7 @@ class WeatherProvider:
                     await redis.setex(
                         cache_key, 21600, json.dumps(results.model_dump())
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Weather cache write failed (%s): %s", cache_key, exc
                     )
@@ -288,5 +290,5 @@ try:
 
     _w_inst = WeatherProvider()
     global_provider_registry.register(OpenWeatherMCPAdapter(_w_inst))
-except Exception as _e:
+except Exception as _e:  # noqa: BLE001
     logger.debug("Registry auto-registration skipped for WeatherProvider: %s", _e)

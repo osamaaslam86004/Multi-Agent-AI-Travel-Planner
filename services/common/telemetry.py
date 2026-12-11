@@ -15,6 +15,8 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 # OpenTelemetry Imports
+trace: Any
+TraceContextTextMapPropagator: Any
 try:
     from opentelemetry import trace
     from opentelemetry.trace.propagation.tracecontext import (
@@ -63,14 +65,14 @@ def inject_traceparent(
     """Inject W3C traceparent into carrier dictionary."""
     tp = traceparent or generate_traceparent()
     carrier["traceparent"] = tp
-    if OPENTELEMETRY_AVAILABLE and TraceContextTextMapPropagator:
+    if OPENTELEMETRY_AVAILABLE and TraceContextTextMapPropagator is not None:
         TraceContextTextMapPropagator().inject(carrier)
     return carrier
 
 
 def extract_otel_context(carrier: dict[str, Any]):
     """Extract OpenTelemetry context from carrier dictionary."""
-    if OPENTELEMETRY_AVAILABLE and TraceContextTextMapPropagator:
+    if OPENTELEMETRY_AVAILABLE and TraceContextTextMapPropagator is not None:
         return TraceContextTextMapPropagator().extract(carrier)
     return None
 
@@ -176,7 +178,7 @@ class DummyTracer:
 
 def get_tracer(service_name: str = "travelbrain"):
     """Returns an OpenTelemetry tracer for the specified service name."""
-    if OPENTELEMETRY_AVAILABLE and trace:
+    if OPENTELEMETRY_AVAILABLE and trace is not None:
         return trace.get_tracer(service_name)
     return DummyTracer()
 
@@ -193,7 +195,7 @@ class JSONFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         trace_id = "0" * 32
         span_id = "0" * 16
-        if OPENTELEMETRY_AVAILABLE and trace:
+        if OPENTELEMETRY_AVAILABLE and trace is not None:
             current_span = trace.get_current_span()
             span_ctx = current_span.get_span_context() if current_span else None
             if span_ctx and span_ctx.is_valid:

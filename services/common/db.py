@@ -171,7 +171,6 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
                 timeout=float(pool_cfg["pool_timeout_seconds"])
             ) as conn:
                 await conn.execute("SELECT 1;")
-
             if replica:
                 _read_pool = pool_inst
                 logger.info(
@@ -6972,18 +6971,19 @@ async def db_is_workflow_cancelled(
                         (correlation_id, tenant_id),
                     )
                     row2 = await cur.fetchone()
-                    if row2 and row2[0] == "CANCELLED":
-                        return True
-                    return False
+                    return bool(row2 and row2[0] == "CANCELLED")
     for trip in _in_memory_db.get("trips", {}).values():
-        if trip.get("tenant_id") == tenant_id and (
-            trip.get("correlation_id") == correlation_id
-            or trip.get("active_correlation_id") == correlation_id
-            or trip.get("last_cancelled_correlation_id") == correlation_id
-            or trip.get("trip_id") == correlation_id
+        if (
+            trip.get("tenant_id") == tenant_id
+            and (
+                trip.get("correlation_id") == correlation_id
+                or trip.get("active_correlation_id") == correlation_id
+                or trip.get("last_cancelled_correlation_id") == correlation_id
+                or trip.get("trip_id") == correlation_id
+            )
+            and trip.get("status") == "CANCELLED"
         ):
-            if trip.get("status") == "CANCELLED":
-                return True
+            return True
     return False
 
 

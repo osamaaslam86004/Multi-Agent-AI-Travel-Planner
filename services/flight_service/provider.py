@@ -10,10 +10,12 @@ import os
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
+aioredis: Any
 try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
+MultiServerMCPClient: Any
 try:
     from langchain_mcp_adapters.client import MultiServerMCPClient
 except ImportError:
@@ -54,8 +56,8 @@ class FlightProvider:
             key = get_settings().mcp.aviationstack_api_key
             if key:
                 return key.strip()
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Settings aviationstack_api_key not found: %s", exc)
         return (
             os.getenv("AVIATION_STACK_API_KEY")
             or os.getenv("AVIATIONSTACK_API_KEY")
@@ -67,21 +69,21 @@ class FlightProvider:
             cmd = get_settings().mcp.flight_mcp_command
             if cmd:
                 return cmd
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Settings flight_mcp_command not found: %s", exc)
         return os.getenv("AVIATIONSTACK_MCP_COMMAND", "aviationstack-mcp")
 
     def _resolve_timeout(self) -> float:
         try:
             return float(get_settings().mcp.mcp_timeout_seconds)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Settings mcp_timeout_seconds error: %s", exc)
             return 15.0
 
     async def get_redis(self) -> Any:
         if self._redis is not None:
             return self._redis
-        if aioredis is None:
-            return None
+        if aioredis is not None:
             try:
                 self._redis = aioredis.from_url(
                     self.redis_url,
@@ -89,7 +91,7 @@ class FlightProvider:
                     encoding="utf-8",
                     decode_responses=True,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("Flight Redis init error: %s", exc)
                 return None
         return self._redis
@@ -120,14 +122,14 @@ class FlightProvider:
                         res = getattr(self._mcp_client, method)()
                         if asyncio.iscoroutine(res):
                             await res
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         logger.debug("Ignoring MCP client close error: %s", exc)
                     break
             self._mcp_client = None
         if self._redis is not None:
             try:
                 await self._redis.close()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Ignoring Redis close error: %s", exc)
             self._redis = None
 
@@ -161,7 +163,7 @@ class FlightProvider:
         redis = None
         try:
             redis = await self.get_redis()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Flight Redis access failed: %s", exc)
         if redis:
             try:
@@ -181,10 +183,10 @@ class FlightProvider:
                                 exp_dt = exp_dt.replace(tzinfo=UTC)
                             if datetime.now(UTC) > exp_dt:
                                 res.is_stale = True
-                        except Exception as _e:
-                            pass
+                        except Exception as _e:  # noqa: BLE001
+                            logger.debug("Suppressed exception in fallback handler")
                     return res
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("Flight cache read failed (%s): %s", cache_key, exc)
         async with self.lock_manager.lock(cache_key):
             if redis:
@@ -198,10 +200,10 @@ class FlightProvider:
                                 exp_dt = datetime.fromisoformat(res.expires_at)
                                 if datetime.now(UTC) > exp_dt:
                                     res.is_stale = True
-                            except Exception:
-                                pass
+                            except Exception:  # noqa: BLE001
+                                logger.debug("Suppressed exception in fallback handler")
                         return res
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Flight cache re-read failed (%s): %s", cache_key, exc
                     )
@@ -233,7 +235,7 @@ class FlightProvider:
                     await redis.setex(
                         cache_key, 86400, json.dumps(results.model_dump())
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("Flight cache write failed (%s): %s", cache_key, exc)
             return results
 
@@ -268,7 +270,7 @@ class FlightProvider:
                     is_estimate=False,
                 )
             raise RuntimeError("AviationStack MCP returned empty output")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             errors.append(f"MCP: {exc}")
             logger.warning("AviationStack MCP failed: %s", exc)
         raise RuntimeError("Flight provider tiers exhausted: " + "; ".join(errors))
@@ -336,5 +338,5 @@ try:
 
     _inst = FlightProvider()
     global_provider_registry.register(AviationStackMCPAdapter(_inst))
-except Exception as _e:
+except Exception as _e:  # noqa: BLE001
     logger.debug("Registry auto-registration skipped for FlightProvider: %s", _e)
