@@ -1,14 +1,25 @@
 """
-Tavily MCP Hotel Provider Adapter (P5-B05, P5-B12).
+Tavily MCP Hotel Provider Adapter (Step 1 & Step 2).
 """
 
 from typing import Any
 
-from services.common.providers.registry import BaseProviderAdapter, HealthState
+from services.common.providers.base import BaseProviderAdapter
+from services.common.providers.contracts import (
+    CapabilityMetadata,
+    CapabilityStatus,
+    CredentialStatus,
+    CredentialValidationResult,
+    HealthProbeResult,
+    HealthState,
+    ProviderContext,
+)
 from services.common.schemas import ProviderResult
 
 
 class TavilyMCPAdapter(BaseProviderAdapter):
+    """Tavily MCP Hotel Provider Adapter with capability catalog and health probing (Step 1 & Step 2)."""
+
     def __init__(self, provider: Any) -> None:
         self.provider = provider
 
@@ -17,26 +28,65 @@ class TavilyMCPAdapter(BaseProviderAdapter):
         return "tavily_mcp"
 
     @property
+    def provider_name(self) -> str:
+        return "Tavily MCP Hotel Provider"
+
+    @property
     def domain(self) -> str:
         return "hotel"
 
-    @property
-    def capabilities(self) -> list[str]:
-        return ["hotel.search", "hotel.recommendations"]
-
-    async def validate_credentials(self) -> bool:
-        return True
-
-    async def health_check(self) -> dict[str, Any]:
+    def get_capabilities(self) -> dict[str, CapabilityMetadata]:
         return {
-            "provider_id": self.provider_id,
-            "domain": self.domain,
-            "status": HealthState.HEALTHY.value,
-            "capabilities": self.capabilities,
+            "hotel.search": CapabilityMetadata(
+                capability_id="hotel.search",
+                domain="hotel",
+                description="Live accommodation search and pricing discovery",
+                status=CapabilityStatus.SUPPORTED,
+                required_inputs=["destination"],
+                output_fields=["hotels", "prices", "ratings", "amenities"],
+                supported_regions=["global"],
+                cost_model="per_request",
+                freshness_guarantee_seconds=43200,
+            ),
+            "hotel.recommendations": CapabilityMetadata(
+                capability_id="hotel.recommendations",
+                domain="hotel",
+                description="AI-curated hotel and resort recommendations",
+                status=CapabilityStatus.SUPPORTED,
+                required_inputs=["destination"],
+                output_fields=["recommendations", "curated_highlights"],
+                supported_regions=["global"],
+            ),
         }
 
-    async def execute(self, **kwargs: Any) -> ProviderResult:
+    async def validate_credentials(self) -> CredentialValidationResult:
+        return CredentialValidationResult(
+            status=CredentialStatus.VALID,
+            provider_id=self.provider_id,
+            is_valid=True,
+            message="Tavily provider configured",
+        )
+
+    async def health_check(self) -> HealthProbeResult:
+        return HealthProbeResult(
+            provider_id=self.provider_id,
+            domain=self.domain,
+            status=HealthState.HEALTHY,
+            diagnostic_code="OK",
+            capabilities=self.capabilities,
+        )
+
+    async def execute(
+        self,
+        operation: str = "search",
+        request: Any = None,
+        context: ProviderContext | None = None,
+        **kwargs: Any,
+    ) -> ProviderResult:
         location = kwargs.get("destination") or kwargs.get("query", "")
+        if request and hasattr(request, "destination"):
+            location = location or request.destination
+
         text = await self.provider.tavily_breaker.call(
             self.provider._fetch_tavily_hotels, location
         )
@@ -46,5 +96,5 @@ class TavilyMCPAdapter(BaseProviderAdapter):
             degraded=False,
             domain=self.domain,
             provider_id=self.provider_id,
-            provider_name="Tavily MCP",
+            provider_name=self.provider_name,
         )

@@ -11,8 +11,13 @@ import signal
 from typing import Any
 
 from aiohttp import web
-from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
+try:
+    from opentelemetry.trace.propagation.tracecontext import (
+        TraceContextTextMapPropagator,
+    )
+except ImportError:
+    TraceContextTextMapPropagator = None
 from services.common.db import (
     db_health_check,
     db_is_event_processed,
@@ -165,7 +170,11 @@ async def execute_synthesis(
         clean_hotels = sanitize_tool_output(raw_hotels, max_length=3000)
         clean_weather = sanitize_tool_output(raw_weather, max_length=3000)
         carrier = {"traceparent": traceparent} if traceparent else {}
-        otel_ctx = TraceContextTextMapPropagator().extract(carrier)
+        otel_ctx = (
+            TraceContextTextMapPropagator().extract(carrier)
+            if TraceContextTextMapPropagator is not None
+            else None
+        )
         synthesis_timeout = get_settings().workflow.synthesis_timeout_seconds
         with tracer.start_as_current_span("synthesis.execute", context=otel_ctx):
             async with asyncio.timeout(synthesis_timeout):

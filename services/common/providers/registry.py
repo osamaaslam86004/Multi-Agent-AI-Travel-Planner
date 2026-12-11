@@ -1,68 +1,112 @@
 """
-Standard Provider Interface, Health Check Protocol, Policy Enforcement, and Registry (P5-B04, P5-B10, P5-B11, P5-B12).
+Centralized Provider Registry, Capability Matrix, and Policy Enforcement (Step 1 & Step 2).
 """
 
 import logging
 import time
-from abc import ABC, abstractmethod
-from enum import Enum
 from typing import Any
 
+from services.common.providers.base import BaseProviderAdapter
+from services.common.providers.contracts import (
+    CapabilityMetadata,
+    CapabilityStatus,
+    CredentialStatus,
+    CredentialValidationResult,
+    ProviderContext,
+)
+from services.common.providers.exceptions import (
+    ProviderCapabilityUnsupportedError,
+    ProviderNotFoundError,
+)
 from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.providers.registry")
 
 
-class HealthState(str, Enum):
-    HEALTHY = "HEALTHY"
-    DEGRADED = "DEGRADED"
-    UNHEALTHY = "UNHEALTHY"
+class FakeProviderAdapter(BaseProviderAdapter):
+    """Fake Provider Adapter for testing registry and execution without external dependencies (Step 2)."""
 
-
-class BaseProviderAdapter(ABC):
-    """Abstract base class for all domain provider adapters with Health Check capabilities (P5-B12)."""
+    def __init__(
+        self,
+        provider_id: str = "fake_provider",
+        domain: str = "flight",
+        provider_name: str = "Fake Test Provider",
+        supported_capabilities: list[str] | None = None,
+        mock_response_text: str = "Fake provider response OK",
+    ):
+        self._provider_id = provider_id
+        self._domain = domain
+        self._provider_name = provider_name
+        self._capabilities_list = supported_capabilities or [f"{domain}.search"]
+        self._mock_text = mock_response_text
+        self._is_closed = False
 
     @property
-    @abstractmethod
     def provider_id(self) -> str:
-        """Unique identifier for this adapter (e.g. 'aviationstack_mcp', 'tavily_mcp')."""
+        return self._provider_id
 
     @property
-    @abstractmethod
+    def provider_name(self) -> str:
+        return self._provider_name
+
+    @property
     def domain(self) -> str:
-        """Domain governed by this adapter (e.g. 'flight', 'hotel', 'weather')."""
+        return self._domain
 
-    @property
-    @abstractmethod
-    def capabilities(self) -> list[str]:
-        """List of capabilities supported (e.g. ['flight.search', 'flight.status'])."""
+    def get_capabilities(self) -> dict[str, CapabilityMetadata]:
+        res = {}
+        for cap in self._capabilities_list:
+            res[cap] = CapabilityMetadata(
+                capability_id=cap,
+                domain=self._domain,
+                description=f"Mock capability {cap}",
+                status=CapabilityStatus.SUPPORTED,
+            )
+        return res
 
-    async def validate_credentials(self) -> bool:
-        """Validate API keys or tokens without exposing secrets (P5-B12)."""
-        return True
-
-    async def health_check(self) -> dict[str, Any]:
-        """Health probe returning state and latency (P5-B12)."""
-        st = (
-            HealthState.HEALTHY
-            if await self.validate_credentials()
-            else HealthState.UNHEALTHY
+    async def validate_credentials(self) -> CredentialValidationResult:
+        return CredentialValidationResult(
+            status=CredentialStatus.VALID,
+            provider_id=self._provider_id,
+            is_valid=True,
+            message="Fake credentials valid",
         )
-        return {
-            "provider_id": self.provider_id,
-            "domain": self.domain,
-            "status": st.value,
-            "capabilities": self.capabilities,
-        }
 
-    @abstractmethod
-    async def execute(self, **kwargs: Any) -> ProviderResult:
-        """Executes domain lookup and returns a standardized ProviderResult."""
+    async def execute(
+        self,
+        operation: str = "search",
+        request: Any = None,
+        context: ProviderContext | None = None,
+        **kwargs: Any,
+    ) -> ProviderResult:
+        # Check capability support
+        cap_id = f"{self._domain}.{operation}" if "." not in operation else operation
+        if not self.supports_capability(cap_id):
+            raise ProviderCapabilityUnsupportedError(
+                message=f"Capability '{operation}' not supported by fake provider",
+                provider_id=self._provider_id,
+                domain=self._domain,
+                capability=operation,
+            )
+
+        tenant = context.tenant_id if context else kwargs.get("tenant_id", "default")
+        return ProviderResult(
+            text=f"{self._mock_text} (tenant: {tenant})",
+            source=self._provider_id,
+            degraded=False,
+            domain=self._domain,
+            provider_id=self._provider_id,
+            provider_name=self._provider_name,
+            is_estimate=False,
+        )
+
+    async def close(self) -> None:
+        self._is_closed = True
 
 
 class ProviderRegistry:
-    """Centralized registry for domain provider adapters with Policy & Rate Limit checks (P5-B04, P5-B10, P5-B11)."""
+    """Centralized Provider Registry and Capability Matrix Manager (Step 1 & Step 2)."""
 
     def __init__(self) -> None:
         self._adapters: dict[str, BaseProviderAdapter] = {}
@@ -78,6 +122,21 @@ class ProviderRegistry:
             adapter.capabilities,
         )
 
+    def register_fake(
+        self,
+        provider_id: str = "fake_provider",
+        domain: str = "flight",
+        capabilities: list[str] | None = None,
+    ) -> FakeProviderAdapter:
+        """Registers a fake provider adapter for isolated testing (Step 2 Acceptance)."""
+        adapter = FakeProviderAdapter(
+            provider_id=provider_id,
+            domain=domain,
+            supported_capabilities=capabilities,
+        )
+        self.register(adapter)
+        return adapter
+
     def is_enabled(
         self, domain: str, provider_id: str, tenant_id: str = "default"
     ) -> bool:
@@ -89,7 +148,7 @@ class ProviderRegistry:
             if provider_id in ff.disabled_providers or domain in ff.disabled_agents:
                 return False
         except Exception:  # noqa: BLE001
-            logger.debug("Suppressed exception in fallback handler")
+            logger.debug("Suppressed exception in feature flag check")
         return True
 
     def check_rate_limit(
@@ -104,11 +163,13 @@ class ProviderRegistry:
             rpm = get_settings().rate_limits.provider_default_rpm
         except Exception as exc:  # noqa: BLE001
             logger.debug("Failed fetching provider default rpm: %s", exc)
+
         timestamps = [t for t in self._rate_counters.get(key, []) if now - t < window]
         if len(timestamps) >= rpm:
             oldest = timestamps[0]
             retry_after = max(1.0, window - (now - oldest))
             return False, retry_after
+
         timestamps.append(now)
         self._rate_counters[key] = timestamps
         return True, 0.0
@@ -122,22 +183,83 @@ class ProviderRegistry:
     ) -> BaseProviderAdapter | None:
         """Selects an enabled, healthy adapter matching domain and capability (P5-B04, P5-B11)."""
         for adapter in self._adapters.values():
-            if (
-                adapter.domain == domain
-                and (capability is None or capability in adapter.capabilities)
-                and self.is_enabled(domain, adapter.provider_id, tenant_id)
+            if adapter.domain != domain:
+                continue
+
+            # Capability check
+            if capability is not None and (
+                not adapter.supports_capability(capability)
+                and capability not in adapter.capabilities
             ):
-                allowed, _ = self.check_rate_limit(
-                    domain, adapter.provider_id, tenant_id
-                )
-                if allowed:
-                    return adapter
+                continue
+
+            # Enablement check
+            if not self.is_enabled(domain, adapter.provider_id, tenant_id):
+                continue
+
+            # Rate limit check
+            allowed, _ = self.check_rate_limit(domain, adapter.provider_id, tenant_id)
+            if allowed:
+                return adapter
+
         return None
 
     def list_adapters(self, domain: str | None = None) -> list[BaseProviderAdapter]:
         if domain is None:
             return list(self._adapters.values())
         return [a for a in self._adapters.values() if a.domain == domain]
+
+    def get_capability_matrix(
+        self, domain: str | None = None
+    ) -> dict[str, dict[str, CapabilityMetadata]]:
+        """Returns provider inventory capability matrix (Step 1)."""
+        matrix: dict[str, dict[str, CapabilityMetadata]] = {}
+        for adapter in self.list_adapters(domain):
+            matrix[adapter.provider_id] = adapter.get_capabilities()
+        return matrix
+
+    async def execute_operation(
+        self,
+        domain: str,
+        operation: str,
+        request: Any = None,
+        context: ProviderContext | None = None,
+        provider_id: str | None = None,
+        **kwargs: Any,
+    ) -> ProviderResult:
+        """Standardized registry execution route with capability validation (Step 1 & Step 2)."""
+        ctx = context or ProviderContext(tenant_id=kwargs.get("tenant_id", "default"))
+        cap_id = f"{domain}.{operation}" if "." not in operation else operation
+
+        adapter = None
+        if provider_id:
+            adapter = self.get_adapter(domain, provider_id)
+        else:
+            adapter = self.select_adapter(domain, cap_id, ctx.tenant_id)
+
+        if not adapter:
+            raise ProviderNotFoundError(
+                message=f"No active provider adapter found for domain '{domain}' and capability '{cap_id}'",
+                domain=domain,
+            )
+
+        # Pre-execution capability check
+        if not adapter.supports_capability(cap_id) and not adapter.supports_capability(
+            f"{domain}.search"
+        ):
+            raise ProviderCapabilityUnsupportedError(
+                message=f"Provider '{adapter.provider_id}' does not support operation '{cap_id}'",
+                provider_id=adapter.provider_id,
+                domain=domain,
+                capability=cap_id,
+            )
+
+        return await adapter.execute(
+            operation=operation,
+            request=request,
+            context=ctx,
+            **kwargs,
+        )
 
 
 global_provider_registry = ProviderRegistry()

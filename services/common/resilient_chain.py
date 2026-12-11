@@ -10,7 +10,15 @@ from typing import Any
 
 import httpx
 from langchain_core.messages import BaseMessage
-from opentelemetry.trace import StatusCode
+
+try:
+    from opentelemetry.trace import StatusCode
+except ImportError:
+
+    class StatusCode:
+        OK = "OK"
+        ERROR = "ERROR"
+
 
 from services.common.llm_provider import (
     BaseLLMProvider,
