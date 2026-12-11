@@ -117,7 +117,6 @@ class AviationStackMCPAdapter(BaseProviderAdapter):
         destination = kwargs.get("destination") or (
             getattr(request, "destination", None) if request else None
         )
-
         text = await self.provider._fetch_aviationstack_mcp(
             query=query,
             departure_city=departure_city,

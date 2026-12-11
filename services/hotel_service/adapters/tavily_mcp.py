@@ -86,7 +86,6 @@ class TavilyMCPAdapter(BaseProviderAdapter):
         location = kwargs.get("destination") or kwargs.get("query", "")
         if request and hasattr(request, "destination"):
             location = location or request.destination
-
         text = await self.provider.tavily_breaker.call(
             self.provider._fetch_tavily_hotels, location
         )

@@ -70,10 +70,8 @@ class BaseProviderAdapter(ABC):
         start_t = time.perf_counter()
         cred = await self.validate_credentials()
         latency = (time.perf_counter() - start_t) * 1000.0
-
         st = HealthState.HEALTHY if cred.is_valid else HealthState.UNHEALTHY
         code = "OK" if cred.is_valid else "CREDENTIALS_INVALID"
-
         return HealthProbeResult(
             provider_id=self.provider_id,
             domain=self.domain,

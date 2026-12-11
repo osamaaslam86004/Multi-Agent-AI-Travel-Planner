@@ -104,7 +104,6 @@ class OpenWeatherMCPAdapter(BaseProviderAdapter):
         )
         dates = kwargs.get("dates")
         tenant_id = context.tenant_id if context else kwargs.get("tenant_id", "default")
-
         res = await self.provider.get_weather(
             query=query,
             destination=destination,
