@@ -27,14 +27,25 @@ class CloudEvent(BaseModel, Generic[T]):
 
 
 class ProviderResult(BaseModel):
-    """Explicit result returned by domain providers indicating source and degradation status."""
+    """Explicit result returned by domain providers indicating source, degradation, and provenance metadata."""
 
     text: str
     source: str = "unknown"
     degraded: bool = False
+    schema_version: str = "1.0"
+    domain: str | None = None
+    provider_id: str | None = None
+    provider_name: str | None = None
+    fetched_at: str | None = None
+    expires_at: str | None = None
+    is_stale: bool = False
+    is_estimate: bool = False
+    latency_ms: float = 0.0
+    quality_score: float = 1.0
+    structured_data: dict[str, Any] | None = None
+    raw_payload: dict[str, Any] | None = None
 
 
-# Domain Payloads
 class PlanningInitiatedPayload(BaseModel):
     correlation_id: str
     user_id: str
@@ -69,6 +80,13 @@ class FlightResultPayload(BaseModel):
     source: str = "unknown"
     degraded: bool = False
     cached: bool = False
+    provider_id: str | None = None
+    domain: str = "flight"
+    fetched_at: str | None = None
+    expires_at: str | None = None
+    is_stale: bool = False
+    is_estimate: bool = False
+    latency_ms: float | None = None
     error: str | None = None
 
 
@@ -83,6 +101,13 @@ class HotelResultPayload(BaseModel):
     source: str = "unknown"
     degraded: bool = False
     cached: bool = False
+    provider_id: str | None = None
+    domain: str = "hotel"
+    fetched_at: str | None = None
+    expires_at: str | None = None
+    is_stale: bool = False
+    is_estimate: bool = False
+    latency_ms: float | None = None
     error: str | None = None
 
 
@@ -97,6 +122,13 @@ class WeatherResultPayload(BaseModel):
     source: str = "unknown"
     degraded: bool = False
     cached: bool = False
+    provider_id: str | None = None
+    domain: str = "weather"
+    fetched_at: str | None = None
+    expires_at: str | None = None
+    is_stale: bool = False
+    is_estimate: bool = False
+    latency_ms: float | None = None
     error: str | None = None
 
 
@@ -135,8 +167,6 @@ class StreamProgressUpdate(BaseModel):
 
 
 class LLMResult(BaseModel):
-    """Standardized result returned by all LLM providers."""
-
     content: str
     provider_name: str
     model_name: str

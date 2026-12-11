@@ -15,12 +15,17 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 # OpenTelemetry Imports
-from opentelemetry import trace
-from opentelemetry.trace.propagation.tracecontext import (
-    TraceContextTextMapPropagator,
-)
+try:
+    from opentelemetry import trace
+    from opentelemetry.trace.propagation.tracecontext import (
+        TraceContextTextMapPropagator,
+    )
 
-OPENTELEMETRY_AVAILABLE = True
+    OPENTELEMETRY_AVAILABLE = True
+except ImportError:
+    trace = None
+    TraceContextTextMapPropagator = None
+    OPENTELEMETRY_AVAILABLE = False
 # Context Variables for Log Correlation across Threads / Async Tasks
 correlation_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "correlation_id", default="none"
@@ -58,13 +63,16 @@ def inject_traceparent(
     """Inject W3C traceparent into carrier dictionary."""
     tp = traceparent or generate_traceparent()
     carrier["traceparent"] = tp
-    TraceContextTextMapPropagator().inject(carrier)
+    if OPENTELEMETRY_AVAILABLE and TraceContextTextMapPropagator:
+        TraceContextTextMapPropagator().inject(carrier)
     return carrier
 
 
 def extract_otel_context(carrier: dict[str, Any]):
     """Extract OpenTelemetry context from carrier dictionary."""
-    return TraceContextTextMapPropagator().extract(carrier)
+    if OPENTELEMETRY_AVAILABLE and TraceContextTextMapPropagator:
+        return TraceContextTextMapPropagator().extract(carrier)
+    return None
 
 
 _tracer_provider = None
@@ -170,7 +178,7 @@ def get_tracer(service_name: str = "travelbrain"):
     """Returns an OpenTelemetry tracer for the specified service name."""
     if OPENTELEMETRY_AVAILABLE and trace:
         return trace.get_tracer(service_name)
-    return DummyTracer() if not OPENTELEMETRY_AVAILABLE else trace.NoOpTracer()
+    return DummyTracer()
 
 
 # ============================================================================

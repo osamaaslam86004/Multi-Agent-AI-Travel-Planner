@@ -1,26 +1,19 @@
 """
-AviationStack MCP Provider Adapter.
+AviationStack MCP Provider Adapter (P5-B02, P5-B12).
 """
 
 from typing import Any
 
-from services.common.providers.registry import BaseProviderAdapter
+from services.common.providers.registry import (
+    BaseProviderAdapter,
+    HealthState,
+)
 from services.common.schemas import ProviderResult
 
 
 class AviationStackMCPAdapter(BaseProviderAdapter):
-    """Adapter wrapping FlightProvider's AviationStack MCP execution."""
-
-    def __init__(self, provider: Any = None) -> None:
-        self._provider = provider
-
-    @property
-    def provider(self) -> Any:
-        if self._provider is None:
-            from services.flight_service.provider import FlightProvider
-
-            self._provider = FlightProvider()
-        return self._provider
+    def __init__(self, provider: Any) -> None:
+        self.provider = provider
 
     @property
     def provider_id(self) -> str:
@@ -34,8 +27,34 @@ class AviationStackMCPAdapter(BaseProviderAdapter):
     def capabilities(self) -> list[str]:
         return ["flight.search", "flight.status", "flight.airport_info"]
 
-    async def is_healthy(self) -> bool:
+    async def validate_credentials(self) -> bool:
         return bool(self.provider._resolve_api_key())
 
-    async def search(self, query: str, **kwargs: Any) -> ProviderResult:
-        return await self.provider.search_flights(query, **kwargs)
+    async def health_check(self) -> dict[str, Any]:
+        valid = await self.validate_credentials()
+        return {
+            "provider_id": self.provider_id,
+            "domain": self.domain,
+            "status": HealthState.HEALTHY.value
+            if valid
+            else HealthState.UNHEALTHY.value,
+            "capabilities": self.capabilities,
+        }
+
+    async def execute(self, **kwargs: Any) -> ProviderResult:
+        query = kwargs.get("query", "")
+        departure_city = kwargs.get("departure_city")
+        destination = kwargs.get("destination")
+        dates = kwargs.get("dates")
+        tenant_id = kwargs.get("tenant_id", "default")
+        res = await self.provider.search_flights(
+            query=query,
+            departure_city=departure_city,
+            destination=destination,
+            dates=dates,
+            tenant_id=tenant_id,
+        )
+        res.domain = self.domain
+        res.provider_id = self.provider_id
+        res.provider_name = "AviationStack MCP"
+        return res

@@ -1,6 +1,8 @@
 """
-Feature Flags Domain Settings.
+Feature Flags Domain Settings (P5-B11).
 """
+
+from pydantic import Field
 
 from services.core.config.base import BaseDomainSettings
 
@@ -12,6 +14,8 @@ class FeatureFlagSettings(BaseDomainSettings):
     enable_stream_caching: bool = True
     enable_mcp_integrations: bool = True
     enable_experimental_agents: bool = False
+    disabled_providers: list[str] = Field(default_factory=list)
+    disabled_agents: list[str] = Field(default_factory=list)
 
     @classmethod
     def load(cls) -> "FeatureFlagSettings":
@@ -21,5 +25,6 @@ class FeatureFlagSettings(BaseDomainSettings):
             "enable_circuit_breaker": "ENABLE_CIRCUIT_BREAKER",
             "enable_stream_caching": "ENABLE_STREAM_CACHING",
             "enable_mcp_integrations": "ENABLE_MCP_INTEGRATIONS",
+            "enable_experimental_agents": "ENABLE_EXPERIMENTAL_AGENTS",
         }
         return cls.load_from_env(prefix="FF", aliases=aliases)

@@ -1,5 +1,5 @@
 """
-Standardized Provider Contract and Registry for Multi-Agent Microservices.
+Provider platform abstraction package.
 """
 
 from services.common.providers.registry import (

@@ -1,52 +1,55 @@
 """
-OpenWeather MCP Adapter implementation for Weather Agent Service.
-Uses OpenWeather MCP Server via stdio transport exclusively.
+OpenWeather MCP Provider Adapter (P5-B01, P5-B12).
 """
 
-import logging
 from typing import Any
 
-from services.common.providers.registry import BaseProviderAdapter
+from services.common.providers.registry import BaseProviderAdapter, HealthState
 from services.common.schemas import ProviderResult
-
-logger = logging.getLogger("travelbrain.weather_service.adapters.openweather_mcp")
 
 
 class OpenWeatherMCPAdapter(BaseProviderAdapter):
-    """Adapter wrapping WeatherProvider using OpenWeather MCP Server."""
-
-    def __init__(self, provider: Any):
-        super().__init__(
-            provider_id="openweather_mcp",
-            domain="weather",
-            capabilities=["weather.search", "weather.forecast"],
-        )
+    def __init__(self, provider: Any) -> None:
         self.provider = provider
 
-    async def is_healthy(self) -> bool:
-        """Check if provider and OpenWeather API key are configured."""
-        try:
-            key = self.provider._resolve_api_key()
-            return bool(key)
-        except Exception:
-            return False
+    @property
+    def provider_id(self) -> str:
+        return "openweather_mcp"
 
-    async def search(
-        self,
-        query: str,
-        destination: str | None = None,
-        dates: str | None = None,
-        tenant_id: str = "default",
-        **kwargs: Any,
-    ) -> ProviderResult:
-        """Execute weather lookup using OpenWeather MCP Server."""
-        return await self.provider.get_weather(
+    @property
+    def domain(self) -> str:
+        return "weather"
+
+    @property
+    def capabilities(self) -> list[str]:
+        return ["weather.search", "weather.forecast"]
+
+    async def validate_credentials(self) -> bool:
+        return bool(self.provider._resolve_api_key())
+
+    async def health_check(self) -> dict[str, Any]:
+        valid = await self.validate_credentials()
+        return {
+            "provider_id": self.provider_id,
+            "domain": self.domain,
+            "status": HealthState.HEALTHY.value
+            if valid
+            else HealthState.UNHEALTHY.value,
+            "capabilities": self.capabilities,
+        }
+
+    async def execute(self, **kwargs: Any) -> ProviderResult:
+        query = kwargs.get("query", "")
+        destination = kwargs.get("destination")
+        dates = kwargs.get("dates")
+        tenant_id = kwargs.get("tenant_id", "default")
+        res = await self.provider.get_weather(
             query=query,
             destination=destination,
             dates=dates,
             tenant_id=tenant_id,
         )
-
-    async def close(self) -> None:
-        """Close provider resources."""
-        await self.provider.close()
+        res.domain = self.domain
+        res.provider_id = self.provider_id
+        res.provider_name = "OpenWeather MCP"
+        return res

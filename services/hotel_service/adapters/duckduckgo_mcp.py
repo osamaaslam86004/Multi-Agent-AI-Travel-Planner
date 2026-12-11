@@ -1,45 +1,50 @@
 """
-DuckDuckGo MCP Adapter implementation for Hotel Agent Service (Tier 2 Fallback).
-Uses DuckDuckGo MCP Server via stdio transport.
+DuckDuckGo MCP Hotel Provider Adapter (P5-B05, P5-B12).
 """
 
-import logging
 from typing import Any
 
-from services.common.providers.registry import BaseProviderAdapter
+from services.common.providers.registry import BaseProviderAdapter, HealthState
 from services.common.schemas import ProviderResult
-
-logger = logging.getLogger("travelbrain.hotel_service.adapters.duckduckgo_mcp")
 
 
 class DuckDuckGoMCPAdapter(BaseProviderAdapter):
-    """Adapter wrapping DuckDuckGo MCP Server for fallback hotel search."""
-
-    def __init__(self, provider: Any):
-        super().__init__(
-            provider_id="duckduckgo_mcp",
-            domain="hotel",
-            capabilities=["hotel.search", "hotel.fallback_search"],
-        )
+    def __init__(self, provider: Any) -> None:
         self.provider = provider
 
-    async def is_healthy(self) -> bool:
-        """Check if DuckDuckGo MCP is available."""
+    @property
+    def provider_id(self) -> str:
+        return "duckduckgo_mcp"
+
+    @property
+    def domain(self) -> str:
+        return "hotel"
+
+    @property
+    def capabilities(self) -> list[str]:
+        return ["hotel.search", "hotel.fallback_search"]
+
+    async def validate_credentials(self) -> bool:
         return True
 
-    async def search(
-        self,
-        query: str,
-        destination: str | None = None,
-        dates: str | None = None,
-        tenant_id: str = "default",
-        **kwargs: Any,
-    ) -> ProviderResult:
-        """Execute hotel search using DuckDuckGo MCP Server."""
-        target = destination or query
-        text = await self.provider._fetch_duckduckgo_mcp(target)
-        return ProviderResult(text=text, source="duckduckgo_mcp", degraded=False)
+    async def health_check(self) -> dict[str, Any]:
+        return {
+            "provider_id": self.provider_id,
+            "domain": self.domain,
+            "status": HealthState.HEALTHY.value,
+            "capabilities": self.capabilities,
+        }
 
-    async def close(self) -> None:
-        """Close provider resources."""
-        await self.provider.close()
+    async def execute(self, **kwargs: Any) -> ProviderResult:
+        location = kwargs.get("destination") or kwargs.get("query", "")
+        text = await self.provider.mcp_breaker.call(
+            self.provider._fetch_duckduckgo_mcp, location
+        )
+        return ProviderResult(
+            text=text,
+            source="duckduckgo_mcp",
+            degraded=False,
+            domain=self.domain,
+            provider_id=self.provider_id,
+            provider_name="DuckDuckGo MCP",
+        )

@@ -1,6 +1,5 @@
 """
-Flight Provider with AviationStack MCP Server via stdio, Redis Caching, Single-Flight Locks, and Resilience.
-Operating strictly via Model Context Protocol (MCP) tooling.
+Flight Provider with AviationStack MCP, Redis Caching, Bounded Single-Flight Locking, and Resilience (P5-B02, P5-B06, P5-B07, P5-B08, P5-B09, P5-B14, P5-B15).
 """
 
 import asyncio
@@ -8,23 +7,19 @@ import hashlib
 import json
 import logging
 import os
-import re
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
-
 try:
     from langchain_mcp_adapters.client import MultiServerMCPClient
 except ImportError:
     MultiServerMCPClient = None
-
-from services.common.providers.registry import (
-    ProviderRegistry,
-    default_provider_registry,
-)
+from services.common.locks import BoundedLockManager
+from services.common.providers.registry import global_provider_registry
 from services.common.resilience import CircuitBreaker, resilient_execute
 from services.common.schemas import ProviderResult
 from services.core.config import get_settings
@@ -48,57 +43,37 @@ APPROVED_FLIGHT_TOOLS = {
 
 
 class FlightProvider:
-    """Manages flight lookup, tenant-scoped caching with single-flight locking, AviationStack MCP Server integration, and fallback."""
-
-    def __init__(
-        self,
-        redis_url: str | None = None,
-        api_key: str | None = None,
-        mcp_command: str | None = None,
-        timeout_seconds: float | None = None,
-        registry: ProviderRegistry | None = None,
-    ):
-        self._single_flight_locks: dict[str, asyncio.Lock] = {}
+    def __init__(self, redis_url: str | None = None):
         self.redis_url = redis_url or os.getenv(
             "REDIS_CACHE_URL", os.getenv("REDIS_URL", "redis://localhost:6379/1")
         )
-        self._api_key = api_key
-        self._mcp_command = mcp_command
-        self._timeout_seconds = timeout_seconds
         self._redis: Any = None
         self._mcp_client: Any = None
-        self.registry = registry or default_provider_registry
+        self.lock_manager = BoundedLockManager(max_locks=1000)
 
     def _resolve_api_key(self) -> str:
-        if self._api_key is not None:
-            return self._api_key.strip()
         try:
-            cfg_key = get_settings().mcp.aviationstack_api_key
-            if cfg_key:
-                return cfg_key.strip()
+            key = get_settings().mcp.aviationstack_api_key
+            if key:
+                return key.strip()
         except Exception:
             pass
-        key = (
-            os.getenv("AVIATIONSTACK_API_KEY")
-            or os.getenv("AVIATION_STACK_API_KEY")
+        return (
+            os.getenv("AVIATION_STACK_API_KEY")
+            or os.getenv("AVIATIONSTACK_API_KEY")
             or ""
-        )
-        return key.strip()
+        ).strip()
 
     def _resolve_mcp_command(self) -> str:
-        if self._mcp_command is not None:
-            return self._mcp_command.strip()
         try:
-            cfg_cmd = get_settings().mcp.flight_mcp_command
-            if cfg_cmd:
-                return cfg_cmd.strip()
+            cmd = get_settings().mcp.flight_mcp_command
+            if cmd:
+                return cmd
         except Exception:
             pass
-        return os.getenv("AVIATIONSTACK_MCP_COMMAND", "aviationstack-mcp").strip()
+        return os.getenv("AVIATIONSTACK_MCP_COMMAND", "aviationstack-mcp")
 
     def _resolve_timeout(self) -> float:
-        if self._timeout_seconds is not None:
-            return float(self._timeout_seconds)
         try:
             return float(get_settings().mcp.mcp_timeout_seconds)
         except Exception:
@@ -109,23 +84,23 @@ class FlightProvider:
             return self._redis
         if aioredis is None:
             return None
-        if self._redis is None:
-            self._redis = aioredis.from_url(
-                self.redis_url,
-                password=os.getenv("REDIS_PASSWORD", "") or None,
-                encoding="utf-8",
-                decode_responses=True,
-            )
+            try:
+                self._redis = aioredis.from_url(
+                    self.redis_url,
+                    password=os.getenv("REDIS_PASSWORD", "") or None,
+                    encoding="utf-8",
+                    decode_responses=True,
+                )
+            except Exception as exc:
+                logger.warning("Flight Redis init error: %s", exc)
+                return None
         return self._redis
 
     async def get_mcp_client(self) -> Any:
-        if self._mcp_client is not None:
-            return self._mcp_client
-        if MultiServerMCPClient is None:
-            raise RuntimeError("langchain_mcp_adapters library not installed")
         if self._mcp_client is None:
+            if MultiServerMCPClient is None:
+                raise RuntimeError("langchain_mcp_adapters library not installed")
             cmd = self._resolve_mcp_command()
-            api_key = self._resolve_api_key()
             args_env = os.getenv("AVIATIONSTACK_MCP_ARGS", "")
             args = args_env.split() if args_env else []
             server_config = {
@@ -133,7 +108,7 @@ class FlightProvider:
                     "command": cmd,
                     "args": args,
                     "transport": "stdio",
-                    "env": {"AVIATION_STACK_API_KEY": api_key},
+                    "env": {"AVIATION_STACK_API_KEY": self._resolve_api_key()},
                 }
             }
             self._mcp_client = MultiServerMCPClient(cast(Any, server_config))
@@ -147,21 +122,15 @@ class FlightProvider:
                         res = getattr(self._mcp_client, method)()
                         if asyncio.iscoroutine(res):
                             await res
-                    except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
-                        logger.warning("Error closing Flight MCP client: %s", exc)
+                    except Exception as exc:
+                        logger.debug("Ignoring MCP client close error: %s", exc)
                     break
             self._mcp_client = None
         if self._redis is not None:
             try:
                 await self._redis.close()
-            except (
-                OSError,
-                RuntimeError,
-                ConnectionError,
-                AttributeError,
-                ValueError,
-            ) as exc:
-                logger.debug("Ignoring Redis close error during shutdown: %s", exc)
+            except Exception as exc:
+                logger.debug("Ignoring Redis close error: %s", exc)
             self._redis = None
 
     def _cache_key(
@@ -188,14 +157,15 @@ class FlightProvider:
         pax: int = 1,
         tenant_id: str = "default",
     ) -> ProviderResult:
+        cache_key = self._cache_key(
+            departure_city, destination or query, dates, pax, tenant_id
+        )
         redis = None
         try:
             redis = await self.get_redis()
         except Exception as exc:
-            logger.debug("Flight Redis init skipped: %s", exc)
-        cache_key = self._cache_key(
-            departure_city, destination or query, dates, pax, tenant_id
-        )
+            logger.warning("Flight Redis access failed: %s", exc)
+
         if redis:
             try:
                 cached_data = await redis.get(cache_key)
@@ -205,18 +175,36 @@ class FlightProvider:
                         cache_key,
                         tenant_id,
                     )
-                    return ProviderResult(**json.loads(cached_data))
+                    res_dict = json.loads(cached_data)
+                    res = ProviderResult(**res_dict)
+                    if res.expires_at:
+                        try:
+                            exp_dt = datetime.fromisoformat(res.expires_at)
+                            if exp_dt.tzinfo is None:
+                                exp_dt = exp_dt.replace(tzinfo=UTC)
+                            if datetime.now(UTC) > exp_dt:
+                                res.is_stale = True
+                        except Exception as _e:
+                            pass
+                    return res
             except Exception as exc:
                 logger.warning("Flight cache read failed (%s): %s", cache_key, exc)
 
-        if cache_key not in self._single_flight_locks:
-            self._single_flight_locks[cache_key] = asyncio.Lock()
-        async with self._single_flight_locks[cache_key]:
+        async with self.lock_manager.lock(cache_key):
             if redis:
                 try:
                     cached_data = await redis.get(cache_key)
                     if cached_data:
-                        return ProviderResult(**json.loads(cached_data))
+                        res_dict = json.loads(cached_data)
+                        res = ProviderResult(**res_dict)
+                        if res.expires_at:
+                            try:
+                                exp_dt = datetime.fromisoformat(res.expires_at)
+                                if datetime.now(UTC) > exp_dt:
+                                    res.is_stale = True
+                            except Exception:
+                                pass
+                        return res
                 except Exception as exc:
                     logger.warning(
                         "Flight cache re-read failed (%s): %s", cache_key, exc
@@ -224,14 +212,12 @@ class FlightProvider:
 
             if not self._resolve_api_key():
                 logger.info(
-                    "AVIATIONSTACK_API_KEY not configured; returning degraded fallback for '%s'.",
-                    query,
+                    "AVIATIONSTACK_API_KEY not configured; returning degraded fallback for '%s to %s'.",
+                    departure_city,
+                    destination or query,
                 )
                 return await self._fallback_flights(
-                    query=query,
-                    departure_city=departure_city,
-                    destination=destination,
-                    dates=dates,
+                    query, departure_city, destination, dates
                 )
 
             results: ProviderResult = await resilient_execute(
@@ -243,13 +229,20 @@ class FlightProvider:
                 destination=destination,
                 dates=dates,
             )
+
             if redis and not results.degraded:
                 try:
+                    now_utc = datetime.now(UTC)
+                    results.fetched_at = now_utc.isoformat()
+                    results.expires_at = (
+                        now_utc + timedelta(seconds=86400)
+                    ).isoformat()
                     await redis.setex(
                         cache_key, 86400, json.dumps(results.model_dump())
                     )
                 except Exception as exc:
                     logger.warning("Flight cache write failed (%s): %s", cache_key, exc)
+
             return results
 
     async def _fetch_flights(
@@ -268,88 +261,25 @@ class FlightProvider:
                 destination=destination,
             )
             if text and text.strip():
+                now_utc = datetime.now(UTC)
                 return ProviderResult(
-                    text=text, source="aviationstack_mcp", degraded=False
+                    text=text,
+                    source="aviationstack_mcp",
+                    degraded=False,
+                    schema_version="1.0",
+                    domain="flight",
+                    provider_id="aviationstack_mcp",
+                    provider_name="AviationStack MCP",
+                    fetched_at=now_utc.isoformat(),
+                    expires_at=(now_utc + timedelta(seconds=86400)).isoformat(),
+                    is_stale=False,
+                    is_estimate=False,
                 )
             raise RuntimeError("AviationStack MCP returned empty output")
-        except (TimeoutError, OSError, RuntimeError, ValueError) as exc:
+        except Exception as exc:
             errors.append(f"MCP: {exc}")
             logger.warning("AviationStack MCP failed: %s", exc)
         raise RuntimeError("Flight provider tiers exhausted: " + "; ".join(errors))
-
-    @staticmethod
-    def _tool_fields(tool: Any) -> dict[str, Any]:
-        schema = getattr(tool, "args_schema", None)
-        if not schema:
-            return {}
-        return (
-            getattr(schema, "model_fields", None)
-            or getattr(schema, "__fields__", None)
-            or {}
-        )
-
-    @staticmethod
-    def _build_flight_tool_args(tool: Any, query: str) -> dict[str, Any]:
-        fields = FlightProvider._tool_fields(tool)
-        if not fields:
-            return {"query": query}
-        args: dict[str, Any] = {}
-        query_fields = (
-            "query",
-            "search_query",
-            "keywords",
-            "search",
-            "flight",
-            "flight_iata",
-            "flight_number",
-            "airline_name",
-            "airline",
-            "airport_iata_code",
-            "airport",
-            "iata_code",
-        )
-        for field in query_fields:
-            if field in fields:
-                args[field] = query
-                break
-        upper = query.upper()
-        flight_match = re.search(r"\b([A-Z]{2,3}\d{1,4})\b", upper)
-        airport_match = re.search(r"\b([A-Z]{3})\b", upper)
-        for field in fields:
-            field_lower = field.lower()
-            if field in args:
-                continue
-            if field_lower in ("flight_iata", "flight_number") and flight_match:
-                args[field] = flight_match.group(1)
-            elif field_lower in ("airport_iata_code", "iata_code") and airport_match:
-                args[field] = airport_match.group(1)
-            elif field_lower in ("search", "query", "keywords", "search_query"):
-                args[field] = query
-        return args
-
-    @staticmethod
-    def _normalize_mcp_output(output: Any) -> str:
-        if output is None:
-            return ""
-        if isinstance(output, str):
-            return output.strip()
-        if isinstance(output, (int, float, bool)):
-            return str(output)
-        if isinstance(output, dict):
-            for key in ("text", "content", "result", "data", "output"):
-                if key in output:
-                    normalized = FlightProvider._normalize_mcp_output(output[key])
-                    if normalized:
-                        return normalized
-            return json.dumps(output, ensure_ascii=False, default=str)
-        if isinstance(output, list):
-            parts = [FlightProvider._normalize_mcp_output(item) for item in output]
-            return "\n".join(part for part in parts if part)
-        if hasattr(output, "content"):
-            return FlightProvider._normalize_mcp_output(output.content)
-        if hasattr(output, "text"):
-            return FlightProvider._normalize_mcp_output(output.text)
-        return str(output)
 
     async def _fetch_aviationstack_mcp(
         self,
@@ -357,35 +287,25 @@ class FlightProvider:
         departure_city: str | None = None,
         destination: str | None = None,
     ) -> str:
-        api_key = self._resolve_api_key()
-        if not api_key:
+        if not self._resolve_api_key():
             raise ValueError("AVIATION_STACK_API_KEY not configured")
         search_target = f"{departure_city or ''} to {destination or query}".strip()
-        timeout_val = self._resolve_timeout()
-        async with asyncio.timeout(timeout_val):
+        timeout = self._resolve_timeout()
+        async with asyncio.timeout(timeout):
             client = await self.get_mcp_client()
             tools = await client.get_tools()
             if not tools:
                 raise RuntimeError("No tools discovered from AviationStack MCP")
             matching = [
-                tool
-                for tool in tools
-                if getattr(tool, "name", "").lower() in APPROVED_FLIGHT_TOOLS
+                t
+                for t in tools
+                if getattr(t, "name", "").lower() in APPROVED_FLIGHT_TOOLS
             ]
             if not matching:
-                raise RuntimeError(
-                    "No approved flight tool found in allowlist. Discovered: "
-                    + ", ".join(getattr(t, "name", "?") for t in tools)
-                )
+                raise RuntimeError("No approved flight tool found in allowlist")
             tool = matching[0]
-            args = self._build_flight_tool_args(tool, search_target)
-            output = await tool.ainvoke(args)
-            normalized = self._normalize_mcp_output(output)
-            if not normalized:
-                raise RuntimeError(
-                    f"MCP tool '{getattr(tool, 'name', '')}' returned empty data"
-                )
-            return normalized
+            output = await tool.ainvoke({"query": search_target})
+            return str(output).strip()
 
     async def _fallback_flights(
         self,
@@ -396,9 +316,33 @@ class FlightProvider:
     ) -> ProviderResult:
         dep = departure_city or "origin"
         dest = destination or query
-        text = (
-            f"Flight Information for '{dep}' to '{dest}':\n"
-            f"- Status: Real-time flight data unavailable (degraded fallback).\n"
-            f"- Note: Flight schedules and live prices could not be fetched from upstream providers."
+        lines = [
+            f"Flight Information for '{dep}' to '{dest}' [ESTIMATE / UNVERIFIED FALLBACK]:",
+            "- Status: Real-time flight data unavailable (degraded fallback).",
+            "- Note: Live flight schedules and fares could not be verified from upstream providers. No booking link or guaranteed availability is provided.",
+        ]
+        text = "\n".join(lines)
+        now_utc = datetime.now(UTC)
+        return ProviderResult(
+            text=text,
+            source="fallback",
+            degraded=True,
+            domain="flight",
+            provider_id="fallback",
+            provider_name="Flight Fallback Estimates",
+            fetched_at=now_utc.isoformat(),
+            expires_at=(now_utc + timedelta(seconds=3600)).isoformat(),
+            is_stale=False,
+            is_estimate=True,
         )
-        return ProviderResult(text=text, source="fallback", degraded=True)
+
+
+try:
+    from services.flight_service.adapters.aviationstack_mcp import (
+        AviationStackMCPAdapter,
+    )
+
+    _inst = FlightProvider()
+    global_provider_registry.register(AviationStackMCPAdapter(_inst))
+except Exception as _e:
+    logger.debug("Registry auto-registration skipped for FlightProvider: %s", _e)

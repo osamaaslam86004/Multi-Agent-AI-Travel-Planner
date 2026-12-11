@@ -1,5 +1,5 @@
-"""Flight Agent background worker subscribing to Redis Streams with OpenTelemetry tracing,
-Structured Logging, Signal-based Graceful Shutdown, and HTTP Health Probes.
+"""
+Flight Agent background worker subscribing to Redis Streams with OpenTelemetry tracing (P5-B18).
 """
 
 import asyncio
@@ -13,12 +13,6 @@ except ImportError:
     aioredis = None
 from aiohttp import web
 
-try:
-    from opentelemetry.trace.propagation.tracecontext import (
-        TraceContextTextMapPropagator,
-    )
-except ImportError:
-    TraceContextTextMapPropagator = None
 from services.common.db import (
     db_health_check,
     db_is_event_processed,
@@ -46,12 +40,14 @@ from services.flight_service.provider import FlightProvider
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.flight_worker")
+
 REDIS_URL = get_settings().redis.url
 STREAM_IN = "stream:travel:planning:initiated"
 STREAM_OUT = "stream:travel:flights:completed"
 CONSUMER_GROUP = "cg-flight-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"flight-worker-{HOSTNAME}-{os.getpid()}"
+
 setup_telemetry(service_name="flight-service")
 tracer = get_tracer("travelbrain.flight_worker")
 event_bus = EventBus(redis_url=REDIS_URL)
@@ -69,22 +65,9 @@ async def handle_readiness(request: web.Request) -> web.Response:
     redis_ok = await event_bus.health_check()
     env = get_settings().app.environment.lower()
     if (not db_ok or not redis_ok) and env in ("production", "staging"):
-        return web.json_response(
-            {
-                "status": "UNHEALTHY",
-                "database": "connected" if db_ok else "unavailable",
-                "redis": "connected" if redis_ok else "unavailable",
-            },
-            status=503,
-        )
+        return web.json_response({"status": "UNHEALTHY"}, status=503)
     if is_healthy and not stop_event.is_set():
-        return web.json_response(
-            {
-                "status": "READY",
-                "database": "connected" if db_ok else "degraded",
-                "redis": "connected" if redis_ok else "degraded",
-            }
-        )
+        return web.json_response({"status": "READY"})
     return web.json_response({"status": "DRAINING"}, status=503)
 
 
@@ -111,9 +94,7 @@ async def handle_planning_initiated(
         if isinstance(data, dict)
         else getattr(data, "tenant_id", None)
     )
-    if not tenant_id or not str(tenant_id).strip():
-        raise ValueError("Planning event is missing authenticated tenant_id")
-    tenant_id = str(tenant_id).strip()
+    tenant_id = str(tenant_id).strip() or None
     user_id = (
         data.get("user_id", "unknown")
         if isinstance(data, dict)
@@ -124,73 +105,54 @@ async def handle_planning_initiated(
         if isinstance(data, dict)
         else getattr(data, "trip_id", correlation_id)
     ) or correlation_id
+
     set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
-    # Gap H: Idempotency check
+
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
-        logger.info(
-            f"Duplicate event '{event.id}' already processed by group '{CONSUMER_GROUP}'; skipping."
-        )
+        logger.info(f"Duplicate event '{event.id}' already processed; skipping.")
         return
-    # Section 6.6: Fencing check before work
+
     if await db_is_workflow_cancelled(tenant_id, correlation_id):
-        logger.warning(
-            f"Workflow {correlation_id} is cancelled in DB; aborting execution."
-        )
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
+
     if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
-        logger.warning(
-            f"Workflow {correlation_id} is no longer current for trip {trip_id}; aborting execution."
-        )
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
-    if event_bus.client:
-        b_status = await event_bus.client.hget(
-            f"tenant:{tenant_id}:barrier:{correlation_id}", "status"
-        )
-        if b_status == "CANCELLED":
-            logger.warning(
-                f"Workflow {correlation_id} cancelled in Redis; aborting execution."
-            )
-            if event.id:
-                await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
-            return
+
     query = data.get("user_query") if isinstance(data, dict) else data.user_query
-    destination = (
-        data.get("destination")
-        if isinstance(data, dict)
-        else getattr(data, "destination", None)
-    )
     departure_city = (
         data.get("departure_city")
         if isinstance(data, dict)
         else getattr(data, "departure_city", None)
     )
+    destination = (
+        data.get("destination")
+        if isinstance(data, dict)
+        else getattr(data, "destination", None)
+    )
     dates = (
         data.get("dates") if isinstance(data, dict) else getattr(data, "dates", None)
     )
-    logger.info(
-        f"Processing flight search for trip {correlation_id} (query: '{query}', dep: '{departure_city}', dest: '{destination}')"
-    )
+
+    logger.info(f"Processing flight search for trip {correlation_id}")
     await db_update_domain_attempt_state(
         tenant_id=tenant_id,
         correlation_id=correlation_id,
         domain="flight",
         status="RUNNING",
     )
+
     carrier = {"traceparent": event.traceparent} if event.traceparent else {}
     otel_ctx = extract_otel_context(carrier)
     domain_timeout = get_settings().workflow.domain_timeout_seconds
+
     with tracer.start_as_current_span("flight_worker.search", context=otel_ctx):
         await event_bus.publish_progress(
             correlation_id,
-            {
-                "stage": "flights_in_progress",
-                "message": "Flight Agent is analyzing routes, airlines, and schedule options...",
-                "percentage": 25,
-            },
+            {"stage": "flights_in_progress", "percentage": 25},
             tenant_id=tenant_id,
         )
         try:
@@ -202,6 +164,7 @@ async def handle_planning_initiated(
                     dates=dates,
                     tenant_id=tenant_id,
                 )
+
             out_event = CloudEvent[FlightResultPayload](
                 id=f"{event.id or correlation_id}:flight",
                 source="/services/flight-agent",
@@ -219,36 +182,22 @@ async def handle_planning_initiated(
                     source=provider_res.source,
                     degraded=provider_res.degraded,
                     cached=False,
+                    provider_id=provider_res.provider_id,
+                    domain="flight",
+                    fetched_at=provider_res.fetched_at,
+                    expires_at=provider_res.expires_at,
+                    is_stale=provider_res.is_stale,
+                    is_estimate=provider_res.is_estimate,
                 ),
             )
-            # Section 6.6: Execution fencing before publish
-            if await db_is_workflow_cancelled(tenant_id, correlation_id):
-                logger.warning(
-                    f"Workflow {correlation_id} cancelled before publish; dropping result."
-                )
+
+            if await db_is_workflow_cancelled(
+                tenant_id, correlation_id
+            ) or not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
                 if event.id:
                     await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
                 return
-            if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
-                logger.warning(
-                    f"Workflow {correlation_id} no longer current before publish; dropping result."
-                )
-                if event.id:
-                    await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
-                return
-            if event_bus.client:
-                b_status = await event_bus.client.hget(
-                    f"tenant:{tenant_id}:barrier:{correlation_id}", "status"
-                )
-                if b_status == "CANCELLED":
-                    logger.warning(
-                        f"Workflow {correlation_id} cancelled before publish; dropping result."
-                    )
-                    if event.id:
-                        await db_mark_event_processed(
-                            tenant_id, event.id, CONSUMER_GROUP
-                        )
-                    return
+
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,
                 correlation_id=correlation_id,
@@ -260,22 +209,11 @@ async def handle_planning_initiated(
                 await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
             await event_bus.publish_progress(
                 correlation_id,
-                {
-                    "stage": "flights_completed",
-                    "message": "Flight recommendations compiled successfully.",
-                    "percentage": 40,
-                    "degraded": provider_res.degraded,
-                },
+                {"stage": "flights_completed", "percentage": 50},
                 tenant_id=tenant_id,
             )
             logger.info(f"Published flight results for trip {correlation_id}")
-        except (
-            aioredis.RedisError,
-            TimeoutError,
-            OSError,
-            RuntimeError,
-            ValueError,
-        ) as exc:
+        except Exception as exc:
             logger.error(f"Flight search failed for trip {correlation_id}: {exc}")
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,
@@ -313,7 +251,6 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
 
     def handle_shutdown() -> None:
-        logger.info("SIGTERM/SIGINT received. Initiating flight worker drain...")
         stop_event.set()
 
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -333,7 +270,6 @@ async def main() -> None:
     finally:
         await provider.close()
         await event_bus.close()
-        logger.info("Flight worker shutdown complete.")
 
 
 if __name__ == "__main__":
