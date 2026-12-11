@@ -50,17 +50,14 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake_adapter.provider_id, "mock_flight_provider")
         self.assertEqual(fake_adapter.domain, "flight")
         self.assertIn("flight.search", fake_adapter.capabilities)
-
         # Validate credentials
         cred_res = await fake_adapter.validate_credentials()
         self.assertTrue(cred_res.is_valid)
         self.assertEqual(cred_res.status, CredentialStatus.VALID)
-
         # Probe health
         health = await fake_adapter.health_check()
         self.assertEqual(health.status, HealthState.HEALTHY)
         self.assertEqual(health.diagnostic_code, "OK")
-
         # Execute search operation via registry
         ctx = ProviderContext(tenant_id="tenant_test_1", currency="USD")
         req = FlightSearchRequest(destination="SFO", max_budget=Decimal("500.00"))
@@ -74,7 +71,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res.degraded)
         self.assertIn("tenant_test_1", res.text)
         self.assertEqual(res.provider_id, "mock_flight_provider")
-
         # Teardown
         await fake_adapter.close()
         self.assertTrue(fake_adapter._is_closed)
@@ -86,14 +82,12 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             domain="hotel",
             capabilities=["hotel.search", "hotel.recommendations"],
         )
-
         matrix = self.registry.get_capability_matrix(domain="hotel")
         self.assertIn("mock_hotel_provider", matrix)
         self.assertIn("hotel.search", matrix["mock_hotel_provider"])
         cap_meta = matrix["mock_hotel_provider"]["hotel.search"]
         self.assertIsInstance(cap_meta, CapabilityMetadata)
         self.assertEqual(cap_meta.status, CapabilityStatus.SUPPORTED)
-
         self.assertTrue(fake_adapter.supports_capability("hotel.search"))
         self.assertFalse(fake_adapter.supports_capability("hotel.unsupported_op"))
 
@@ -105,7 +99,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             supported_capabilities=["weather.search"],
         )
         self.registry.register(fake_adapter)
-
         # Attempting unsupported operation raises ProviderCapabilityUnsupportedError
         with self.assertRaises(ProviderCapabilityUnsupportedError) as cm:
             await self.registry.execute_operation(
@@ -120,11 +113,9 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
         """Step 3 Acceptance: Reject duplicate provider IDs at startup/registration."""
         fake1 = FakeProviderAdapter(provider_id="dup_provider", domain="flight")
         fake2 = FakeProviderAdapter(provider_id="dup_provider", domain="flight")
-
         self.registry.register(fake1)
         with self.assertRaises(ValueError) as cm:
             self.registry.register(fake2, allow_override=False)
-
         self.assertIn("Duplicate provider registration rejected", str(cm.exception))
 
     async def test_deterministic_provider_selection_ordering(self) -> None:
@@ -134,7 +125,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
         )
         p2 = self.registry.register_fake(provider_id="hotel_tier_2_mid", domain="hotel")
         p3 = self.registry.register_fake(provider_id="hotel_tier_3_low", domain="hotel")
-
         # Configure custom priority weights
         policy = TenantProviderPolicy(
             tenant_id="tenant_prio",
@@ -145,7 +135,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             },
         )
         global_policy_manager.register_policy(policy)
-
         ctx = ProviderContext(tenant_id="tenant_prio")
         eligible, diag = await self.selection_engine.resolve_eligible_adapters(
             registry=self.registry,
@@ -153,7 +142,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             operation="search",
             context=ctx,
         )
-
         self.assertEqual(len(eligible), 3)
         self.assertEqual(eligible[0].provider_id, "hotel_tier_1_high")
         self.assertEqual(eligible[1].provider_id, "hotel_tier_2_mid")
@@ -165,7 +153,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
         """Step 3 Acceptance: Pinning requires authorization; unauthorized pinning is rejected safely."""
         self.registry.register_fake(provider_id="provider_a", domain="flight")
         self.registry.register_fake(provider_id="provider_b_pinned", domain="flight")
-
         # Unauthorized context requesting pinning
         unauth_ctx = ProviderContext(
             tenant_id="tenant_x",
@@ -175,14 +162,12 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
                 "allow_pinning": False,
             },
         )
-
         _, diag = await self.selection_engine.resolve_eligible_adapters(
             registry=self.registry,
             domain="flight",
             operation="search",
             context=unauth_ctx,
         )
-
         self.assertIn("provider_b_pinned", diag.excluded_providers)
         self.assertEqual(
             diag.excluded_providers["provider_b_pinned"],
@@ -194,7 +179,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
         c1, t1, _ = classify_error(TimeoutError("Connection timed out"))
         self.assertEqual(c1, ErrorClassification.TIMEOUT)
         self.assertTrue(t1)
-
         c2, t2, _ = classify_error(ProviderCredentialError("Invalid API key"))
         self.assertEqual(c2, ErrorClassification.AUTH_ERROR)
         self.assertFalse(t2)
@@ -207,7 +191,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             is_transient_failure=True,  # Causes timeout error
         )
         self.registry.register(slow_adapter)
-
         # Execution with tiny deadline should raise ProviderExecutionError or ProviderTimeoutError
         ctx = ProviderContext(tenant_id="default", deadline_seconds=0.01)
         with self.assertRaises((ProviderExecutionError, ProviderTimeoutError)):
@@ -229,7 +212,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             provider_id="cancelling_provider", domain="weather"
         )
         self.registry.register(cancelling_adapter)
-
         ctx = ProviderContext(tenant_id="default")
         with self.assertRaises(asyncio.CancelledError):
             await self.registry.execute_operation(
@@ -253,7 +235,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             mock_response_text="Tier 2 flight offer OK",
             allow_override=True,
         )
-
         policy = TenantProviderPolicy(
             tenant_id="tenant_failover",
             custom_priority_weights={
@@ -262,7 +243,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             },
         )
         global_policy_manager.register_policy(policy)
-
         ctx = ProviderContext(tenant_id="tenant_failover")
         res = await self.execution_engine.execute_failover_chain(
             registry=self.registry,
@@ -271,7 +251,6 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             context=ctx,
             max_retries_per_provider=0,  # Fail fast to Tier 2
         )
-
         self.assertIsNotNone(res)
         self.assertEqual(res.provider_id, "flight_tier_2_success")
         self.assertIn("Tier 2 flight offer OK", res.text)

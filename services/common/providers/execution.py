@@ -175,9 +175,7 @@ class ProviderExecutionEngine:
         start_time = time.perf_counter()
         attempted_providers: set[str] = set()
         attempts_history: list[ProviderAttemptRecord] = []
-
         max_retries = kwargs.get("max_retries", max_retries_per_provider)
-
         while True:
             # 1. Enforce overall agent deadline
             elapsed = time.perf_counter() - start_time
@@ -189,7 +187,6 @@ class ProviderExecutionEngine:
                     domain,
                 )
                 break
-
             # 2. Select next eligible provider
             (
                 eligible,
@@ -202,7 +199,6 @@ class ProviderExecutionEngine:
                 region=region,
                 attempted_providers=attempted_providers,
             )
-
             if not eligible:
                 logger.info(
                     "No remaining eligible adapters for domain '%s' (attempted: %s)",
@@ -210,16 +206,13 @@ class ProviderExecutionEngine:
                     attempted_providers,
                 )
                 break
-
             target_adapter = eligible[0]
             pid = target_adapter.provider_id
             attempted_providers.add(pid)
             breaker = self.get_circuit_breaker(pid)
-
             # 3. Execution loop for this provider (with retries if transient)
             retry_count = 0
             adapter_timeout = min(cfg.overall_timeout_seconds, remaining_deadline)
-
             while retry_count <= max_retries:
                 attempt_num = len(attempts_history) + 1
                 call_start = time.perf_counter()
@@ -229,7 +222,6 @@ class ProviderExecutionEngine:
                     operation=operation,
                     attempt_number=attempt_num,
                 )
-
                 try:
                     # Enforce remaining deadline for this call
                     curr_elapsed = time.perf_counter() - start_time
@@ -241,7 +233,6 @@ class ProviderExecutionEngine:
                             domain=domain,
                             timeout_seconds=curr_remaining,
                         )
-
                     call_deadline = min(adapter_timeout, curr_remaining)
 
                     # Execute via CircuitBreaker
@@ -255,12 +246,10 @@ class ProviderExecutionEngine:
                             )
 
                     res: ProviderResult = await breaker.call(_raw_call)
-
                     call_latency = (time.perf_counter() - call_start) * 1000.0
                     attempt_rec.latency_ms = round(call_latency, 2)
                     attempt_rec.success = True
                     attempts_history.append(attempt_rec)
-
                     total_latency = (time.perf_counter() - start_time) * 1000.0
                     report = ProviderExecutionReport(
                         domain=domain,
@@ -277,12 +266,10 @@ class ProviderExecutionEngine:
                         res.structured_data = {}
                     res.structured_data["execution_report"] = report.model_dump()
                     return res
-
                 except asyncio.CancelledError:
                     # CANCELLATION MUST PROPAGATE PROMPTLY (Step 4 Rule 6)
                     logger.info("Provider execution cancelled for '%s'", pid)
                     raise
-
                 except Exception as exc:
                     call_latency = (time.perf_counter() - call_start) * 1000.0
                     classification, is_transient, retry_after = classify_error(exc)
@@ -291,7 +278,6 @@ class ProviderExecutionEngine:
                     attempt_rec.error_classification = classification
                     attempt_rec.error_message = str(exc)
                     attempts_history.append(attempt_rec)
-
                     logger.warning(
                         "Provider '%s' attempt %d failed (%s, transient=%s): %s",
                         pid,
@@ -300,7 +286,6 @@ class ProviderExecutionEngine:
                         is_transient,
                         exc,
                     )
-
                     if is_transient and retry_count < max_retries:
                         retry_count += 1
                         delay = (
@@ -312,10 +297,8 @@ class ProviderExecutionEngine:
                         if curr_rem > delay:
                             await asyncio.sleep(delay)
                             continue
-
                     # Non-transient error or retries exhausted -> failover to next adapter
                     break
-
         # 5. All eligible adapters exhausted or deadline exceeded -> invoke fallback
         total_latency = (time.perf_counter() - start_time) * 1000.0
         final_diagnostics = (
@@ -335,7 +318,6 @@ class ProviderExecutionEngine:
             attempts=attempts_history,
             diagnostics=final_diagnostics,
         )
-
         if fallback_func:
             logger.info("Executing fallback function for domain '%s'", domain)
             try:
@@ -356,7 +338,6 @@ class ProviderExecutionEngine:
                 logger.error(
                     "Fallback function failed for domain '%s': %s", domain, fb_exc
                 )
-
         raise ProviderExecutionError(
             message=f"All provider adapters and fallbacks exhausted for domain '{domain}'",
             domain=domain,

@@ -65,7 +65,6 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("1234567890secret", redacted)
         self.assertIn("gsk_abcd***REDACTED***", redacted)
         self.assertIn("AIzaSy12***REDACTED***", redacted)
-
         adapter = FailingCredentialsAdapter(provider_id="failing_prov", domain="flight")
         cred_res = await validate_provider_credentials(adapter)
         self.assertFalse(cred_res.is_valid)
@@ -76,19 +75,16 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
     async def test_health_monitoring_caching_and_cooldown_snapshot(self) -> None:
         """Step 5 Acceptance: Health checks are cached, generate snapshots, and handle cooldowns."""
         adapter = UnhealthyProbeAdapter(provider_id="unhealthy_prov", domain="hotel")
-
         # Probe 1
         snap1 = await self.health_monitor.probe_health(adapter)
         self.assertEqual(snap1.status, HealthState.UNHEALTHY)
         self.assertNotIn("9876543210secret", snap1.safe_reason)
         self.assertTrue(snap1.is_in_cooldown)
         self.assertIsNotNone(snap1.cooldown_expiry_at)
-
         # Probe 2 (cached, in cooldown)
         snap2 = await self.health_monitor.probe_health(adapter)
         self.assertEqual(snap1.last_checked_at, snap2.last_checked_at)
         self.assertTrue(snap2.is_in_cooldown)
-
         # Snapshot retrieval
         retrieved = self.health_monitor.get_snapshot("unhealthy_prov")
         self.assertIsNotNone(retrieved)
@@ -98,12 +94,9 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         """Step 5 Acceptance: Shutdown closes all adapter resources."""
         f1 = self.registry.register_fake(provider_id="close_prov_1", domain="flight")
         f2 = self.registry.register_fake(provider_id="close_prov_2", domain="hotel")
-
         self.assertFalse(f1._is_closed)
         self.assertFalse(f2._is_closed)
-
         await self.registry.close_all()
-
         self.assertTrue(f1._is_closed)
         self.assertTrue(f2._is_closed)
 
@@ -111,7 +104,6 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         """Step 6 Acceptance: Concurrent requests cannot exceed token bucket/quota; tenant A cannot consume tenant B quota."""
         # 1. Rate limiter window check
         domain, pid = "flight", "mock_prov"
-
         # Tenant A uses 2 allowed calls under 2 RPM
         allowed1, _ = await self.rate_limiter.check_rate_limit(
             domain, pid, tenant_id="tenant_A", limit_rpm=2
@@ -122,12 +114,10 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         allowed3, retry_after = await self.rate_limiter.check_rate_limit(
             domain, pid, tenant_id="tenant_A", limit_rpm=2
         )
-
         self.assertTrue(allowed1)
         self.assertTrue(allowed2)
         self.assertFalse(allowed3)
         self.assertGreater(retry_after, 0.0)
-
         # Tenant B remains unblocked by Tenant A's usage
         allowed_b, _ = await self.rate_limiter.check_rate_limit(
             domain, pid, tenant_id="tenant_B", limit_rpm=2
@@ -135,7 +125,6 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             allowed_b, "Tenant B must not be rate limited by Tenant A usage"
         )
-
         # 2. Quota Manager check
         res_a1 = await self.quota_manager.reserve_quota(
             tenant_id="tenant_A", provider_id=pid, domain=domain, request_id="req_a1"
@@ -146,11 +135,9 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         res_a3 = await self.quota_manager.reserve_quota(
             tenant_id="tenant_A", provider_id=pid, domain=domain, request_id="req_a3"
         )
-
         self.assertTrue(res_a1.allowed)
         self.assertTrue(res_a2.allowed)
         self.assertFalse(res_a3.allowed, "Tenant A concurrent cap reached (2)")
-
         # Tenant B quota is separate
         res_b1 = await self.quota_manager.reserve_quota(
             tenant_id="tenant_B", provider_id=pid, domain=domain, request_id="req_b1"
@@ -158,7 +145,6 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             res_b1.allowed, "Tenant B quota reservation must succeed independently"
         )
-
         # Reconcile / release
         await self.quota_manager.reconcile_quota(
             tenant_id="tenant_A",
@@ -179,12 +165,10 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         adapter = self.registry.register_fake(
             provider_id="pinned_disabled_prov", domain="weather"
         )
-
         # Enablement check before disable
         self.assertTrue(
             self.registry.is_enabled("weather", "pinned_disabled_prov", "tenant_a")
         )
-
         # Disable via feature flags mock
         with unittest.mock.patch(
             "services.common.providers.registry.get_settings"
@@ -194,11 +178,9 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
             mock_ff.disabled_agents = []
             mock_ff.enable_mcp_integrations = True
             mock_settings.return_value.feature_flags = mock_ff
-
             self.assertFalse(
                 self.registry.is_enabled("weather", "pinned_disabled_prov", "tenant_a")
             )
-
             ctx = ProviderContext(
                 tenant_id="tenant_a",
                 policy_snapshot={
@@ -212,7 +194,6 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
                 operation="search",
                 context=ctx,
             )
-
             self.assertEqual(
                 len(eligible),
                 0,

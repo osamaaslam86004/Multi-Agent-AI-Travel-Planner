@@ -79,19 +79,16 @@ class SelectionEngine:
         policy = self.policy_manager.get_policy(tenant_id)
         cap_id = f"{domain}.{operation}" if "." not in operation else operation
         attempted = attempted_providers or set()
-
         diagnostics = SelectionDiagnostics(
             domain=domain,
             operation=operation,
             region=region,
             tenant_id=tenant_id,
         )
-
         all_adapters = registry.list_adapters(domain)
         candidate_adapters: list[
             tuple[BaseProviderAdapter, float, float]
         ] = []  # (adapter, latency_ms, health_weight)
-
         # Check explicit pinning requested in context or policy
         requested_pin = (
             ctx.policy_snapshot.get("pinned_provider_id") or policy.pinned_provider_id
@@ -99,7 +96,6 @@ class SelectionEngine:
         authorized_pinning = bool(
             ctx.policy_snapshot.get("allow_pinning")
         ) or ctx.user_id in ("admin", "system")
-
         active_pinned_id: str | None = None
         if requested_pin:
             if not authorized_pinning:
@@ -111,30 +107,25 @@ class SelectionEngine:
                 )
             else:
                 active_pinned_id = requested_pin
-
         for adapter in all_adapters:
             pid = adapter.provider_id
             diagnostics.evaluated_providers.append(pid)
-
             # 1. Check if already attempted in current execution (prevent loops)
             if pid in attempted:
                 diagnostics.excluded_providers[pid] = (
                     ExcludedReasonCode.ALREADY_ATTEMPTED
                 )
                 continue
-
             # 2. Check feature flag / enablement
             if not registry.is_enabled(domain, pid, tenant_id):
                 diagnostics.excluded_providers[pid] = ExcludedReasonCode.DISABLED
                 continue
-
             # 3. Check capability support
             if not adapter.supports_capability(cap_id):
                 diagnostics.excluded_providers[pid] = (
                     ExcludedReasonCode.CAPABILITY_UNSUPPORTED
                 )
                 continue
-
             # 4. Check region support
             caps = adapter.get_capabilities()
             cap_meta = caps.get(cap_id) or caps.get(f"{domain}.search")
@@ -147,14 +138,12 @@ class SelectionEngine:
                         ExcludedReasonCode.REGION_UNSUPPORTED
                     )
                     continue
-
             # 5. Check tenant policy allowlist/denylist
             if not self.policy_manager.is_provider_allowed(pid, tenant_id):
                 diagnostics.excluded_providers[pid] = (
                     ExcludedReasonCode.TENANT_POLICY_DENIED
                 )
                 continue
-
             # 6. Check credential validity
             try:
                 cred_res = await adapter.validate_credentials()
@@ -169,7 +158,6 @@ class SelectionEngine:
                     ExcludedReasonCode.INVALID_CREDENTIALS
                 )
                 continue
-
             # 7. Check health probe
             health_weight = 0.0
             latency_ms = 0.0
@@ -194,13 +182,11 @@ class SelectionEngine:
                 if policy.require_healthy:
                     diagnostics.excluded_providers[pid] = ExcludedReasonCode.UNHEALTHY
                     continue
-
             # 8. Check rate limit
             allowed, _ = await registry.check_rate_limit(domain, pid, tenant_id)
             if not allowed:
                 diagnostics.excluded_providers[pid] = ExcludedReasonCode.RATE_LIMITED
                 continue
-
             candidate_adapters.append((adapter, latency_ms, health_weight))
 
         # Sort candidate adapters deterministically
@@ -209,21 +195,16 @@ class SelectionEngine:
         ) -> tuple[int, float, float, float, str]:
             adp, lat, h_weight = item
             p_id = adp.provider_id
-
             # Pinning weight: 0 if pinned, 1 otherwise
             is_pinned_val = 0 if (active_pinned_id and p_id == active_pinned_id) else 1
-
             # Priority weight from policy (higher float -> earlier in sort -> negative for ascending sort)
             p_weight = -policy.custom_priority_weights.get(p_id, 100.0)
-
             if policy.strategy == SelectionStrategy.LATENCY_FIRST:
                 return (is_pinned_val, lat, h_weight, p_weight, p_id)
-
             return (is_pinned_val, p_weight, h_weight, lat, p_id)
 
         candidate_adapters.sort(key=_sort_key)
         ordered_adapters = [adp for adp, _, _ in candidate_adapters]
-
         if ordered_adapters:
             diagnostics.selection_notes.append(
                 f"Resolved {len(ordered_adapters)} eligible adapter(s). Selected primary: '{ordered_adapters[0].provider_id}'."
@@ -232,7 +213,6 @@ class SelectionEngine:
             diagnostics.selection_notes.append(
                 "No eligible provider adapter found matching criteria."
             )
-
         return ordered_adapters, diagnostics
 
 

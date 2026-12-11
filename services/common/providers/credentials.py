@@ -12,7 +12,6 @@ from services.common.providers.contracts import (
 )
 
 logger = logging.getLogger("travelbrain.providers.credentials")
-
 # Regular expression patterns for common API keys and secret tokens
 SECRET_PATTERNS = [
     re.compile(r"(gsk_[a-zA-Z0-9_-]{4})[a-zA-Z0-9_-]+"),
@@ -34,7 +33,6 @@ def redact_secrets(text: str) -> str:
     """
     if not text:
         return ""
-
     redacted = str(text)
     for pattern in SECRET_PATTERNS:
 
@@ -52,7 +50,6 @@ def redact_secrets(text: str) -> str:
             return f"{prefix}***REDACTED***"
 
         redacted = pattern.sub(_replace_match, redacted)
-
     return redacted
 
 
@@ -67,7 +64,6 @@ async def validate_provider_credentials(adapter: Any) -> CredentialValidationRes
         if isinstance(res, CredentialValidationResult):
             res.message = redact_secrets(res.message)
             return res
-
         is_val = bool(res)
         st = CredentialStatus.VALID if is_val else CredentialStatus.INVALID
         msg = "Credentials valid" if is_val else "Credentials missing or invalid"

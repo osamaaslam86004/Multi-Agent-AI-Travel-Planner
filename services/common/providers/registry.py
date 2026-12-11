@@ -98,7 +98,6 @@ class FakeProviderAdapter(BaseProviderAdapter):
             raise self.mock_error
         if self.is_transient_failure:
             raise TimeoutError("Fake transient timeout error")
-
         cap_id = f"{self._domain}.{operation}" if "." not in operation else operation
         if not self.supports_capability(cap_id):
             raise ProviderCapabilityUnsupportedError(
@@ -257,13 +256,11 @@ class ProviderRegistry:
             adapter = self.get_adapter(domain, provider_id)
         else:
             adapter = self.select_adapter(domain, cap_id, ctx.tenant_id)
-
         if not adapter:
             raise ProviderNotFoundError(
                 message=f"No active provider adapter found for domain '{domain}' and capability '{cap_id}'",
                 domain=domain,
             )
-
         if not adapter.supports_capability(cap_id):
             raise ProviderCapabilityUnsupportedError(
                 message=f"Provider '{adapter.provider_id}' does not support operation '{cap_id}'",
@@ -271,7 +268,6 @@ class ProviderRegistry:
                 domain=domain,
                 capability=cap_id,
             )
-
         return await adapter.execute(
             operation=operation,
             request=request,

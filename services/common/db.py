@@ -3592,7 +3592,14 @@ async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
     status = prov_dict.get("fetch_status", "live")
     latency = prov_dict.get("latency_ms")
     payload_hash = prov_dict.get("raw_payload_hash")
-    pool = await init_db_pool()
+    pool = None
+    try:
+        pool = await init_db_pool()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "Database pool unavailable for provider provenance (%s); using in-memory fallback",
+            exc,
+        )
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:

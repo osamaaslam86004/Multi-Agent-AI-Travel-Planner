@@ -69,11 +69,9 @@ class QuotaManager:
                 current_daily_usage=rec["usage"],
                 daily_quota_limit=rec["limit"],
             )
-
         daily_limit = get_settings().rate_limits.provider_tenant_quota_daily
         usage_key = self._get_usage_key(tenant_id, provider_id, date_str)
         current_usage = self._daily_usage.get(usage_key, 0)
-
         # 1. Check daily quota ceiling
         if current_usage >= daily_limit:
             res = QuotaReservationResult(
@@ -92,7 +90,6 @@ class QuotaManager:
                 "limit": daily_limit,
             }
             return res
-
         # 2. Check concurrent request cap
         active_set = self._active_reservations.setdefault(tenant_id, set())
         if len(active_set) >= self.max_concurrent_per_tenant:
@@ -112,7 +109,6 @@ class QuotaManager:
                 "limit": daily_limit,
             }
             return res
-
         # Reserve slot
         active_set.add(request_id)
         self._daily_usage[usage_key] = current_usage + 1
@@ -150,7 +146,6 @@ class QuotaManager:
         active_set = self._active_reservations.get(tenant_id)
         if active_set and request_id in active_set:
             active_set.remove(request_id)
-
         # On pre-call or execution failure, decrement daily reservation
         if not success:
             usage_key = self._get_usage_key(tenant_id, provider_id, date_str)

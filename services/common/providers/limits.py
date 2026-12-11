@@ -49,7 +49,6 @@ class RateLimiter:
         key = self._make_key(domain, provider_id, tenant_id, capability)
         now = time.time()
         rpm = limit_rpm or get_settings().rate_limits.provider_default_rpm
-
         # 1. Redis atomic sliding window if Redis client available
         if self.redis is not None:
             try:
@@ -60,7 +59,6 @@ class RateLimiter:
                 pipe.zadd(key, {str(now): now})
                 pipe.expire(key, int(window_seconds) + 10)
                 results = await pipe.execute()
-
                 count = int(results[1] or 0)
                 if count >= rpm:
                     # Remove the optimistic insert
@@ -78,13 +76,11 @@ class RateLimiter:
                 logger.debug(
                     f"Redis rate limit check failed ({exc}); falling back to in-memory window"
                 )
-
         # 2. In-Memory Bounded Sliding Window
         if len(self._in_memory_windows) >= self.max_bounded_keys:
             # Evict oldest inactive key
             oldest_key = next(iter(self._in_memory_windows))
             self._in_memory_windows.pop(oldest_key, None)
-
         timestamps = [
             t for t in self._in_memory_windows.get(key, []) if now - t < window_seconds
         ]
@@ -92,7 +88,6 @@ class RateLimiter:
             oldest_ts = timestamps[0]
             retry_after = max(1.0, window_seconds - (now - oldest_ts))
             return False, round(retry_after, 2)
-
         timestamps.append(now)
         self._in_memory_windows[key] = timestamps
         return True, 0.0

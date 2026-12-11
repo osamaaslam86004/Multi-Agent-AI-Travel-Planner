@@ -1,7 +1,3 @@
-"""
-Bounded async lock manager for single-flight lookup protection.
-"""
-
 import asyncio
 
 
@@ -13,21 +9,24 @@ class BoundedLockManager:
     def lock(self, key: str) -> asyncio.Lock:
         if key not in self._locks:
             if len(self._locks) >= self.max_locks:
-                oldest_key = next(iter(self._locks))
-                self._locks.pop(oldest_key, None)
+                # Evict oldest unused
+                keys = list(self._locks.keys())
+                for k in keys:
+                    if not self._locks[k].locked():
+                        del self._locks[k]
+                        break
             self._locks[key] = asyncio.Lock()
         return self._locks[key]
 
-    async def acquire(self, key: str) -> bool:
+    async def acquire(self, key: str) -> asyncio.Lock:
         lk = self.lock(key)
-        return await lk.acquire()
+        await lk.acquire()
+        return lk
 
     async def release(self, key: str) -> None:
         if key in self._locks:
-            try:
+            if self._locks[key].locked():
                 self._locks[key].release()
-            except RuntimeError:
-                pass
 
     def active_locks(self) -> int:
         return len(self._locks)
