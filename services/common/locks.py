@@ -1,10 +1,9 @@
 import asyncio
-from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 
 class BoundedLockManager:
-    """Manages an in-memory map of asyncio locks bounded by maximum capacity."""
+    """Bounded in-memory lock manager for cache stampede prevention and concurrency control."""
 
     def __init__(self, max_locks: int = 1000):
         self.max_locks = max_locks
@@ -14,31 +13,34 @@ class BoundedLockManager:
     def active_locks(self) -> int:
         return len(self._locks)
 
-    async def acquire(self, key: str) -> None:
+    async def _get_or_create_lock(self, key: str) -> asyncio.Lock:
         async with self._global_lock:
-            if key not in self._locks:
-                if len(self._locks) >= self.max_locks:
-                    unlocked_keys = [
-                        k for k, lock in self._locks.items() if not lock.locked()
-                    ]
-                    evict_count = len(self._locks) - self.max_locks + 1
-                    for k in unlocked_keys[: max(1, evict_count)]:
-                        del self._locks[k]
-                self._locks[key] = asyncio.Lock()
-            target_lock = self._locks[key]
-        await target_lock.acquire()
+            if key in self._locks:
+                return self._locks[key]
+            if len(self._locks) >= self.max_locks:
+                # Evict unlocked locks first
+                unlocked_keys = [k for k, l in self._locks.items() if not l.locked()]
+                for k in unlocked_keys:
+                    del self._locks[k]
+                    if len(self._locks) < self.max_locks:
+                        break
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+            return lock
+
+    async def acquire(self, key: str) -> None:
+        lock = await self._get_or_create_lock(key)
+        await lock.acquire()
 
     async def release(self, key: str) -> None:
         async with self._global_lock:
             if key in self._locks:
-                target_lock = self._locks[key]
-                if target_lock.locked():
-                    target_lock.release()
+                lock = self._locks[key]
+                if lock.locked():
+                    lock.release()
 
     @asynccontextmanager
-    async def lock(self, key: str) -> AsyncGenerator[None, None]:
-        await self.acquire(key)
-        try:
+    async def lock(self, key: str):
+        lock = await self._get_or_create_lock(key)
+        async with lock:
             yield
-        finally:
-            await self.release(key)

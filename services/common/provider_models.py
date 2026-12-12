@@ -4,6 +4,7 @@ Uses Decimal for currency, ISO-4217 currency codes, timezone-aware datetimes,
 normalized identifiers, and explicit nullable fields.
 """
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Any
@@ -123,8 +124,6 @@ class ActivitySearchRequest(BaseModel):
 # ============================================================================
 # Phase 5.3 Destination Research Domain Models (Step 15 & Step 16)
 # ============================================================================
-
-
 class SourceAuthority(str, Enum):
     OFFICIAL_GOVERNMENT = "OFFICIAL_GOVERNMENT"
     OFFICIAL_TOURISM = "OFFICIAL_TOURISM"
@@ -133,6 +132,8 @@ class SourceAuthority(str, Enum):
     COMMERCIAL_API = "COMMERCIAL_API"
     OPEN_GEO = "OPEN_GEO"
     ESTIMATED = "ESTIMATED"
+    WEB_SEARCH = "WEB_SEARCH"
+    UGC = "UGC"
 
 
 class DestinationSearchRequest(BaseModel):
@@ -244,8 +245,6 @@ class SafetyAdvisory(BaseModel):
 # ============================================================================
 # Phase 5.4 Activities & Attractions Domain Models (Step 17 & Step 18)
 # ============================================================================
-
-
 class ReservationRequirement(str, Enum):
     RESERVATION_REQUIRED = "reservation_required"
     RESERVATION_RECOMMENDED = "reservation_recommended"
@@ -310,8 +309,6 @@ class ActivityEntity(BaseModel):
 # ============================================================================
 # Phase 5.5 Ground Transportation Domain Models (Step 19 & Step 20)
 # ============================================================================
-
-
 class TransportMode(str, Enum):
     AIRPORT_TRANSFER = "airport_transfer"
     PUBLIC_TRANSIT = "public_transit"
@@ -398,3 +395,77 @@ class TransportSearchRequest(BaseModel):
     passengers: int = Field(default=1, ge=1)
     currency: str = "USD"
     include_alternatives: bool = False
+
+
+# ============================================================================
+# Phase 5.6 Travel Requirements & Destination Safety Domain Models (Steps 21 & 22)
+# ============================================================================
+class RequirementType(str, Enum):
+    VISA = "visa"
+    PASSPORT_VALIDITY = "passport_validity"
+    ENTRY_RESTRICTION = "entry_restriction"
+    TRANSIT_VISA = "transit_visa"
+    TRAVEL_ADVISORY = "travel_advisory"
+    INSURANCE = "insurance"
+    EMERGENCY_CONTACT = "emergency_contact"
+    HEALTH_GUIDANCE = "health_guidance"
+    LOCAL_LAW = "local_law"
+
+
+class RequirementRecord(BaseModel):
+    """Jurisdiction-aware travel requirement and advisory record model (Steps 21 & 22)."""
+
+    record_id: str
+    origin_nationality: str | None = None
+    origin_residency: str | None = None
+    destination_jurisdiction: str
+    transit_jurisdiction: str | None = None
+    traveler_category: str = "tourist"
+    travel_dates: str | None = None
+    requirement_type: RequirementType = RequirementType.VISA
+    summary: str
+    conditions: list[str] = Field(default_factory=list)
+    issuing_authority: str = "Official Border & Immigration Authority"
+    official_source_url: str | None = None
+    source_authority: SourceAuthority = SourceAuthority.OFFICIAL
+    published_at: str | None = None
+    effective_at: str | None = None
+    expires_at: str | None = None
+    retrieved_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+    last_verified_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+    applicability_caveats: list[str] = Field(default_factory=list)
+    confidence: float = 1.0
+    disclaimer_required: bool = True
+    disclaimer: str = "Official travel advisories and visa entry requirements change frequently. Verify with official embassy portals before travel."
+    is_stale: bool = False
+    conflict_detected: bool = False
+    conflict_notes: list[str] = Field(default_factory=list)
+
+
+class EmergencyContact(BaseModel):
+    """Jurisdiction-specific emergency contact entry (Step 21 & 22.6)."""
+
+    contact_id: str
+    country_code: str
+    jurisdiction: str
+    service_type: str  # police, ambulance, fire, embassy, consulate
+    phone_number: str
+    notes: str | None = None
+    source_url: str | None = None
+    is_official: bool = True
+
+
+class RequirementsSearchRequest(BaseModel):
+    """Normalized search request for visa, advisories, health, and safety (Step 21)."""
+
+    destination: str
+    origin_nationality: str | None = None
+    origin_residency: str | None = None
+    transit_country: str | None = None
+    travel_dates: str | None = None
+    traveler_category: str = "tourist"
+    include_visa: bool = True
+    include_advisories: bool = True
+    include_health: bool = True
+    include_emergency: bool = True
+    include_laws: bool = True
