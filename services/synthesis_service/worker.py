@@ -3,11 +3,13 @@ Uses State Machine Barrier (GATHERING -> SYNTHESIZING -> DONE), Deadline ZSET wi
 Off-consume-loop bounded semaphore execution, single-call LLM synthesis, PII Redaction,
 Traceparent Context Propagation, Structured Logging, Conflict Detection, and Health Probes.
 """
+
 import asyncio
 import logging
 import os
 import signal
 from typing import Any
+
 from aiohttp import web
 
 try:

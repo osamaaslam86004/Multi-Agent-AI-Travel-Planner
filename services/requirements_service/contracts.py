@@ -3,16 +3,16 @@ Travel Requirements & Destination Safety Contracts (Phase 5.6 - Step 21).
 Provides Pydantic v2 domain schemas for visa/passport requirements, advisories,
 health guidance, emergency contacts, local laws, freshness rules, and context bounds.
 """
+
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
+
 from services.common.provider_models import (
     EmergencyContact,
     RequirementRecord,
-    RequirementsSearchRequest,
-    RequirementType,
-    SourceAuthority,
 )
 
 
@@ -38,6 +38,7 @@ class ResultStatus(str, Enum):
 
 class RequirementsContext(BaseModel):
     """Execution context and deadline bounds for requirements queries."""
+
     model_config = ConfigDict(arbitrary_types_allowed=True)
     tenant_id: str = "default"
     trip_id: str | None = None
@@ -49,6 +50,7 @@ class RequirementsContext(BaseModel):
 
 class ProviderResultEnvelope(BaseModel):
     """Raw provider response envelope for requirements operations."""
+
     model_config = ConfigDict(arbitrary_types_allowed=True)
     provider_id: str
     domain: str = "requirements"
@@ -63,6 +65,7 @@ class ProviderResultEnvelope(BaseModel):
 
 class RequirementsResearchPayload(BaseModel):
     """Jurisdiction-scoped normalized requirements and safety response payload (Step 21 & 22)."""
+
     model_config = ConfigDict(arbitrary_types_allowed=True)
     destination: str
     origin_nationality: str | None = None

@@ -1,9 +1,11 @@
 """
 Shared CloudEvents schemas and Pydantic models for inter-service communication.
 """
+
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Generic, Literal, TypeVar
+
 from pydantic import BaseModel, Field
 
 T = TypeVar("T")
@@ -11,6 +13,7 @@ T = TypeVar("T")
 
 class CloudEvent(BaseModel, Generic[T]):
     """CloudEvents v1.0 specification compliant envelope."""
+
     specversion: str = "1.0"
     id: str = Field(default_factory=lambda: f"evt_{uuid.uuid4().hex}")
     source: str
@@ -25,6 +28,7 @@ class CloudEvent(BaseModel, Generic[T]):
 
 class ProviderResult(BaseModel):
     """Explicit result returned by domain providers indicating source, degradation, and provenance metadata."""
+
     text: str
     source: str = "unknown"
     degraded: bool = False
@@ -221,6 +225,7 @@ class PlanningCancelledPayload(BaseModel):
 
 class AgentInputSnapshot(BaseModel):
     """Read-only agent input snapshot DTO decoupling trip lifecycle internals from provider adapters (P5-H05)."""
+
     trip_id: str
     correlation_id: str
     tenant_id: str = "default"
@@ -238,6 +243,7 @@ class AgentInputSnapshot(BaseModel):
 
 class IntelligenceEvidence(BaseModel):
     """Evidence, provenance, and time semantics for travel intelligence data (P5-H08)."""
+
     evidence_type: str = "official_advisory"
     source_authority: str = "government_agency"
     jurisdiction: str | None = None
@@ -252,6 +258,7 @@ class IntelligenceEvidence(BaseModel):
 
 class SafetyRequirementsProvenance(BaseModel):
     """Provenance and time semantics for safety, visa, and requirements data (P5-H08)."""
+
     source_name: str
     source_url: str | None = None
     jurisdiction: str | None = None

@@ -3,15 +3,18 @@ Itinerary and Synthesis LLM Engine with Resilient Multi-Provider Fallback Chain,
 Strict XML Delimitation, PII Redaction, Input Truncation, Prompt Bounding, Single-Call Synthesis,
 and Multi-Domain Evidence & Conflict Detection (Phase 5.7 - Step 25).
 """
+
 import contextvars
 import logging
 import re
 from typing import Any
+
 import httpx
 
 try:
     from langchain_core.messages import HumanMessage, SystemMessage
 except ImportError:
+
     class HumanMessage:
         def __init__(self, content: str):
             self.content = content
@@ -20,7 +23,9 @@ except ImportError:
         def __init__(self, content: str):
             self.content = content
 
+
 from pydantic import BaseModel, Field
+
 from services.common.llm_provider import LLMResult
 from services.common.pii_redactor import redact_pii, sanitize_tool_output
 from services.common.resilient_chain import ResilientLLMChain
@@ -47,15 +52,29 @@ def detect_domain_conflicts(
 
     if "entry restriction" in combined or "visa required" in combined:
         if "passport" not in combined and "nationality" not in combined:
-            conflicts.append("Requirements Advisory: Traveler nationality or passport details not supplied for visa entry verification.")
-    if any(w in combined for w in ["storm", "rain", "thunderstorm", "heavy precipitation"]):
+            conflicts.append(
+                "Requirements Advisory: Traveler nationality or passport details not supplied for visa entry verification."
+            )
+    if any(
+        w in combined for w in ["storm", "rain", "thunderstorm", "heavy precipitation"]
+    ):
         if any(a in combined for a in ["outdoor", "hiking", "beach", "walking tour"]):
-            conflicts.append("Weather Notice: Outdoor activities or walking tours planned during forecasted rain or adverse weather.")
-    if "closed" in combined or "opening hours" in combined or "operating intervals" in combined:
-        conflicts.append("Operating Hours Advisory: Verify attraction operating hours and local holiday schedule before visiting.")
+            conflicts.append(
+                "Weather Notice: Outdoor activities or walking tours planned during forecasted rain or adverse weather."
+            )
+    if (
+        "closed" in combined
+        or "opening hours" in combined
+        or "operating intervals" in combined
+    ):
+        conflicts.append(
+            "Operating Hours Advisory: Verify attraction operating hours and local holiday schedule before visiting."
+        )
     if "layover" in combined or "connection" in combined:
         if "risk" in combined or "tight" in combined:
-            conflicts.append("Flight Transit Warning: Connection time below recommended buffer; monitor flight status.")
+            conflicts.append(
+                "Flight Transit Warning: Connection time below recommended buffer; monitor flight status."
+            )
     return conflicts
 
 
@@ -167,7 +186,14 @@ class SynthesisEngine:
                 final_response = parts[1].strip()
             else:
                 itinerary = self._heuristic_itinerary(
-                    clean_query, clean_flights, clean_hotels, clean_weather, clean_dest, clean_act, clean_trans, clean_req
+                    clean_query,
+                    clean_flights,
+                    clean_hotels,
+                    clean_weather,
+                    clean_dest,
+                    clean_act,
+                    clean_trans,
+                    clean_req,
                 )
                 final_response = raw_text.strip()
             return itinerary, final_response
@@ -182,10 +208,25 @@ class SynthesisEngine:
                 f"Resilient LLM chain failed synthesis: {exc}. Using deterministic safety fallbacks."
             )
             itin = self._heuristic_itinerary(
-                clean_query, clean_flights, clean_hotels, clean_weather, clean_dest, clean_act, clean_trans, clean_req
+                clean_query,
+                clean_flights,
+                clean_hotels,
+                clean_weather,
+                clean_dest,
+                clean_act,
+                clean_trans,
+                clean_req,
             )
             resp = self._heuristic_final_response(
-                clean_query, clean_flights, clean_hotels, clean_weather, clean_dest, clean_act, clean_trans, clean_req, itin
+                clean_query,
+                clean_flights,
+                clean_hotels,
+                clean_weather,
+                clean_dest,
+                clean_act,
+                clean_trans,
+                clean_req,
+                itin,
             )
             return itin, resp
 
@@ -314,11 +355,43 @@ def normalize_synthesis_to_structured(
             category = "flight"
         elif "hotel" in line_low or "check-in" in line_low or "resort" in line_low:
             category = "hotel"
-        elif any(t in line_low for t in ["transit", "transfer", "taxi", "train", "bus", "shuttle", "uber", "drive"]):
+        elif any(
+            t in line_low
+            for t in [
+                "transit",
+                "transfer",
+                "taxi",
+                "train",
+                "bus",
+                "shuttle",
+                "uber",
+                "drive",
+            ]
+        ):
             category = "transit"
-        elif any(m_word in line_low for m_word in ["lunch", "dinner", "breakfast", "meal", "restaurant", "dining"]):
+        elif any(
+            m_word in line_low
+            for m_word in [
+                "lunch",
+                "dinner",
+                "breakfast",
+                "meal",
+                "restaurant",
+                "dining",
+            ]
+        ):
             category = "meal"
-        elif any(a_word in line_low for a_word in ["tour", "museum", "excursion", "visit", "ticket", "attraction"]):
+        elif any(
+            a_word in line_low
+            for a_word in [
+                "tour",
+                "museum",
+                "excursion",
+                "visit",
+                "ticket",
+                "attraction",
+            ]
+        ):
             category = "activity"
 
         title = line_s.lstrip("-* ").strip()

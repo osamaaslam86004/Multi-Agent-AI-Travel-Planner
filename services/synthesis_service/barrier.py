@@ -2,9 +2,11 @@
 State Transitions: GATHERING -> SYNTHESIZING -> DONE (or CANCELLED).
 Uses atomic Lua claims, deadline ZSET tracking, and Janitor-driven partial synthesis on expiration.
 """
+
 import logging
 import time
 from typing import Any
+
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.barrier")
@@ -250,7 +252,9 @@ class BarrierStateMachine:
 
             req_doms_raw = data.get("requested_domains")
             if req_doms_raw:
-                domains_to_check = [d.strip() for d in req_doms_raw.split(",") if d.strip()]
+                domains_to_check = [
+                    d.strip() for d in req_doms_raw.split(",") if d.strip()
+                ]
             else:
                 domains_to_check = ["flight", "hotel", "weather"]
 
@@ -258,7 +262,9 @@ class BarrierStateMachine:
             for dom in domains_to_check:
                 field = f"{dom}_results"
                 if field not in data:
-                    updates[field] = f"{dom.capitalize()} data unavailable (deadline timeout)."
+                    updates[field] = (
+                        f"{dom.capitalize()} data unavailable (deadline timeout)."
+                    )
                     updates[f"{dom}_degraded"] = "true"
                     updates[f"{dom}_source"] = "timeout_fallback"
 

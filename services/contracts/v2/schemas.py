@@ -1,9 +1,11 @@
 """
 Version 2 REST API Transport Schemas for Phase 4 Lifecycle & Itinerary Management.
 """
+
 from datetime import date, datetime
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+
+from pydantic import BaseModel, Field
 
 TripStatus = Literal[
     "DRAFT",

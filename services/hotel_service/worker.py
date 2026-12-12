@@ -1,17 +1,20 @@
 """
 Hotel Agent background worker subscribing to Redis Streams with OpenTelemetry tracing (P5-B18).
 """
+
 import asyncio
 import logging
 import os
 import signal
 from typing import Any
+
 aioredis: Any
 try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
 from aiohttp import web
+
 from services.common.db import (
     db_health_check,
     db_is_event_processed,
@@ -36,6 +39,7 @@ from services.common.telemetry import (
 )
 from services.core.config import get_settings
 from services.hotel_service.provider import HotelProvider
+
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.hotel_worker")
 REDIS_URL = get_settings().redis.url
@@ -50,8 +54,12 @@ event_bus = EventBus(redis_url=REDIS_URL)
 provider = HotelProvider(redis_url=REDIS_URL)
 stop_event = asyncio.Event()
 is_healthy = True
+
+
 async def handle_liveness(request: web.Request) -> web.Response:
     return web.json_response({"status": "UP", "service": "hotel-worker"})
+
+
 async def handle_readiness(request: web.Request) -> web.Response:
     db_ok = await db_health_check(service_name="hotel_service")
     redis_ok = await event_bus.health_check()
@@ -61,6 +69,8 @@ async def handle_readiness(request: web.Request) -> web.Response:
     if is_healthy and not stop_event.is_set():
         return web.json_response({"status": "READY"})
     return web.json_response({"status": "DRAINING"}, status=503)
+
+
 async def start_health_server() -> None:
     app = web.Application()
     app.router.add_get("/health/live", handle_liveness)
@@ -70,6 +80,8 @@ async def start_health_server() -> None:
     site = web.TCPSite(runner, "0.0.0.0", 8080)
     await site.start()
     logger.info("Hotel worker health probe server listening on port 8080")
+
+
 async def handle_planning_initiated(
     event: CloudEvent[PlanningInitiatedPayload],
 ) -> None:
@@ -227,12 +239,16 @@ async def handle_planning_initiated(
             await event_bus.publish(STREAM_OUT, out_event)
             if event.id:
                 await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+
+
 async def main() -> None:
     await init_db_pool(service_name="hotel_service")
     await event_bus.connect()
     loop = asyncio.get_running_loop()
+
     def handle_shutdown() -> None:
         stop_event.set()
+
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(sig, handle_shutdown)
@@ -250,5 +266,7 @@ async def main() -> None:
     finally:
         await provider.close()
         await event_bus.close()
+
+
 if __name__ == "__main__":
     asyncio.run(main())

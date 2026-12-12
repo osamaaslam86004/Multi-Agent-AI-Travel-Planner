@@ -1,11 +1,13 @@
 """Trip Store Persistence Worker subscribing to synthesis completion events
 and maintaining read models and audit logs.
 """
+
 import asyncio
 import logging
 import os
 import signal
 from typing import Any
+
 from aiohttp import web
 
 from services.common.db import (

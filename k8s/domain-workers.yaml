@@ -471,7 +471,6 @@ spec:
             limits:
               cpu: 500m
               memory: 512Mi
-
 ---
 # Destination Research Agent Service Deployment
 apiVersion: apps/v1
@@ -556,6 +555,213 @@ spec:
             capabilities:
               drop:
                 - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: activities-service
+  namespace: travelbrain
+  labels:
+    app: activities-service
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: activities-service
+  template:
+    metadata:
+      labels:
+        app: activities-service
+    spec:
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: activities-worker
+          image: ghcr.io/travelbrain/domain-worker:v2.0.0
+          command: ["python", "-m", "services.activities_service.worker"]
+          ports:
+            - containerPort: 8084
+              name: health
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8084
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8084
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          envFrom:
+            - configMapRef:
+                name: travelbrain-config
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: REDIS_PASSWORD
+            - name: VIATOR_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: VIATOR_API_KEY
+                  optional: true
+            - name: TICKETMASTER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: TICKETMASTER_API_KEY
+                  optional: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transport-service
+  namespace: travelbrain
+  labels:
+    app: transport-service
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: transport-service
+  template:
+    metadata:
+      labels:
+        app: transport-service
+    spec:
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: transport-worker
+          image: ghcr.io/travelbrain/domain-worker:v2.0.0
+          command: ["python", "-m", "services.transport_service.worker"]
+          ports:
+            - containerPort: 8085
+              name: health
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8085
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8085
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          envFrom:
+            - configMapRef:
+                name: travelbrain-config
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: REDIS_PASSWORD
+            - name: GOOGLE_MAPS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: GOOGLE_MAPS_API_KEY
+                  optional: true
+            - name: MAPBOX_ACCESS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: MAPBOX_ACCESS_TOKEN
+                  optional: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: requirements-service
+  namespace: travelbrain
+  labels:
+    app: requirements-service
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: requirements-service
+  template:
+    metadata:
+      labels:
+        app: requirements-service
+    spec:
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: requirements-worker
+          image: ghcr.io/travelbrain/domain-worker:v2.0.0
+          command: ["python", "-m", "services.requirements_service.worker"]
+          ports:
+            - containerPort: 8086
+              name: health
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8086
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8086
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          envFrom:
+            - configMapRef:
+                name: travelbrain-config
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: REDIS_PASSWORD
+            - name: SHERPA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: SHERPA_API_KEY
+                  optional: true
           resources:
             requests:
               cpu: 100m

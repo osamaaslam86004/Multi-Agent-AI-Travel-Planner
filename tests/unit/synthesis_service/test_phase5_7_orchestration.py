@@ -1,18 +1,16 @@
 """
 Unit tests for Phase 5.7 Agent Orchestration, Synthesis and Trip Persistence (Steps 23, 24, 25, 26).
 """
-import json
+
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from services.common import db
 from services.common.schemas import (
     ActivityResultPayload,
-    CloudEvent,
     DestinationResultPayload,
     PlanningInitiatedPayload,
     RequirementsResultPayload,
-    SynthesisCompletedPayload,
     TransportResultPayload,
 )
 from services.contracts.v2.schemas import _default_retry_domains
@@ -23,7 +21,6 @@ from services.synthesis_service.synthesizer import (
     normalize_synthesis_output,
 )
 from services.trip_store import recovery as trip_recovery
-from services.trip_store import worker as trip_store_worker
 
 
 class FakeRedis:
@@ -197,15 +194,23 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
         )
 
         # Recording 3 domains should NOT claim synthesis when 7 are requested
-        await bm.record_agent_result("cor_7dom", "flight", "Flight OK", tenant_id="tenant_a")
-        await bm.record_agent_result("cor_7dom", "hotel", "Hotel OK", tenant_id="tenant_a")
-        await bm.record_agent_result("cor_7dom", "weather", "Weather OK", tenant_id="tenant_a")
+        await bm.record_agent_result(
+            "cor_7dom", "flight", "Flight OK", tenant_id="tenant_a"
+        )
+        await bm.record_agent_result(
+            "cor_7dom", "hotel", "Hotel OK", tenant_id="tenant_a"
+        )
+        await bm.record_agent_result(
+            "cor_7dom", "weather", "Weather OK", tenant_id="tenant_a"
+        )
 
         self.assertFalse(await bm.try_claim_synthesis("cor_7dom", tenant_id="tenant_a"))
 
         # Record remaining 4 domains
         for d in ["destination", "activities", "transport", "requirements"]:
-            await bm.record_agent_result("cor_7dom", d, f"{d.capitalize()} OK", tenant_id="tenant_a")
+            await bm.record_agent_result(
+                "cor_7dom", d, f"{d.capitalize()} OK", tenant_id="tenant_a"
+            )
 
         self.assertTrue(await bm.try_claim_synthesis("cor_7dom", tenant_id="tenant_a"))
 

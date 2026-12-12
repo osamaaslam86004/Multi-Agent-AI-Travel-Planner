@@ -292,3 +292,7 @@ class ProviderRegistry:
 
 
 global_provider_registry = ProviderRegistry()
+
+
+def get_global_registry() -> ProviderRegistry:
+    return global_provider_registry

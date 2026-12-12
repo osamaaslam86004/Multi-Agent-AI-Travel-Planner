@@ -1,9 +1,8 @@
-from services.core.config import get_settings
-
 """
 OpenTelemetry Tracing, W3C Context Propagation, Structured JSON Logging,
-and Bounded Prometheus Metrics for Multi-Agent Infrastructure.
+and Bounded Prometheus Metrics for Multi-Agent Infrastructure (Step 28).
 """
+
 import contextvars
 import json
 import logging
@@ -14,9 +13,12 @@ import time
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
+from services.core.config import get_settings
+
 # OpenTelemetry Imports
 trace: Any
 TraceContextTextMapPropagator: Any
+
 try:
     from opentelemetry import trace
     from opentelemetry.trace.propagation.tracecontext import (
@@ -28,6 +30,7 @@ except ImportError:
     trace = None
     TraceContextTextMapPropagator = None
     OPENTELEMETRY_AVAILABLE = False
+
 # Context Variables for Log Correlation across Threads / Async Tasks
 correlation_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "correlation_id", default="none"
@@ -35,6 +38,7 @@ correlation_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
 tenant_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "tenant_id", default="default"
 )
+
 # W3C traceparent regex: 00-{32 hex trace_id}-{16 hex parent_id}-{2 hex flags}
 TRACEPARENT_REGEX = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 
@@ -118,53 +122,37 @@ def setup_telemetry(service_name: str = "travelbrain", app=None):
                 from opentelemetry.sdk.trace.export import ConsoleSpanExporter
 
                 provider.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter()))
-            except (ImportError, OSError, RuntimeError, ValueError) as console_exc:
-                logging.getLogger("travelbrain.telemetry").debug(
-                    "Console exporter unavailable: %s", console_exc
-                )
+            except Exception:
+                pass
         trace.set_tracer_provider(provider)
         _tracer_provider = provider
+
         if app is not None:
             try:
                 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
                 FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
-            except (ImportError, OSError, RuntimeError, ValueError) as e:
-                logging.getLogger("travelbrain.telemetry").debug(
-                    "FastAPI instrumentation skipped: %s", e
-                )
-        try:
-            from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
-
-            HTTPXClientInstrumentor().instrument()
-        except (ImportError, OSError, RuntimeError, ValueError) as exc:
-            logging.getLogger("travelbrain.telemetry").debug(
-                "HTTPX instrumentation skipped: %s", exc
-            )
-        try:
-            from opentelemetry.instrumentation.redis import RedisInstrumentor
-
-            RedisInstrumentor().instrument()
-        except (ImportError, OSError, RuntimeError, ValueError) as exc:
-            logging.getLogger("travelbrain.telemetry").debug(
-                "Redis instrumentation skipped: %s", exc
-            )
+            except Exception:
+                pass
         return provider
-    except (ImportError, OSError, RuntimeError, ValueError) as e:
+    except Exception as e:
         logging.getLogger("travelbrain.telemetry").warning(
-            "OpenTelemetry setup fallback: %s", e
+            f"Failed to setup OpenTelemetry: {e}"
         )
         return None
 
 
-class _DummySpan:
+class DummySpan:
     def __enter__(self):
         return self
 
-    def __exit__(self, *args):
-        return False
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        pass
 
-    def set_attribute(self, *args, **kwargs):
+    def set_attribute(self, key, value):
+        pass
+
+    def set_status(self, *args, **kwargs):
         pass
 
     def record_exception(self, *args, **kwargs):
@@ -172,36 +160,89 @@ class _DummySpan:
 
 
 class DummyTracer:
-    def start_as_current_span(self, name: str, *args, **kwargs):
-        return _DummySpan()
+    def start_as_current_span(self, name: str, **kwargs):
+        return DummySpan()
 
 
-def get_tracer(service_name: str = "travelbrain"):
-    """Returns an OpenTelemetry tracer for the specified service name."""
+def get_tracer(name: str = "travelbrain"):
     if OPENTELEMETRY_AVAILABLE and trace is not None:
-        return trace.get_tracer(service_name)
+        t = trace.get_tracer(name)
+        if t is not None:
+            return t
     return DummyTracer()
 
 
-# ============================================================================
-# Structured JSON Logger
-# ============================================================================
+class LogContextManager:
+    """Context manager and helper for setting correlation_id and tenant_id variables."""
+
+    def __init__(
+        self,
+        correlation_id: str | None = None,
+        tenant_id: str | None = None,
+        traceparent: str | None = None,
+    ):
+        self.correlation_id = correlation_id
+        self.tenant_id = tenant_id
+        self.traceparent = traceparent
+        self._tokens = []
+
+    def __enter__(self):
+        if self.correlation_id is not None:
+            self._tokens.append(
+                (correlation_id_var, correlation_id_var.set(self.correlation_id))
+            )
+        if self.tenant_id is not None:
+            self._tokens.append((tenant_id_var, tenant_id_var.set(self.tenant_id)))
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        for var, token in reversed(self._tokens):
+            var.reset(token)
+
+    async def __aenter__(self):
+        return self.__enter__()
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        return self.__exit__(exc_type, exc_val, exc_tb)
+
+
+def set_log_context(
+    correlation_id: str | None = None,
+    tenant_id: str | None = None,
+    traceparent: str | None = None,
+):
+    """Sets logging context variables (correlation_id and tenant_id) and returns context manager."""
+    if correlation_id is not None:
+        correlation_id_var.set(correlation_id)
+    if tenant_id is not None:
+        tenant_id_var.set(tenant_id)
+    return LogContextManager(
+        correlation_id=correlation_id,
+        tenant_id=tenant_id,
+        traceparent=traceparent,
+    )
+
+
 class JSONFormatter(logging.Formatter):
-    """
-    Structured JSON Log Formatter outputting fields:
-    timestamp, level, logger, message, trace_id, span_id, correlation_id, tenant_id.
-    """
+    """Structured JSON Log Formatter with PII Redaction and W3C Trace Correlation."""
 
     def format(self, record: logging.LogRecord) -> str:
-        trace_id = "0" * 32
-        span_id = "0" * 16
+        trace_id = "00000000000000000000000000000000"
+        span_id = "0000000000000000"
         if OPENTELEMETRY_AVAILABLE and trace is not None:
-            current_span = trace.get_current_span()
-            span_ctx = current_span.get_span_context() if current_span else None
-            if span_ctx and span_ctx.is_valid:
-                trace_id = f"{span_ctx.trace_id:032x}"
-                span_id = f"{span_ctx.span_id:016x}"
-        log_data = {
+            try:
+                span = trace.get_current_span()
+                if (
+                    span
+                    and hasattr(span, "get_span_context")
+                    and span.get_span_context().is_valid
+                ):
+                    ctx = span.get_span_context()
+                    trace_id = f"{ctx.trace_id:032x}"
+                    span_id = f"{ctx.span_id:016x}"
+            except Exception:
+                pass
+        log_obj = {
             "timestamp": self.formatTime(record, self.datefmt),
             "level": record.levelname,
             "logger": record.name,
@@ -212,46 +253,22 @@ class JSONFormatter(logging.Formatter):
             "tenant_id": tenant_id_var.get(),
         }
         if record.exc_info:
-            log_data["exception"] = self.formatException(record.exc_info)
-        return json.dumps(log_data)
+            log_obj["exception"] = self.formatException(record.exc_info)
+        return json.dumps(log_obj)
 
 
-def configure_structured_logging(
-    level: int = logging.INFO, service_name: str | None = None
-) -> None:
-    """Applies structured JSON logging to the root logger."""
+def configure_logging(level: int = logging.INFO, service_name: str = "travelbrain"):
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
-    for handler in list(root_logger.handlers):
-        root_logger.removeHandler(handler)
-    console_handler = logging.StreamHandler()
-    console_handler.setFormatter(JSONFormatter())
-    root_logger.addHandler(console_handler)
+    handler = logging.StreamHandler()
+    handler.setFormatter(JSONFormatter())
+    root_logger.handlers = [handler]
 
 
-def set_log_context(
-    correlation_id: str = "none",
-    tenant_id: str = "default",
-    traceparent: str | None = None,
-) -> None:
-    """Helper to set correlation and tenant ID context for logging."""
-    correlation_id_var.set(correlation_id)
-    tenant_id_var.set(tenant_id)
+# Aliases for backward compatibility
+configure_structured_logging = configure_logging
 
-
-# ============================================================================
-# Bounded Metrics Collection (Prometheus / OTel compatible)
-# ============================================================================
-OPERATION_DURATION_SECONDS: Any = None
-STREAM_LAG_GAUGE: Any = None
-PENDING_ENTRY_AGE_GAUGE: Any = None
-BARRIER_AGE_GAUGE: Any = None
-CIRCUIT_BREAKER_STATE_GAUGE: Any = None
-REQUESTS_TOTAL: Any = None
-DEGRADED_REQUESTS_TOTAL: Any = None
-ACTIVE_SSE_CONNECTIONS_GAUGE: Any = None
-LLM_TOKENS_COUNTER: Any = None
-LLM_COST_COUNTER: Any = None
+# Prometheus Metrics Definition
 try:
     from prometheus_client import (
         CONTENT_TYPE_LATEST,
@@ -263,39 +280,39 @@ try:
 
     OPERATION_DURATION_SECONDS = Histogram(
         "travelbrain_operation_duration_seconds",
-        "Duration of service operations or HTTP requests in seconds",
-        labelnames=("service", "operation", "status"),
-        buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
+        "Duration of system operations in seconds",
+        ["service", "operation", "status"],
+        buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0),
     )
     STREAM_LAG_GAUGE = Gauge(
-        "travelbrain_stream_lag_messages",
-        "Stream lag count per stream and group",
+        "travelbrain_stream_lag_events",
+        "Estimated lag in events for a consumer group on a stream",
         ["stream", "group"],
     )
     PENDING_ENTRY_AGE_GAUGE = Gauge(
         "travelbrain_pending_entry_age_seconds",
-        "Oldest pending entry age in seconds",
+        "Age of oldest pending unacknowledged event in seconds",
         ["stream", "group"],
     )
     BARRIER_AGE_GAUGE = Gauge(
         "travelbrain_barrier_age_seconds",
-        "Age of active barriers in seconds",
-        ["status"],
+        "Age of active domain synthesis barrier in seconds",
+        ["barrier_key"],
     )
     CIRCUIT_BREAKER_STATE_GAUGE = Gauge(
         "travelbrain_circuit_breaker_state",
-        "Circuit Breaker State (0=CLOSED, 1=HALF_OPEN, 2=OPEN)",
+        "Circuit breaker state (0=CLOSED, 1=HALF_OPEN, 2=OPEN)",
         ["provider"],
     )
     REQUESTS_TOTAL = Counter(
         "travelbrain_requests_total",
-        "Total requests processed",
-        ["domain", "status"],
+        "Total processed requests across endpoints and workers",
+        ["service", "operation", "status"],
     )
     DEGRADED_REQUESTS_TOTAL = Counter(
         "travelbrain_degraded_requests_total",
-        "Total requests operating in degraded mode",
-        ["domain"],
+        "Total requests processed in degraded / fallback mode",
+        ["service", "domain"],
     )
     ACTIVE_SSE_CONNECTIONS_GAUGE = Gauge(
         "travelbrain_active_sse_connections",
@@ -311,6 +328,87 @@ try:
         "Total estimated LLM cost in USD",
         ["tenant_id", "provider", "model"],
     )
+
+    # Expanded Bounded Step 28 Metrics
+    PROVIDER_CALLS_COUNTER = Counter(
+        "travelbrain_provider_calls_total",
+        "Total provider calls by provider, domain, operation, and outcome",
+        ["provider", "domain", "operation", "outcome"],
+    )
+    PROVIDER_LATENCY_HISTOGRAM = Histogram(
+        "travelbrain_provider_latency_seconds",
+        "Provider latency in seconds",
+        ["provider", "domain", "operation"],
+        buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0),
+    )
+    PROVIDER_TIMEOUT_COUNTER = Counter(
+        "travelbrain_provider_timeouts_total",
+        "Total provider execution timeouts",
+        ["provider", "domain"],
+    )
+    PROVIDER_RETRY_COUNTER = Counter(
+        "travelbrain_provider_retries_total",
+        "Total provider execution retries",
+        ["provider", "domain"],
+    )
+    PROVIDER_FALLBACK_COUNTER = Counter(
+        "travelbrain_provider_fallbacks_total",
+        "Total provider fallback executions",
+        ["provider", "domain"],
+    )
+    RATE_LIMIT_REJECTIONS_COUNTER = Counter(
+        "travelbrain_rate_limit_rejections_total",
+        "Total rate limit rejections by domain and tenant tier",
+        ["domain", "tenant_tier"],
+    )
+    QUOTA_REJECTIONS_COUNTER = Counter(
+        "travelbrain_quota_rejections_total",
+        "Total tenant quota rejections by domain and tenant tier",
+        ["domain", "tenant_tier"],
+    )
+    CACHE_OPERATIONS_COUNTER = Counter(
+        "travelbrain_cache_operations_total",
+        "Total cache hits/misses/stale/corrupt reads",
+        ["domain", "result"],
+    )
+    PROVIDER_HEALTH_TRANSITIONS_COUNTER = Counter(
+        "travelbrain_provider_health_transitions_total",
+        "Provider health state transitions",
+        ["provider", "from_state", "to_state"],
+    )
+    QUALITY_SCORE_HISTOGRAM = Histogram(
+        "travelbrain_quality_score_distribution",
+        "Quality score distribution of provider results (0.0 - 1.0)",
+        ["domain", "provider"],
+        buckets=(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0),
+    )
+    SCHEMA_VALIDATION_FAILURES_COUNTER = Counter(
+        "travelbrain_schema_validation_failures_total",
+        "Total schema validation failures",
+        ["domain", "provider"],
+    )
+    PROVIDER_COST_COUNTER = Counter(
+        "travelbrain_provider_cost_dollars_total",
+        "Estimated/actual provider execution cost in USD",
+        ["provider", "domain", "tenant_tier"],
+    )
+    AGENT_EXECUTION_DURATION_HISTOGRAM = Histogram(
+        "travelbrain_agent_execution_duration_seconds",
+        "Agent domain workflow execution duration in seconds",
+        ["agent_domain"],
+        buckets=(0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0),
+    )
+    AGENT_PARTIAL_COMPLETIONS_COUNTER = Counter(
+        "travelbrain_agent_partial_completions_total",
+        "Agent workflow partial completions",
+        ["agent_domain"],
+    )
+    AGENT_DOMAIN_FAILURES_COUNTER = Counter(
+        "travelbrain_agent_domain_failures_total",
+        "Agent workflow domain execution failures",
+        ["agent_domain"],
+    )
+
     PROMETHEUS_AVAILABLE = True
 except ImportError:
     PROMETHEUS_AVAILABLE = False
@@ -325,6 +423,21 @@ except ImportError:
     ACTIVE_SSE_CONNECTIONS_GAUGE = None
     LLM_TOKENS_COUNTER = None
     LLM_COST_COUNTER = None
+    PROVIDER_CALLS_COUNTER = None
+    PROVIDER_LATENCY_HISTOGRAM = None
+    PROVIDER_TIMEOUT_COUNTER = None
+    PROVIDER_RETRY_COUNTER = None
+    PROVIDER_FALLBACK_COUNTER = None
+    RATE_LIMIT_REJECTIONS_COUNTER = None
+    QUOTA_REJECTIONS_COUNTER = None
+    CACHE_OPERATIONS_COUNTER = None
+    PROVIDER_HEALTH_TRANSITIONS_COUNTER = None
+    QUALITY_SCORE_HISTOGRAM = None
+    SCHEMA_VALIDATION_FAILURES_COUNTER = None
+    PROVIDER_COST_COUNTER = None
+    AGENT_EXECUTION_DURATION_HISTOGRAM = None
+    AGENT_PARTIAL_COMPLETIONS_COUNTER = None
+    AGENT_DOMAIN_FAILURES_COUNTER = None
 
 
 def _record_observation(
@@ -417,13 +530,72 @@ def record_llm_metrics(
     ).inc(cost_estimate)
 
 
+def record_provider_metrics(
+    provider: str,
+    domain: str,
+    operation: str,
+    outcome: str,
+    latency_seconds: float,
+    cost_dollars: float = 0.0,
+    tenant_tier: str = "standard",
+) -> None:
+    """Record provider call, latency, and cost metrics safely with bounded labels."""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    clean_provider = (provider or "unknown")[:30]
+    clean_domain = (domain or "unknown")[:30]
+    clean_operation = (operation or "search")[:30]
+    clean_outcome = (outcome or "success")[:20]
+    clean_tier = (tenant_tier or "standard")[:20]
+
+    if PROVIDER_CALLS_COUNTER:
+        PROVIDER_CALLS_COUNTER.labels(
+            provider=clean_provider,
+            domain=clean_domain,
+            operation=clean_operation,
+            outcome=clean_outcome,
+        ).inc()
+    if PROVIDER_LATENCY_HISTOGRAM:
+        PROVIDER_LATENCY_HISTOGRAM.labels(
+            provider=clean_provider,
+            domain=clean_domain,
+            operation=clean_operation,
+        ).observe(max(0.0, latency_seconds))
+    if cost_dollars > 0.0 and PROVIDER_COST_COUNTER:
+        PROVIDER_COST_COUNTER.labels(
+            provider=clean_provider,
+            domain=clean_domain,
+            tenant_tier=clean_tier,
+        ).inc(cost_dollars)
+
+
+def record_cache_operation(domain: str, result: str) -> None:
+    """Record cache operation (hit, miss, stale, corrupt)."""
+    if PROMETHEUS_AVAILABLE and CACHE_OPERATIONS_COUNTER:
+        CACHE_OPERATIONS_COUNTER.labels(
+            domain=(domain or "common")[:30],
+            result=(result or "miss")[:20],
+        ).inc()
+
+
+def record_rate_limit_rejection(domain: str, tenant_tier: str = "standard") -> None:
+    """Record rate limit or quota rejection."""
+    if PROMETHEUS_AVAILABLE and RATE_LIMIT_REJECTIONS_COUNTER:
+        RATE_LIMIT_REJECTIONS_COUNTER.labels(
+            domain=(domain or "common")[:30],
+            tenant_tier=(tenant_tier or "standard")[:20],
+        ).inc()
+
+
 def update_breaker_metric(provider_name: str, state_str: str):
     """Record circuit breaker state metric (0=CLOSED, 1=HALF_OPEN, 2=OPEN)."""
-    if not PROMETHEUS_AVAILABLE:
+    if not PROMETHEUS_AVAILABLE or CIRCUIT_BREAKER_STATE_GAUGE is None:
         return
     val_map = {"CLOSED": 0, "HALF_OPEN": 1, "OPEN": 2}
     val = val_map.get(state_str.upper(), 0)
-    CIRCUIT_BREAKER_STATE_GAUGE.labels(provider=provider_name).set(val)
+    CIRCUIT_BREAKER_STATE_GAUGE.labels(provider=(provider_name or "unknown")[:30]).set(
+        val
+    )
 
 
 def get_metrics_payload() -> tuple[bytes, str]:

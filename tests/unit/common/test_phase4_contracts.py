@@ -1,6 +1,7 @@
 """Non-HA regression tests for Phase 4 trip lifecycle, event idempotency,
 cancellation fencing, workflow recovery, and DLQ replay contracts.
 """
+
 import json
 import unittest
 from contextlib import asynccontextmanager
@@ -9,15 +10,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 try:
     import pytest
 except ImportError:
+
     class _PytestMock:
         def fixture(self, *args, **kwargs):
             def decorator(func):
                 return func
+
             return decorator
+
         def mark(self, *args, **kwargs):
             class _Mark:
                 asyncio = staticmethod(lambda f: f)
+
             return _Mark()
+
     pytest = _PytestMock()
 
 from services.common import db
@@ -33,6 +39,7 @@ try:
 except (ImportError, AttributeError):
     import importlib.util
     import os
+
     root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../"))
     spec = importlib.util.spec_from_file_location(
         "dlq_replay", os.path.join(root_dir, "tools/dlq_replay.py")
@@ -43,6 +50,7 @@ except (ImportError, AttributeError):
 
 class FakeRedisBarrier:
     """Minimal in-memory Redis mock supporting hash + zset + Lua eval for BarrierStateMachine."""
+
     def __init__(self):
         self.hashes: dict[str, dict[str, str]] = {}
         self.zsets: dict[str, dict[str, float]] = {}
@@ -205,9 +213,11 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         mock_conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
         mock_conn.cursor.return_value.__aenter__ = AsyncMock(return_value=mock_cur)
         mock_conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
+
         @asynccontextmanager
         async def _fake_tenant_conn(tenant_id, **kwargs):
             yield mock_conn
+
         with (
             patch.object(db, "init_db_pool", AsyncMock(return_value=object())),
             patch.object(db, "get_tenant_conn", _fake_tenant_conn),
@@ -241,7 +251,11 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
             source="/services/synthesis",
             type="com.travelbrain.synthesis.completed.v1",
             subject="cor_1",
-            data={"correlation_id": "cor_1", "tenant_id": "tenant_a", "trip_id": "trip_1"},
+            data={
+                "correlation_id": "cor_1",
+                "tenant_id": "tenant_a",
+                "trip_id": "trip_1",
+            },
         )
         with (
             patch.object(
@@ -257,7 +271,9 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
     async def test_cancellation_fencing_across_barrier_and_workers(self):
         r = FakeRedisBarrier()
         bm = BarrierStateMachine(r)
-        await bm.init_barrier("cor_cancel", "Rome", tenant_id="tenant_a", trip_id="trip_x")
+        await bm.init_barrier(
+            "cor_cancel", "Rome", tenant_id="tenant_a", trip_id="trip_x"
+        )
         res = await bm.cancel("cor_cancel", tenant_id="tenant_a", reason="user_abort")
         self.assertEqual(res, "CANCELLED")
         self.assertNotIn("tenant_a:cor_cancel", r.zsets.get("barrier:deadlines", {}))
@@ -285,7 +301,9 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cancelled["status"], "CANCELLED")
             self.assertTrue(await db.db_is_workflow_cancelled("tenant_a", "cor_cancel"))
             self.assertFalse(
-                await db.db_is_workflow_current("tenant_a", draft["trip_id"], "cor_cancel")
+                await db.db_is_workflow_current(
+                    "tenant_a", draft["trip_id"], "cor_cancel"
+                )
             )
         # Flight worker fences cancelled workflow before doing work
         flight_evt = CloudEvent(
@@ -331,13 +349,19 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(
-                trip_store_worker, "db_is_event_processed", AsyncMock(return_value=False)
+                trip_store_worker,
+                "db_is_event_processed",
+                AsyncMock(return_value=False),
             ),
             patch.object(
-                trip_store_worker, "db_is_workflow_cancelled", AsyncMock(return_value=False)
+                trip_store_worker,
+                "db_is_workflow_cancelled",
+                AsyncMock(return_value=False),
             ),
             patch.object(
-                trip_store_worker, "db_is_workflow_current", AsyncMock(return_value=False)
+                trip_store_worker,
+                "db_is_workflow_current",
+                AsyncMock(return_value=False),
             ),
             patch.object(
                 trip_store_worker, "db_mark_event_processed", AsyncMock()
@@ -353,7 +377,9 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         synthesis_worker.barrier_sm = bm
         with (
             patch.object(
-                synthesis_worker, "db_is_workflow_cancelled", AsyncMock(return_value=True)
+                synthesis_worker,
+                "db_is_workflow_cancelled",
+                AsyncMock(return_value=True),
             ),
             patch.object(
                 synthesis_worker.engine, "synthesize_plan", AsyncMock()
@@ -426,9 +452,11 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         mock_conn = MagicMock()
         mock_conn.cursor.return_value.__aenter__ = AsyncMock(return_value=mock_cur)
         mock_conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
+
         @asynccontextmanager
         async def _fake_admin_conn(**kwargs):
             yield mock_conn
+
         fake_redis = MagicMock()
         fake_redis.hget = AsyncMock(return_value=None)
         fake_redis.hgetall = AsyncMock(return_value={"hotel_results": "ok"})
@@ -437,14 +465,18 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
             return_value=("0-0", [("1-0", {"event": "{}"})], [])
         )
         with (
-            patch.object(trip_recovery, "init_db_pool", AsyncMock(return_value=object())),
+            patch.object(
+                trip_recovery, "init_db_pool", AsyncMock(return_value=object())
+            ),
             patch.object(trip_recovery, "get_admin_conn", _fake_admin_conn),
             patch.object(trip_recovery, "transition_trip", AsyncMock()) as mock_trans,
             patch.object(trip_recovery.event_bus, "client", fake_redis),
         ):
             count = await trip_recovery.reconcile_stale_workflows()
             self.assertEqual(count, 3)
-            statuses = [call.kwargs.get("new_status") for call in mock_trans.call_args_list]
+            statuses = [
+                call.kwargs.get("new_status") for call in mock_trans.call_args_list
+            ]
             self.assertIn("CANCELLED", statuses)
             self.assertIn("PARTIAL", statuses)
             reclaimed = await trip_recovery.recover_pending_stream_entries()
@@ -495,10 +527,10 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         mock_redis.xadd = AsyncMock(return_value="3-0")
         mock_redis.xdel = AsyncMock(return_value=1)
         mock_redis.close = AsyncMock()
-        
+
         if dlq_replay.aioredis is None:
             dlq_replay.aioredis = MagicMock()
-            
+
         with (
             patch.object(dlq_replay.aioredis, "from_url", return_value=mock_redis),
             patch.object(

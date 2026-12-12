@@ -3,6 +3,7 @@ Scans for stale QUEUED/RUNNING workflow attempts, reconciles DB execution state
 against Redis scatter-gather barriers, recovers pending consumer stream entries via XAUTOCLAIM,
 and transitions timed-out attempts to FAILED or PARTIAL.
 """
+
 import asyncio
 import json
 import logging
@@ -11,7 +12,9 @@ import signal
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+
 from aiohttp import web
+
 from services.common.db import (
     db_health_check,
     get_admin_conn,
@@ -21,6 +24,7 @@ from services.common.db import (
 from services.common.event_bus import EventBus
 from services.common.telemetry import configure_structured_logging, setup_telemetry
 from services.core.config import get_settings
+
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.trip_store_recovery")
 REDIS_URL = get_settings().redis.url
@@ -46,6 +50,8 @@ STREAMS_AND_GROUPS = [
     ("stream:travel:requirements:completed", "cg-synthesis-service"),
     ("stream:travel:synthesis:completed", "cg-trip-store"),
 ]
+
+
 async def reconcile_stale_workflows() -> int:
     """Scans PostgreSQL trip_workflow_attempts for RUNNING or QUEUED attempts
     where last_heartbeat_at / started_at is older than stale_workflow_seconds (default 60s)
@@ -317,6 +323,7 @@ async def reconcile_stale_workflows() -> int:
                     from services.synthesis_service.barrier import (
                         BarrierStateMachine,
                     )
+
                     barrier_sm = BarrierStateMachine(event_bus.client)
                     await barrier_sm.try_claim_synthesis(
                         correlation_id, force_partial=True, tenant_id=tenant_id
@@ -394,6 +401,8 @@ async def reconcile_stale_workflows() -> int:
                             )
                     reconciled_count += 1
     return reconciled_count
+
+
 async def recover_pending_stream_entries() -> int:
     """Consumer pending-entry recovery using XPENDING / XAUTOCLAIM across all worker streams & groups (Gap G / Section 6.8).
     Reclaims stuck messages in consumer groups that were not acknowledged after worker pod crash.
@@ -430,6 +439,8 @@ async def recover_pending_stream_entries() -> int:
         ) as exc:
             logger.debug(f"XAUTOCLAIM scan on {stream_name}/{group_name}: {exc}")
     return reclaimed_total
+
+
 async def recovery_loop() -> None:
     logger.info("Stale workflow reconciler & consumer recovery loop started.")
     while not stop_event.is_set():
@@ -450,8 +461,12 @@ async def recovery_loop() -> None:
         ) as exc:
             logger.error(f"Error in recovery loop: {exc}")
         await asyncio.sleep(15.0)
+
+
 async def handle_liveness(request: web.Request) -> web.Response:
     return web.json_response({"status": "UP", "service": "trip-store-recovery"})
+
+
 async def handle_readiness(request: web.Request) -> web.Response:
     db_ok = await db_health_check(service_name="trip_store")
     redis_ok = await event_bus.health_check()
@@ -465,12 +480,16 @@ async def handle_readiness(request: web.Request) -> web.Response:
             {"status": "UNHEALTHY", "database": db_ok, "redis": redis_ok}, status=503
         )
     return web.json_response({"status": "UNHEALTHY"}, status=503)
+
+
 async def main() -> None:
     await event_bus.connect()
     loop = asyncio.get_running_loop()
+
     def handle_shutdown() -> None:
         logger.info("SIGTERM/SIGINT received. Shutting down recovery worker...")
         stop_event.set()
+
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(sig, handle_shutdown)
@@ -491,5 +510,7 @@ async def main() -> None:
         rec_task.cancel()
         await event_bus.close()
         logger.info("Trip store recovery worker stopped.")
+
+
 if __name__ == "__main__":
     asyncio.run(main())

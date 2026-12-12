@@ -3,13 +3,16 @@ Flight Agent Worker: Stream subscriber and workflow orchestrator for Flight quer
 Processes 'stream:travel:planning:initiated' events, queries FlightProvider with AviationStack MCP,
 records provider provenance in PostgreSQL, and emits 'com.travelbrain.flights.completed.v1'.
 """
+
 import asyncio
 import hashlib
 import logging
 import os
 import signal
 from typing import Any
+
 from aiohttp import web
+
 from services.common.db import (
     db_health_check,
     db_is_event_processed,
@@ -31,6 +34,7 @@ from services.common.telemetry import (
 )
 from services.core.config import get_settings
 from services.flight_service.provider import FlightProvider
+
 setup_telemetry(service_name="flight-service")
 configure_structured_logging(service_name="flight-service")
 logger = logging.getLogger("travelbrain.flight_worker")
@@ -42,6 +46,8 @@ CONSUMER_NAME = f"flight-worker-{os.getpid()}"
 provider = FlightProvider()
 event_bus = EventBus()
 stop_event = asyncio.Event()
+
+
 async def handle_health_check(request: web.Request) -> web.Response:
     r = await provider.get_redis()
     redis_ok = False
@@ -69,6 +75,8 @@ async def handle_health_check(request: web.Request) -> web.Response:
             "database": "connected" if db_ok else "unavailable",
         }
     )
+
+
 async def start_health_server() -> None:
     app = web.Application()
     app.router.add_get("/health/live", lambda r: web.json_response({"status": "UP"}))
@@ -77,6 +85,8 @@ async def start_health_server() -> None:
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", 8081)
     await site.start()
+
+
 async def handle_planning_initiated(event: CloudEvent[dict[str, Any]]) -> None:
     data = event.data
     correlation_id = (
@@ -263,12 +273,16 @@ async def handle_planning_initiated(event: CloudEvent[dict[str, Any]]) -> None:
             await event_bus.publish(STREAM_OUT, out_event)
             if event.id:
                 await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+
+
 async def main() -> None:
     await init_db_pool(service_name="flight_service")
     await event_bus.connect()
     loop = asyncio.get_running_loop()
+
     def handle_shutdown() -> None:
         stop_event.set()
+
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(sig, handle_shutdown)
@@ -286,5 +300,7 @@ async def main() -> None:
     finally:
         await provider.close()
         await event_bus.close()
+
+
 if __name__ == "__main__":
     asyncio.run(main())
