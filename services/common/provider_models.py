@@ -123,8 +123,6 @@ class ActivitySearchRequest(BaseModel):
 # ============================================================================
 # Phase 5.3 Destination Research Domain Models (Step 15 & Step 16)
 # ============================================================================
-
-
 class SourceAuthority(str, Enum):
     OFFICIAL_GOVERNMENT = "OFFICIAL_GOVERNMENT"
     OFFICIAL_TOURISM = "OFFICIAL_TOURISM"
@@ -235,3 +233,69 @@ class SafetyAdvisory(BaseModel):
     publication_date: str | None = None
     effective_date: str | None = None
     confidence_explanation: str | None = None
+
+
+# ============================================================================
+# Phase 5.4 Activities & Attractions Domain Models (Step 17 & Step 18)
+# ============================================================================
+
+
+class ReservationRequirement(str, Enum):
+    RESERVATION_REQUIRED = "reservation_required"
+    RESERVATION_RECOMMENDED = "reservation_recommended"
+    WALK_IN_POSSIBLE = "walk_in_possible"
+    UNKNOWN = "unknown"
+
+
+class IndoorOutdoorClassification(str, Enum):
+    INDOOR = "indoor"
+    OUTDOOR = "outdoor"
+    MIXED = "mixed"
+    UNKNOWN = "unknown"
+
+
+class ActivityOpeningHours(BaseModel):
+    """Structured local-time opening intervals with holiday/closure notes (Step 18)."""
+
+    day_of_week: int | str
+    open_time: str
+    close_time: str
+    holiday_exceptions: str | None = None
+    closure_notes: str | None = None
+
+
+class ActivityTicketPrice(BaseModel):
+    """Structured ticket pricing entry with Decimal amount (Step 18)."""
+
+    amount: Decimal
+    currency: str = "USD"
+    age_group: str = "general"  # adult, child, senior, general
+    ticket_type: str | None = None
+    valid_for_date: str | None = None
+
+
+class ActivityEntity(BaseModel):
+    """Normalized activity and attraction entity model (Step 17 & Step 18)."""
+
+    activity_id: str
+    provider_id: str
+    external_id: str | None = None
+    place_id: str | None = None
+    title: str
+    category: str = "general"
+    description: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    local_timezone: str | None = None  # e.g. "Europe/Rome"
+    duration_minutes: int | None = None
+    opening_hours: list[ActivityOpeningHours] = Field(default_factory=list)
+    ticket_prices: list[ActivityTicketPrice] = Field(default_factory=list)
+    reservation_status: ReservationRequirement = ReservationRequirement.UNKNOWN
+    booking_url: str | None = None
+    family_suitable: bool | None = None
+    accessible: bool | None = None
+    indoor_outdoor: IndoorOutdoorClassification = IndoorOutdoorClassification.UNKNOWN
+    rating: float | None = None
+    review_count: int | None = None
+    provenance_refs: list[str] = Field(default_factory=list)
+    is_official: bool = False
