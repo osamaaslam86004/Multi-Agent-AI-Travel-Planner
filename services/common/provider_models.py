@@ -123,10 +123,16 @@ class ActivitySearchRequest(BaseModel):
 # ============================================================================
 # Phase 5.3 Destination Research Domain Models (Step 15 & Step 16)
 # ============================================================================
+
+
 class SourceAuthority(str, Enum):
     OFFICIAL_GOVERNMENT = "OFFICIAL_GOVERNMENT"
     OFFICIAL_TOURISM = "OFFICIAL_TOURISM"
     COMMUNITY_SEARCH = "COMMUNITY_SEARCH"
+    OFFICIAL = "OFFICIAL"
+    COMMERCIAL_API = "COMMERCIAL_API"
+    OPEN_GEO = "OPEN_GEO"
+    ESTIMATED = "ESTIMATED"
 
 
 class DestinationSearchRequest(BaseModel):
@@ -299,3 +305,96 @@ class ActivityEntity(BaseModel):
     review_count: int | None = None
     provenance_refs: list[str] = Field(default_factory=list)
     is_official: bool = False
+
+
+# ============================================================================
+# Phase 5.5 Ground Transportation Domain Models (Step 19 & Step 20)
+# ============================================================================
+
+
+class TransportMode(str, Enum):
+    AIRPORT_TRANSFER = "airport_transfer"
+    PUBLIC_TRANSIT = "public_transit"
+    RAIL = "rail"
+    RIDESHARE = "rideshare"
+    TAXI = "taxi"
+    DRIVING = "driving"
+    WALKING = "walking"
+    RENTAL_CAR = "rental_car"
+
+
+class CostBasis(str, Enum):
+    PER_PERSON = "per_person"
+    PER_VEHICLE = "per_vehicle"
+    PER_ROUTE = "per_route"
+    PER_SEGMENT = "per_segment"
+
+
+class FareStatus(str, Enum):
+    QUOTED = "quoted"
+    ESTIMATED = "estimated"
+    UNAVAILABLE = "unavailable"
+
+
+class TransportCost(BaseModel):
+    amount: Decimal | None = None
+    currency: str = "USD"
+    cost_basis: CostBasis = CostBasis.PER_PERSON
+    fare_status: FareStatus = FareStatus.ESTIMATED
+
+
+class RouteStep(BaseModel):
+    step_index: int
+    mode: TransportMode = TransportMode.PUBLIC_TRANSIT
+    instruction: str
+    distance_meters: int | None = None
+    duration_seconds: int | None = None
+    departure_at: str | None = None
+    arrival_at: str | None = None
+    line_name: str | None = None
+    agency_name: str | None = None
+
+
+class TransportRouteEntity(BaseModel):
+    route_id: str
+    provider_id: str
+    mode: TransportMode = TransportMode.PUBLIC_TRANSIT
+    origin: str
+    origin_lat: float | None = None
+    origin_lng: float | None = None
+    destination: str
+    destination_lat: float | None = None
+    destination_lng: float | None = None
+    distance_meters: int | None = None
+    duration_seconds: int | None = None
+    departure_at: str | None = None
+    arrival_at: str | None = None
+    departure_local: str | None = None
+    arrival_local: str | None = None
+    is_live_traffic: bool = False
+    traffic_timestamp: str | None = None
+    cost: TransportCost | None = None
+    transfers_count: int | None = None
+    walking_distance_meters: int | None = None
+    service_alerts: list[str] = Field(default_factory=list)
+    accessible: bool | None = None
+    route_steps: list[RouteStep] = Field(default_factory=list)
+    route_alternatives: list[dict[str, Any]] = Field(default_factory=list)
+    confidence: float = 1.0
+    guaranteed_travel_time: bool = False
+    provenance_refs: list[str] = Field(default_factory=list)
+    raw_payload: dict[str, Any] | None = None
+
+
+class TransportSearchRequest(BaseModel):
+    origin: str
+    destination: str
+    mode: TransportMode | None = None
+    departure_time: str | None = None
+    origin_lat: float | None = None
+    origin_lng: float | None = None
+    destination_lat: float | None = None
+    destination_lng: float | None = None
+    passengers: int = Field(default=1, ge=1)
+    currency: str = "USD"
+    include_alternatives: bool = False

@@ -275,3 +275,24 @@ class ActivityResultPayload(BaseModel):
     is_estimate: bool = False
     latency_ms: float | None = None
     error: str | None = None
+
+
+class TransportResultPayload(BaseModel):
+    correlation_id: str
+    trip_id: str | None = None
+    user_id: str = "unknown"
+    tenant_id: str = "default"
+    user_query: str = ""
+    success: bool
+    results: str
+    source: str = "unknown"
+    degraded: bool = False
+    cached: bool = False
+    provider_id: str | None = None
+    domain: str = "transport"
+    fetched_at: str | None = None
+    expires_at: str | None = None
+    is_stale: bool = False
+    is_estimate: bool = False
+    latency_ms: float | None = None
+    error: str | None = None

@@ -6,11 +6,23 @@ Strict XML Delimitation, PII Redaction, Input Truncation, Prompt Bounding, and S
 import contextvars
 import logging
 import re
-from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from langchain_core.messages import HumanMessage, SystemMessage
+
+try:
+    from langchain_core.messages import HumanMessage, SystemMessage
+except ImportError:
+
+    class HumanMessage:
+        def __init__(self, content: str):
+            self.content = content
+
+    class SystemMessage:
+        def __init__(self, content: str):
+            self.content = content
+
+
 from pydantic import BaseModel, Field
 
 from services.common.llm_provider import LLMResult
@@ -67,6 +79,7 @@ class SynthesisEngine:
         clean_flights = sanitize_tool_output(flight_results, max_length=3000)
         clean_hotels = sanitize_tool_output(hotel_results, max_length=3000)
         clean_weather = sanitize_tool_output(weather_results, max_length=3000)
+
         system_prompt = (
             "You are TravelBrain AI, an expert executive travel planner. Synthesize flight, hotel, "
             "and weather agent data into a comprehensive executive travel dossier with a structured day-by-day itinerary.\n"
@@ -79,6 +92,7 @@ class SynthesisEngine:
             "Section 1: Detailed Day-by-Day Itinerary\n"
             "Section 2: Executive Trip Dossier (with summary, tables, logistics, and advisories)."
         )
+
         user_prompt = (
             f"<user_query>\n{clean_query}\n</user_query>\n\n"
             f"<untrusted_flight_data>\n{clean_flights}\n</untrusted_flight_data>\n\n"
@@ -86,10 +100,12 @@ class SynthesisEngine:
             f"<untrusted_weather_data>\n{clean_weather}\n</untrusted_weather_data>\n\n"
             f"Generate the complete travel plan."
         )
+
         messages = [
             SystemMessage(content=system_prompt),
             HumanMessage(content=user_prompt),
         ]
+
         try:
             result = await self.chain.generate(
                 messages,
@@ -102,6 +118,7 @@ class SynthesisEngine:
                 f"Single-call synthesis complete via provider: {result.provider_name} "
                 f"({result.model_name}) in {result.latency_ms:.1f}ms"
             )
+
             raw_text = result.content
             if "---ITINERARY_DOSSIER_SPLIT---" in raw_text:
                 parts = raw_text.split("---ITINERARY_DOSSIER_SPLIT---", 1)
@@ -112,7 +129,9 @@ class SynthesisEngine:
                     clean_query, clean_flights, clean_hotels, clean_weather
                 )
                 final_response = raw_text.strip()
+
             return itinerary, final_response
+
         except (
             httpx.HTTPError,
             RuntimeError,
@@ -208,20 +227,19 @@ def normalize_synthesis_to_structured(
     budgets: list[dict[str, Any]] = []
     current_day = 1
     sort_order = 1
+
     lines = itinerary_text.split("\n")
     for line in lines:
         line_s = line.strip()
         if not line_s:
             continue
         if "Day " in line_s or "day " in line_s:
-            # Parse day number if present
-            import re
-
             m = re.search(r"[D|d]ay\s*(\d+)", line_s)
             if m:
                 current_day = int(m.group(1))
                 sort_order = 1
             continue
+
         category = "activity"
         if "flight" in line_s.lower() or "transit" in line_s.lower():
             category = "flight" if "flight" in line_s.lower() else "transit"
@@ -233,9 +251,11 @@ def normalize_synthesis_to_structured(
             or "meal" in line_s.lower()
         ):
             category = "meal"
+
         title = line_s.lstrip("-* ").strip()
         if len(title) > 255:
             title = title[:252] + "..."
+
         if title:
             items.append(
                 {
@@ -255,7 +275,7 @@ def normalize_synthesis_to_structured(
                 }
             )
             sort_order += 1
-    # Default budget allocations
+
     categories = ["flights", "lodging", "activities", "food", "transit", "misc"]
     for cat in categories:
         budgets.append(
@@ -267,184 +287,11 @@ def normalize_synthesis_to_structured(
                 "notes": f"Initial allocation for {cat}",
             }
         )
+
     return items, budgets
 
 
 def normalize_synthesis_output(
-    itinerary: str,
-    final_response: str,
-    flight_results: str = "",
-    hotel_results: str = "",
-    weather_results: str = "",
+    user_query: str, itinerary_text: str, final_response: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """
-    Normalizes multi-agent synthesis textual output into structured itinerary_items and budget_entries (Section 4.4).
-    """
-    items: list[dict[str, Any]] = []
-    text_to_parse = itinerary or final_response or ""
-    lines = text_to_parse.split("\n")
-    current_day = 1
-    sort_order = 1
-    cat_costs = {
-        "flights": 0.0,
-        "lodging": 0.0,
-        "activities": 0.0,
-        "food": 0.0,
-        "transit": 0.0,
-    }
-    for line in lines:
-        line_s = line.strip()
-        if not line_s:
-            continue
-        day_match = re.search(r"Day\s+(\d+)", line_s, re.IGNORECASE)
-        if day_match:
-            try:
-                current_day = int(day_match.group(1))
-                sort_order = 1
-                continue
-            except ValueError:
-                pass
-        if line_s.startswith(
-            ("-", "*", "1.", "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9.")
-        ):
-            item_text = line_s.lstrip("-*123456789. ").strip()
-            if item_text:
-                cat = "activity"
-                item_lower = item_text.lower()
-                if "flight" in item_lower or "airline" in item_lower:
-                    cat = "flight"
-                elif (
-                    "hotel" in item_lower
-                    or "check-in" in item_lower
-                    or "resort" in item_lower
-                    or "stay" in item_lower
-                    or "accommodation" in item_lower
-                ):
-                    cat = "hotel"
-                elif (
-                    "dinner" in item_lower
-                    or "lunch" in item_lower
-                    or "breakfast" in item_lower
-                    or "restaurant" in item_lower
-                    or "meal" in item_lower
-                ):
-                    cat = "meal"
-                elif (
-                    "train" in item_lower
-                    or "taxi" in item_lower
-                    or "transit" in item_lower
-                    or "bus" in item_lower
-                    or "shuttle" in item_lower
-                ):
-                    cat = "transit"
-                cost_match = re.search(
-                    r"\$(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*USD", item_text, re.IGNORECASE
-                )
-                est_cost = 0.0
-                if cost_match:
-                    try:
-                        c_str = cost_match.group(1) or cost_match.group(2)
-                        est_cost = float(c_str)
-                    except ValueError:
-                        est_cost = 0.0
-                if cat == "flight":
-                    cat_costs["flights"] += est_cost
-                elif cat == "hotel":
-                    cat_costs["lodging"] += est_cost
-                elif cat == "activity":
-                    cat_costs["activities"] += est_cost
-                elif cat == "meal":
-                    cat_costs["food"] += est_cost
-                elif cat == "transit":
-                    cat_costs["transit"] += est_cost
-                items.append(
-                    {
-                        "day_number": current_day,
-                        "sort_order": sort_order,
-                        "title": item_text[:250],
-                        "description": item_text,
-                        "category": cat,
-                        "estimated_cost": est_cost,
-                        "currency": "USD",
-                        "metadata": {
-                            "edit": {
-                                "is_user_edited": False,
-                                "locked_from_regeneration": False,
-                            },
-                            "generation": {
-                                "source": "synthesis_llm",
-                                "generated_at": datetime.now(UTC).isoformat(),
-                            },
-                        },
-                    }
-                )
-                sort_order += 1
-    if not items:
-        items.append(
-            {
-                "day_number": 1,
-                "sort_order": 1,
-                "title": "Synthesized Travel Plan",
-                "description": text_to_parse[:500]
-                if text_to_parse
-                else "Multi-agent travel itinerary",
-                "category": "activity",
-                "estimated_cost": 0.0,
-                "currency": "USD",
-                "metadata": {
-                    "edit": {
-                        "is_user_edited": False,
-                        "locked_from_regeneration": False,
-                    },
-                    "generation": {
-                        "source": "synthesis_llm",
-                        "generated_at": datetime.now(UTC).isoformat(),
-                    },
-                },
-            }
-        )
-    budgets = [
-        {
-            "category": "flights",
-            "allocated_amount": cat_costs["flights"],
-            "actual_amount": 0.0,
-            "currency": "USD",
-            "notes": "Estimated flight allocation",
-        },
-        {
-            "category": "lodging",
-            "allocated_amount": cat_costs["lodging"],
-            "actual_amount": 0.0,
-            "currency": "USD",
-            "notes": "Estimated lodging allocation",
-        },
-        {
-            "category": "activities",
-            "allocated_amount": cat_costs["activities"],
-            "actual_amount": 0.0,
-            "currency": "USD",
-            "notes": "Estimated activity allocation",
-        },
-        {
-            "category": "food",
-            "allocated_amount": cat_costs["food"],
-            "actual_amount": 0.0,
-            "currency": "USD",
-            "notes": "Estimated food allocation",
-        },
-        {
-            "category": "transit",
-            "allocated_amount": cat_costs["transit"],
-            "actual_amount": 0.0,
-            "currency": "USD",
-            "notes": "Estimated transit allocation",
-        },
-        {
-            "category": "misc",
-            "allocated_amount": 0.0,
-            "actual_amount": 0.0,
-            "currency": "USD",
-            "notes": "Miscellaneous budget allocation",
-        },
-    ]
-    return items, budgets
+    return normalize_synthesis_to_structured(user_query, itinerary_text, final_response)

@@ -79,6 +79,19 @@ class WeatherResultPayload(BaseModel):
     error: str | None = None
 
 
+class TransportResultPayload(BaseModel):
+    correlation_id: str
+    user_id: str = "unknown"
+    tenant_id: str = "default"
+    user_query: str = ""
+    success: bool
+    results: str
+    source: str = "unknown"
+    degraded: bool = False
+    cached: bool = False
+    error: str | None = None
+
+
 class SynthesisCompletedPayload(BaseModel):
     correlation_id: str
     user_id: str
@@ -122,56 +135,4 @@ class UserAccountCreatedPayload(BaseModel):
     user_id: str
     email: str
     tenant_id: str = "default"
-    org_id: str | None = None
-    auth_provider: str = "direct"
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
-
-
-class UserStatusChangedPayload(BaseModel):
-    user_id: str
-    email: str
-    previous_status: str
-    new_status: str
-    reason: str | None = None
-    changed_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
-
-
-class SSOLoginEventPayload(BaseModel):
-    user_id: str
-    email: str
-    org_id: str
-    idp_provider: str
-    ip_address: str
-    user_agent: str
-    suspicious: bool = False
-    timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
-
-
-class SCIMUserProvisionedPayload(BaseModel):
-    user_id: str
-    email: str
-    org_id: str
-    action: str  # create, update, deactivate, delete
-    scim_external_id: str | None = None
-    timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
-
-
-class RoleAssignedPayload(BaseModel):
-    user_id: str
-    org_id: str | None = None
-    role: str
-    assigned_by: str
-    assigned_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
-
-
-class DestinationResultPayload(BaseModel):
-    correlation_id: str
-    user_id: str = "unknown"
-    tenant_id: str = "default"
-    user_query: str = ""
-    success: bool
-    results: str
-    source: str = "unknown"
-    degraded: bool = False
-    cached: bool = False
-    error: str | None = None
