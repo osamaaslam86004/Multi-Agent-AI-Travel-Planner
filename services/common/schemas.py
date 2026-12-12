@@ -233,3 +233,24 @@ class SafetyRequirementsProvenance(BaseModel):
     valid_until: str | None = None
     is_official_source: bool = True
     disclaimer: str = "Official travel advisories and visa entry requirements change frequently. Verify with official embassy portals before travel."
+
+
+class DestinationResultPayload(BaseModel):
+    correlation_id: str
+    trip_id: str | None = None
+    user_id: str = "unknown"
+    tenant_id: str = "default"
+    user_query: str = ""
+    success: bool
+    results: str
+    source: str = "unknown"
+    degraded: bool = False
+    cached: bool = False
+    provider_id: str | None = None
+    domain: str = "destination"
+    fetched_at: str | None = None
+    expires_at: str | None = None
+    is_stale: bool = False
+    is_estimate: bool = False
+    latency_ms: float | None = None
+    error: str | None = None

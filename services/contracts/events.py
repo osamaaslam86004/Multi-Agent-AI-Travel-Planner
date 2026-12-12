@@ -162,3 +162,16 @@ class RoleAssignedPayload(BaseModel):
     role: str
     assigned_by: str
     assigned_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+
+
+class DestinationResultPayload(BaseModel):
+    correlation_id: str
+    user_id: str = "unknown"
+    tenant_id: str = "default"
+    user_query: str = ""
+    success: bool
+    results: str
+    source: str = "unknown"
+    degraded: bool = False
+    cached: bool = False
+    error: str | None = None

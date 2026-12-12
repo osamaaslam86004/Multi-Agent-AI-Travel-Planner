@@ -1,5 +1,7 @@
 """
-Flight Provider with AviationStack MCP, Redis Caching, Bounded Single-Flight Locking, and Resilience (P5-B02, P5-B04, P5-B06, P5-B07, P5-B08, P5-B09, P5-B14, P5-B15).
+Flight Provider with AviationStack MCP, Redis Caching, Bounded Single-Flight Locking,
+Resilience, Normalization, and Connection Risk Intelligence (Phase 5.1 Steps 9, 10, 11).
+Strictly uses AviationStack MCP server integration without REST client.
 """
 
 import asyncio
@@ -27,6 +29,13 @@ from services.common.providers.registry import global_provider_registry
 from services.common.resilience import CircuitBreaker, resilient_execute
 from services.common.schemas import ProviderResult
 from services.core.config import get_settings
+from services.flight_service.intelligence import (
+    assess_connection_risk,
+    rank_and_filter_flights,
+)
+from services.flight_service.normalizer import (
+    normalize_raw_flight_text,
+)
 
 logger = logging.getLogger("travelbrain.flight_service")
 
@@ -47,6 +56,8 @@ APPROVED_FLIGHT_TOOLS = {
 
 
 class FlightProvider:
+    """Flight Service Facade with AviationStack MCP Adapter, Normalization, and Intelligence."""
+
     def __init__(self, redis_url: str | None = None):
         self.redis_url = redis_url or os.getenv(
             "REDIS_CACHE_URL", os.getenv("REDIS_URL", "redis://localhost:6379/1")
@@ -130,6 +141,7 @@ class FlightProvider:
                         logger.debug("Ignoring MCP client close error: %s", exc)
                     break
             self._mcp_client = None
+
         if self._redis is not None:
             try:
                 await self._redis.close()
@@ -188,7 +200,7 @@ class FlightProvider:
                                 exp_dt = exp_dt.replace(tzinfo=UTC)
                             if datetime.now(UTC) > exp_dt:
                                 res.is_stale = True
-                        except Exception as _e:  # noqa: BLE001
+                        except Exception:  # noqa: BLE001
                             logger.debug("Suppressed exception in fallback handler")
                     return res
             except Exception as exc:  # noqa: BLE001
@@ -221,7 +233,7 @@ class FlightProvider:
                     destination or query,
                 )
                 return await self._fallback_flights(
-                    query, departure_city, destination, dates, tenant_id=tenant_id
+                    query, departure_city, destination, dates
                 )
 
             results: ProviderResult = await resilient_execute(
@@ -232,8 +244,28 @@ class FlightProvider:
                 departure_city=departure_city,
                 destination=destination,
                 dates=dates,
+            )
+
+            # Enrich structured_data with normalized FlightItineraryOffer & Intelligence
+            offers = normalize_raw_flight_text(
+                results.text,
+                provider_id=results.provider_id or "aviationstack_mcp",
                 tenant_id=tenant_id,
             )
+            ranked_offers, diag = rank_and_filter_flights(offers)
+            risk_assessments = [
+                assess_connection_risk(off).model_dump() for off in ranked_offers
+            ]
+
+            if results.structured_data is None:
+                results.structured_data = {}
+
+            results.structured_data["normalized_offers"] = [
+                off.model_dump() for off in ranked_offers
+            ]
+            results.structured_data["ranking_diagnostics"] = diag.model_dump()
+            results.structured_data["connection_risk_assessments"] = risk_assessments
+
             if redis and not results.degraded:
                 try:
                     now_utc = datetime.now(UTC)
@@ -242,10 +274,11 @@ class FlightProvider:
                         now_utc + timedelta(seconds=86400)
                     ).isoformat()
                     await redis.setex(
-                        cache_key, 86400, json.dumps(results.model_dump())
+                        cache_key, 86400, json.dumps(results.model_dump(), default=str)
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Flight cache write failed (%s): %s", cache_key, exc)
+
             return results
 
     async def _fetch_flights(
@@ -254,30 +287,8 @@ class FlightProvider:
         departure_city: str | None = None,
         destination: str | None = None,
         dates: str | None = None,
-        tenant_id: str = "default",
     ) -> ProviderResult:
         errors: list[str] = []
-        adapter = global_provider_registry.select_adapter(
-            "flight", "flight.search", tenant_id
-        )
-        if adapter:
-            try:
-                return await adapter.execute(
-                    query=query,
-                    departure_city=departure_city,
-                    destination=destination,
-                    dates=dates,
-                    tenant_id=tenant_id,
-                )
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"Adapter ({adapter.provider_id}): {exc}")
-                logger.warning(
-                    "Flight adapter '%s' failed for query '%s': %s",
-                    adapter.provider_id,
-                    query,
-                    exc,
-                )
-
         try:
             text = await flight_mcp_breaker.call(
                 self._fetch_aviationstack_mcp,
@@ -294,7 +305,7 @@ class FlightProvider:
                     schema_version="1.0",
                     domain="flight",
                     provider_id="aviationstack_mcp",
-                    provider_name="AviationStack MCP",
+                    provider_name="AviationStack MCP Provider",
                     fetched_at=now_utc.isoformat(),
                     expires_at=(now_utc + timedelta(seconds=86400)).isoformat(),
                     is_stale=False,
@@ -339,8 +350,6 @@ class FlightProvider:
         departure_city: str | None = None,
         destination: str | None = None,
         dates: str | None = None,
-        tenant_id: str = "default",
-        **kwargs: Any,
     ) -> ProviderResult:
         dep = departure_city or "origin"
         dest = destination or query

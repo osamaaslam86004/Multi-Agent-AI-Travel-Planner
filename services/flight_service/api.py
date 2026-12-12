@@ -1,17 +1,37 @@
-"""Flight Agent Service REST and Health Check API."""
+"""
+Flight Agent Service REST and Health Check API with Flight Intelligence Endpoints (Phase 5.1).
+"""
 
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, status
+from pydantic import BaseModel, Field
 
 from services.common.auth_middleware import AuthenticatedUser, get_current_user
 from services.common.db import db_health_check
 from services.core.config import get_settings
+from services.flight_service.intelligence import (
+    assess_connection_risk,
+    rank_and_filter_flights,
+)
+from services.flight_service.normalizer import (
+    normalize_raw_flight_text,
+)
 from services.flight_service.provider import FlightProvider
 
-app = FastAPI(title="Flight Agent Service", version="2.0.0")
+app = FastAPI(title="Flight Agent Service", version="2.1.0")
 provider = FlightProvider()
+
 CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
+
+
+class FlightSearchQueryRequest(BaseModel):
+    query: str
+    departure_city: str | None = None
+    destination: str | None = None
+    dates: str | None = None
+    passengers: int = Field(default=1, ge=1)
 
 
 @app.get("/health/live")
@@ -39,6 +59,44 @@ async def readiness():
 
 
 @app.get("/api/v1/flights/search")
-async def search(query: str, user: CurrentUser):
+async def search(
+    query: str,
+    user: CurrentUser,
+    departure_city: str | None = None,
+    destination: str | None = None,
+    dates: str | None = None,
+):
     """Authenticated direct REST query for flight data."""
-    return await provider.search_flights(query)
+    res = await provider.search_flights(
+        query=query,
+        departure_city=departure_city,
+        destination=destination,
+        dates=dates,
+        tenant_id=user.tenant_id if hasattr(user, "tenant_id") else "default",
+    )
+    return res.model_dump()
+
+
+@app.post("/api/v1/flights/intelligence/rank")
+async def rank_flights(
+    raw_text: str,
+    user: CurrentUser,
+    max_budget: Decimal | None = None,
+    direct_only: bool = False,
+):
+    """
+    Flight Intelligence ranking endpoint. Normalizes flight search results,
+    evaluates connection risks, and applies transparent preference ranking.
+    """
+    tenant = user.tenant_id if hasattr(user, "tenant_id") else "default"
+    offers = normalize_raw_flight_text(raw_text, tenant_id=tenant)
+    ranked, diag = rank_and_filter_flights(
+        offers, max_budget=max_budget, direct_only=direct_only
+    )
+    risks = [assess_connection_risk(off).model_dump() for off in ranked]
+
+    return {
+        "ranked_offers": [off.model_dump() for off in ranked],
+        "diagnostics": diag.model_dump(),
+        "connection_risk_assessments": risks,
+    }

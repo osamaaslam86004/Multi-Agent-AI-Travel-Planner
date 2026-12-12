@@ -2,6 +2,7 @@
 Tavily MCP Hotel Provider Adapter (Step 1 & Step 2).
 """
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from services.common.providers.base import BaseProviderAdapter
@@ -89,6 +90,7 @@ class TavilyMCPAdapter(BaseProviderAdapter):
         text = await self.provider.tavily_breaker.call(
             self.provider._fetch_tavily_hotels, location
         )
+        now_utc = datetime.now(UTC)
         return ProviderResult(
             text=text,
             source="tavily_mcp",
@@ -96,4 +98,8 @@ class TavilyMCPAdapter(BaseProviderAdapter):
             domain=self.domain,
             provider_id=self.provider_id,
             provider_name=self.provider_name,
+            fetched_at=now_utc.isoformat(),
+            expires_at=(now_utc + timedelta(seconds=43200)).isoformat(),
+            is_stale=False,
+            is_estimate=True,  # Discovery search snippets are estimated
         )

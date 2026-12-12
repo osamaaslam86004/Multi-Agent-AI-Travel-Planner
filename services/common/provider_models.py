@@ -1,10 +1,11 @@
 """
-Typed Domain Models for Provider Requests & Responses (Step 2).
+Typed Domain Models for Provider Requests & Responses (Step 2 & Phase 5 Expansion).
 Uses Decimal for currency, ISO-4217 currency codes, timezone-aware datetimes,
 normalized identifiers, and explicit nullable fields.
 """
 
 from decimal import Decimal
+from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -53,8 +54,24 @@ class FlightSearchRequest(BaseModel):
     currency: str = "USD"
 
 
+class AmenityCategory(str, Enum):
+    WIFI = "wifi"
+    PARKING = "parking"
+    POOL = "pool"
+    SPA = "spa"
+    GYM = "gym"
+    RESTAURANT = "restaurant"
+    AIR_CONDITIONING = "air_conditioning"
+    FAMILY = "family"
+    BUSINESS = "business"
+    ACCESSIBILITY = "accessibility"
+    PET_FRIENDLY = "pet_friendly"
+    BREAKFAST = "breakfast"
+    OTHER = "other"
+
+
 class HotelOffer(BaseModel):
-    """Normalized hotel offer response model (Step 2)."""
+    """Normalized hotel offer response model (Step 2 - legacy compatible)."""
 
     hotel_id: str
     hotel_name: str
@@ -101,3 +118,120 @@ class ActivitySearchRequest(BaseModel):
     category: str | None = None
     max_price: Decimal | None = None
     currency: str = "USD"
+
+
+# ============================================================================
+# Phase 5.3 Destination Research Domain Models (Step 15 & Step 16)
+# ============================================================================
+
+
+class SourceAuthority(str, Enum):
+    OFFICIAL_GOVERNMENT = "OFFICIAL_GOVERNMENT"
+    OFFICIAL_TOURISM = "OFFICIAL_TOURISM"
+    COMMUNITY_SEARCH = "COMMUNITY_SEARCH"
+
+
+class DestinationSearchRequest(BaseModel):
+    """Normalized destination research request DTO (Step 15)."""
+
+    destination: str
+    categories: list[str] | None = None
+    include_events: bool = True
+    include_safety: bool = True
+    include_neighborhoods: bool = True
+    currency: str = "USD"
+
+
+class DestinationOverview(BaseModel):
+    """Geographic context and general overview model (Step 15)."""
+
+    destination_id: str
+    place_name: str
+    country: str | None = None
+    geographic_context: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    overview_text: str
+    best_time_to_visit: str | None = None
+
+
+class AttractionEntity(BaseModel):
+    """Normalized attraction and local experience entity (Step 15 & 16)."""
+
+    attraction_id: str
+    name: str
+    category: str = "general"
+    latitude: float | None = None
+    longitude: float | None = None
+    description: str
+    opening_hours: str | None = None
+    est_visit_duration_hours: float | None = None
+    admission_fee: Money | None = None
+    is_official: bool = False
+    source_reference: str | None = None
+
+
+class CulturalGuidance(BaseModel):
+    """Cultural recommendations, etiquette, dress codes, and seasonal tips (Step 15)."""
+
+    etiquette_tips: list[str] = Field(default_factory=list)
+    dress_code: str | None = None
+    tipping_customs: str | None = None
+    seasonal_considerations: str | None = None
+    language_notes: str | None = None
+
+
+class TransitOverview(BaseModel):
+    """Local transit, public transportation, and airport connection overview (Step 15)."""
+
+    transit_summary: str
+    available_modes: list[str] = Field(default_factory=list)
+    ticketing_info: str | None = None
+    airport_connection_overview: str | None = None
+
+
+class NeighborhoodInfo(BaseModel):
+    """Neighborhood and popular area recommendations (Step 15)."""
+
+    neighborhood_id: str
+    name: str
+    vibe: str = "general"
+    best_for: list[str] = Field(default_factory=list)
+    description: str
+    safety_rating: str | None = None
+
+
+class LocalEvent(BaseModel):
+    """Structured local event with date/time and source reference (Step 15)."""
+
+    event_id: str
+    title: str
+    category: str | None = None
+    start_time: str | None = None
+    end_time: str | None = None
+    venue: str | None = None
+    description: str | None = None
+    source_url: str | None = None
+
+
+class TouristCaution(BaseModel):
+    """Evidence-based tourist cautions (phrased as cautions, not absolute labels) (Step 15)."""
+
+    caution_id: str
+    topic: str
+    caution_text: str
+    evidence: str
+    source_reference: str | None = None
+
+
+class SafetyAdvisory(BaseModel):
+    """Destination-specific safety context with authority and freshness (Step 15 & 16)."""
+
+    safety_level: str = "UNKNOWN"
+    jurisdiction: str = "Government Travel Advisory"
+    scope: str = "nationwide"
+    advisory_text: str
+    source_authority: SourceAuthority = SourceAuthority.COMMUNITY_SEARCH
+    publication_date: str | None = None
+    effective_date: str | None = None
+    confidence_explanation: str | None = None

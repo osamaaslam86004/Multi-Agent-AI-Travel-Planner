@@ -1,5 +1,6 @@
 """
 Hotel Provider with 3-Tier Fallback Architecture, Bounded Locking, and Freshness Contracts (P5-B05, P5-B06, P5-B07, P5-B08, P5-B09, P5-B14, P5-B15).
+Updated for Phase 5.2 Hotel Agent Expansion (Step 12, Step 13, Step 14).
 """
 
 import asyncio
@@ -15,11 +16,13 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
+
 MultiServerMCPClient: Any
 try:
     from langchain_mcp_adapters.client import MultiServerMCPClient
 except ImportError:
     MultiServerMCPClient = None
+
 from services.common.locks import BoundedLockManager
 from services.common.providers.registry import global_provider_registry
 from services.common.resilience import CircuitBreaker
@@ -27,9 +30,17 @@ from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.hotel_service")
+
 tavily_breaker = CircuitBreaker("TavilyHotelBreaker", fail_max=3, reset_timeout=30.0)
 mcp_breaker = CircuitBreaker("DuckDuckGoMCPBreaker", fail_max=3, reset_timeout=20.0)
-APPROVED_HOTEL_TOOLS = {"duckduckgo_search", "ddg_search", "search", "web_search"}
+
+APPROVED_HOTEL_TOOLS = {
+    "duckduckgo_search",
+    "ddg_search",
+    "search",
+    "web_search",
+    "tavily_search",
+}
 
 
 class HotelProvider:
@@ -39,6 +50,7 @@ class HotelProvider:
         )
         self._redis: Any = None
         self._mcp_client: Any = None
+        self._tavily_mcp_client: Any = None
         self.lock_manager = BoundedLockManager(max_locks=1000)
         self.tavily_breaker = tavily_breaker
         self.mcp_breaker = mcp_breaker
@@ -51,6 +63,15 @@ class HotelProvider:
         except Exception as exc:  # noqa: BLE001
             logger.debug("Settings hotel_mcp_command not found: %s", exc)
         return os.getenv("DUCKDUCKGO_MCP_COMMAND", "duckduckgo-mcp")
+
+    def _resolve_tavily_command(self) -> str:
+        try:
+            cmd = getattr(get_settings().mcp, "tavily_mcp_command", None)
+            if cmd:
+                return cmd
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Settings tavily_mcp_command error: %s", exc)
+        return os.getenv("TAVILY_MCP_COMMAND", "tavily-mcp")
 
     def _resolve_timeout(self) -> float:
         try:
@@ -93,18 +114,39 @@ class HotelProvider:
             self._mcp_client = MultiServerMCPClient(cast(Any, server_config))
         return self._mcp_client
 
+    async def get_tavily_mcp_client(self) -> Any:
+        if self._tavily_mcp_client is None:
+            if MultiServerMCPClient is None:
+                raise RuntimeError("langchain_mcp_adapters library not installed")
+            cmd = self._resolve_tavily_command()
+            args_env = os.getenv("TAVILY_MCP_ARGS", "")
+            args = args_env.split() if args_env else []
+            server_config = {
+                "tavily": {
+                    "command": cmd,
+                    "args": args,
+                    "transport": "stdio",
+                    "env": {"TAVILY_API_KEY": os.getenv("TAVILY_API_KEY", "")},
+                }
+            }
+            self._tavily_mcp_client = MultiServerMCPClient(cast(Any, server_config))
+        return self._tavily_mcp_client
+
     async def close(self) -> None:
-        if self._mcp_client is not None:
-            for method in ("close", "aclose"):
-                if hasattr(self._mcp_client, method):
-                    try:
-                        res = getattr(self._mcp_client, method)()
-                        if asyncio.iscoroutine(res):
-                            await res
-                    except Exception as exc:  # noqa: BLE001
-                        logger.debug("Ignoring MCP client close error: %s", exc)
-                    break
-            self._mcp_client = None
+        for client_attr in ("_mcp_client", "_tavily_mcp_client"):
+            client = getattr(self, client_attr, None)
+            if client is not None:
+                for method in ("close", "aclose"):
+                    if hasattr(client, method):
+                        try:
+                            res = getattr(client, method)()
+                            if asyncio.iscoroutine(res):
+                                await res
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("Ignoring MCP client close error: %s", exc)
+                        break
+                setattr(self, client_attr, None)
+
         if self._redis is not None:
             try:
                 await self._redis.close()
@@ -140,6 +182,7 @@ class HotelProvider:
             r = await self.get_redis()
         except Exception as exc:  # noqa: BLE001
             logger.warning("Hotel Redis access failed: %s", exc)
+
         if r:
             try:
                 cached_data = await r.get(cache_key)
@@ -161,6 +204,7 @@ class HotelProvider:
                     return res
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Hotel cache read failed (%s): %s", cache_key, exc)
+
         async with self.lock_manager.lock(cache_key):
             if r:
                 try:
@@ -180,6 +224,7 @@ class HotelProvider:
                     logger.warning(
                         "Hotel cache re-read failed (%s): %s", cache_key, exc
                     )
+
             results = await self._execute_tiered_search(target_location, tenant_id)
             if r and not results.degraded:
                 try:
@@ -210,6 +255,7 @@ class HotelProvider:
                     target_location,
                     exc,
                 )
+
         adapter_ddg = global_provider_registry.select_adapter(
             "hotel", "hotel.fallback_search", tenant_id
         )
@@ -224,12 +270,29 @@ class HotelProvider:
                     target_location,
                     exc,
                 )
+
         return self._fallback_hotels(target_location)
 
     async def _fetch_tavily_hotels(self, location: str) -> str:
-        raise RuntimeError(
-            "Tavily API direct call deprecated in favor of TavilyMCPAdapter"
-        )
+        search_query = f"Recommended hotels accommodations rates in {location}"
+        timeout = self._resolve_timeout()
+        async with asyncio.timeout(timeout):
+            client = await self.get_tavily_mcp_client()
+            tools = await client.get_tools()
+            if not tools:
+                raise RuntimeError("No tools discovered from Tavily MCP server")
+            matching = [
+                t
+                for t in tools
+                if getattr(t, "name", "").lower() in APPROVED_HOTEL_TOOLS
+            ]
+            if not matching:
+                raise RuntimeError(
+                    "No approved Tavily hotel search tool found in allowlist"
+                )
+            search_tool = matching[0]
+            raw_res = await search_tool.ainvoke({"query": search_query})
+            return str(raw_res).strip()
 
     async def _fetch_duckduckgo_mcp(self, location: str) -> str:
         search_query = f"Best recommended hotels accommodations in {location}"
