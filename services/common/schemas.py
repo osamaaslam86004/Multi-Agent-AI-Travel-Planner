@@ -1,11 +1,9 @@
 """
 Shared CloudEvents schemas and Pydantic models for inter-service communication.
 """
-
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Generic, Literal, TypeVar
-
 from pydantic import BaseModel, Field
 
 T = TypeVar("T")
@@ -13,7 +11,6 @@ T = TypeVar("T")
 
 class CloudEvent(BaseModel, Generic[T]):
     """CloudEvents v1.0 specification compliant envelope."""
-
     specversion: str = "1.0"
     id: str = Field(default_factory=lambda: f"evt_{uuid.uuid4().hex}")
     source: str
@@ -28,7 +25,6 @@ class CloudEvent(BaseModel, Generic[T]):
 
 class ProviderResult(BaseModel):
     """Explicit result returned by domain providers indicating source, degradation, and provenance metadata."""
-
     text: str
     source: str = "unknown"
     degraded: bool = False
@@ -63,6 +59,12 @@ class PlanningInitiatedPayload(BaseModel):
     target_day: int | None = None
     target_section: str | None = None
     requested_domains: list[str] | None = None
+    requested_capabilities: list[str] | None = None
+    locale: str | None = "en-US"
+    currency: str | None = "USD"
+    domain_preferences: dict[str, Any] | None = None
+    origin_nationality: str | None = None
+    transit_country: str | None = None
     preserve_user_edits: bool = True
     expected_version_number: int | None = None
     idempotency_key: str | None = None
@@ -72,6 +74,7 @@ class PlanningInitiatedPayload(BaseModel):
 class FlightResultPayload(BaseModel):
     correlation_id: str
     trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -81,6 +84,11 @@ class FlightResultPayload(BaseModel):
     degraded: bool = False
     cached: bool = False
     provider_id: str | None = None
+    provider_metadata: dict[str, Any] | None = None
+    structured_data: dict[str, Any] | None = None
+    raw_payload: dict[str, Any] | None = None
+    quality_score: float = 1.0
+    payload_hash: str | None = None
     domain: str = "flight"
     fetched_at: str | None = None
     expires_at: str | None = None
@@ -93,6 +101,7 @@ class FlightResultPayload(BaseModel):
 class HotelResultPayload(BaseModel):
     correlation_id: str
     trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -102,6 +111,11 @@ class HotelResultPayload(BaseModel):
     degraded: bool = False
     cached: bool = False
     provider_id: str | None = None
+    provider_metadata: dict[str, Any] | None = None
+    structured_data: dict[str, Any] | None = None
+    raw_payload: dict[str, Any] | None = None
+    quality_score: float = 1.0
+    payload_hash: str | None = None
     domain: str = "hotel"
     fetched_at: str | None = None
     expires_at: str | None = None
@@ -114,6 +128,7 @@ class HotelResultPayload(BaseModel):
 class WeatherResultPayload(BaseModel):
     correlation_id: str
     trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -123,6 +138,11 @@ class WeatherResultPayload(BaseModel):
     degraded: bool = False
     cached: bool = False
     provider_id: str | None = None
+    provider_metadata: dict[str, Any] | None = None
+    structured_data: dict[str, Any] | None = None
+    raw_payload: dict[str, Any] | None = None
+    quality_score: float = 1.0
+    payload_hash: str | None = None
     domain: str = "weather"
     fetched_at: str | None = None
     expires_at: str | None = None
@@ -137,14 +157,23 @@ class SynthesisCompletedPayload(BaseModel):
     user_id: str
     tenant_id: str = "default"
     user_query: str
-    flight_results: str
-    hotel_results: str
-    weather_results: str
+    flight_results: str = ""
+    hotel_results: str = ""
+    weather_results: str = ""
+    destination_results: str = ""
+    activities_results: str = ""
+    transport_results: str = ""
+    requirements_results: str = ""
     itinerary: str
     final_response: str
     flight_degraded: bool = False
     hotel_degraded: bool = False
     weather_degraded: bool = False
+    destination_degraded: bool = False
+    activities_degraded: bool = False
+    transport_degraded: bool = False
+    requirements_degraded: bool = False
+    conflict_warnings: list[str] = Field(default_factory=list)
     workflow_mode: str = "full"
     trip_id: str | None = None
     mode: str = "full"
@@ -192,7 +221,6 @@ class PlanningCancelledPayload(BaseModel):
 
 class AgentInputSnapshot(BaseModel):
     """Read-only agent input snapshot DTO decoupling trip lifecycle internals from provider adapters (P5-H05)."""
-
     trip_id: str
     correlation_id: str
     tenant_id: str = "default"
@@ -210,7 +238,6 @@ class AgentInputSnapshot(BaseModel):
 
 class IntelligenceEvidence(BaseModel):
     """Evidence, provenance, and time semantics for travel intelligence data (P5-H08)."""
-
     evidence_type: str = "official_advisory"
     source_authority: str = "government_agency"
     jurisdiction: str | None = None
@@ -225,7 +252,6 @@ class IntelligenceEvidence(BaseModel):
 
 class SafetyRequirementsProvenance(BaseModel):
     """Provenance and time semantics for safety, visa, and requirements data (P5-H08)."""
-
     source_name: str
     source_url: str | None = None
     jurisdiction: str | None = None
@@ -238,6 +264,7 @@ class SafetyRequirementsProvenance(BaseModel):
 class DestinationResultPayload(BaseModel):
     correlation_id: str
     trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -247,6 +274,11 @@ class DestinationResultPayload(BaseModel):
     degraded: bool = False
     cached: bool = False
     provider_id: str | None = None
+    provider_metadata: dict[str, Any] | None = None
+    structured_data: dict[str, Any] | None = None
+    raw_payload: dict[str, Any] | None = None
+    quality_score: float = 1.0
+    payload_hash: str | None = None
     domain: str = "destination"
     fetched_at: str | None = None
     expires_at: str | None = None
@@ -259,6 +291,7 @@ class DestinationResultPayload(BaseModel):
 class ActivityResultPayload(BaseModel):
     correlation_id: str
     trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -268,6 +301,11 @@ class ActivityResultPayload(BaseModel):
     degraded: bool = False
     cached: bool = False
     provider_id: str | None = None
+    provider_metadata: dict[str, Any] | None = None
+    structured_data: dict[str, Any] | None = None
+    raw_payload: dict[str, Any] | None = None
+    quality_score: float = 1.0
+    payload_hash: str | None = None
     domain: str = "activities"
     fetched_at: str | None = None
     expires_at: str | None = None
@@ -280,6 +318,7 @@ class ActivityResultPayload(BaseModel):
 class TransportResultPayload(BaseModel):
     correlation_id: str
     trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -289,6 +328,11 @@ class TransportResultPayload(BaseModel):
     degraded: bool = False
     cached: bool = False
     provider_id: str | None = None
+    provider_metadata: dict[str, Any] | None = None
+    structured_data: dict[str, Any] | None = None
+    raw_payload: dict[str, Any] | None = None
+    quality_score: float = 1.0
+    payload_hash: str | None = None
     domain: str = "transport"
     fetched_at: str | None = None
     expires_at: str | None = None
@@ -301,6 +345,7 @@ class TransportResultPayload(BaseModel):
 class RequirementsResultPayload(BaseModel):
     correlation_id: str
     trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -310,6 +355,11 @@ class RequirementsResultPayload(BaseModel):
     degraded: bool = False
     cached: bool = False
     provider_id: str | None = None
+    provider_metadata: dict[str, Any] | None = None
+    structured_data: dict[str, Any] | None = None
+    raw_payload: dict[str, Any] | None = None
+    quality_score: float = 1.0
+    payload_hash: str | None = None
     domain: str = "requirements"
     fetched_at: str | None = None
     expires_at: str | None = None

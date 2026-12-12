@@ -1,10 +1,8 @@
 """
 Version 2 REST API Transport Schemas for Phase 4 Lifecycle & Itinerary Management.
 """
-
 from datetime import date, datetime
 from typing import Any, Literal
-
 from pydantic import BaseModel, ConfigDict, Field
 
 TripStatus = Literal[
@@ -52,7 +50,16 @@ class TripPlanRequestV2(BaseModel):
     target_day: int | None = Field(default=None, ge=1)
     target_section: (
         Literal[
-            "flight", "hotel", "weather", "activities", "meals", "transit", "budget"
+            "flight",
+            "hotel",
+            "weather",
+            "destination",
+            "activities",
+            "meals",
+            "transit",
+            "transport",
+            "requirements",
+            "budget",
         ]
         | None
     ) = None
@@ -60,11 +67,29 @@ class TripPlanRequestV2(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=128)
 
 
-RetryDomain = Literal["flight", "hotel", "weather", "synthesis"]
+RetryDomain = Literal[
+    "flight",
+    "hotel",
+    "weather",
+    "destination",
+    "activities",
+    "transport",
+    "requirements",
+    "synthesis",
+]
 
 
 def _default_retry_domains() -> list[RetryDomain]:
-    return ["flight", "hotel", "weather", "synthesis"]
+    return [
+        "flight",
+        "hotel",
+        "weather",
+        "destination",
+        "activities",
+        "transport",
+        "requirements",
+        "synthesis",
+    ]
 
 
 class TripRetryRequest(BaseModel):
@@ -185,50 +210,3 @@ class TripResponseV2(BaseModel):
     itinerary_items: list[dict[str, Any]] = Field(default_factory=list)
     budget_entries: list[dict[str, Any]] = Field(default_factory=list)
     collaborators: list[dict[str, Any]] = Field(default_factory=list)
-    providers_degraded: dict[str, bool] = Field(default_factory=dict)
-    lock_version: int = 1
-    created_at: str
-    updated_at: str | None = None
-
-
-class TripSummary(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    trip_id: str
-    tenant_id: str
-    user_id: str
-    correlation_id: str
-    status: TripStatus
-    title: str | None = None
-    destination: str | None = None
-    departure_city: str | None = None
-    start_date: date | str | None = None
-    end_date: date | str | None = None
-    currency: str = "USD"
-    planning_attempt_count: int = 0
-    lock_version: int = 1
-    created_at: datetime | str
-    updated_at: datetime | str | None = None
-
-
-class TripDetail(TripSummary):
-    user_query: str = ""
-    flight_results: str | None = None
-    hotel_results: str | None = None
-    weather_results: str | None = None
-    itinerary: str | None = None  # legacy compatibility projection
-    final_response: str | None = None  # legacy compatibility projection
-    itinerary_items: list[dict[str, Any]] = Field(default_factory=list)
-    budget_entries: list[dict[str, Any]] = Field(default_factory=list)
-    collaborators: list[dict[str, Any]] = Field(default_factory=list)
-    provider_provenance: list[dict[str, Any]] = Field(default_factory=list)
-    providers_degraded: dict[str, bool] = Field(default_factory=dict)
-    current_version_number: int = 0
-    last_error_code: str | None = None
-    last_error_message: str | None = None
-
-
-class TripListResponse(BaseModel):
-    items: list[TripSummary] = Field(default_factory=list)
-    trips: list[dict[str, Any]] | None = None  # legacy compatibility key
-    next_cursor: str | None = None
-    total: int | None = None

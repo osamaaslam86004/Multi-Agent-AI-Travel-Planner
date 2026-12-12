@@ -1,15 +1,13 @@
-"""Synthesis & Itinerary Worker: Scatter-Gather Barrier Aggregator and LLM Orchestrator.
+"""Synthesis & Itinerary Worker: Scatter-Gather Barrier Aggregator and LLM Orchestrator across 7 Domains.
 Uses State Machine Barrier (GATHERING -> SYNTHESIZING -> DONE), Deadline ZSET with Janitor,
 Off-consume-loop bounded semaphore execution, single-call LLM synthesis, PII Redaction,
-Traceparent Context Propagation, Structured Logging, and Health Probes.
+Traceparent Context Propagation, Structured Logging, Conflict Detection, and Health Probes.
 """
-
 import asyncio
 import logging
 import os
 import signal
 from typing import Any
-
 from aiohttp import web
 
 try:
@@ -18,6 +16,7 @@ try:
     )
 except ImportError:
     TraceContextTextMapPropagator = None
+
 from services.common.db import (
     db_health_check,
     db_is_event_processed,
@@ -44,19 +43,27 @@ from services.core.config import get_settings
 from services.synthesis_service.barrier import BarrierStateMachine
 from services.synthesis_service.synthesizer import (
     SynthesisEngine,
+    detect_domain_conflicts,
     normalize_synthesis_output,
 )
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.synthesis_worker")
 REDIS_URL = get_settings().redis.url
+
 STREAM_FLIGHTS = "stream:travel:flights:completed"
 STREAM_HOTELS = "stream:travel:hotels:completed"
 STREAM_WEATHER = "stream:travel:weather:completed"
+STREAM_DESTINATIONS = "stream:travel:destinations:completed"
+STREAM_ACTIVITIES = "stream:travel:activities:completed"
+STREAM_TRANSPORT = "stream:travel:transport:completed"
+STREAM_REQUIREMENTS = "stream:travel:requirements:completed"
 STREAM_OUT = "stream:travel:synthesis:completed"
+
 CONSUMER_GROUP = "cg-synthesis-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"synthesis-worker-{HOSTNAME}-{os.getpid()}"
+
 setup_telemetry(service_name="synthesis-service")
 tracer = get_tracer("travelbrain.synthesis_worker")
 event_bus = EventBus(redis_url=REDIS_URL)
@@ -101,7 +108,8 @@ async def start_health_server() -> None:
     app.router.add_get("/health/ready", handle_readiness)
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", 8080)
+    port = int(os.getenv("PORT", "8080"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
     logger.info("Synthesis worker health probe server listening on port 8080")
 
@@ -130,6 +138,7 @@ async def execute_synthesis(
         tenant_id = raw_tenant_id.strip()
         set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
         logger.info(f"Executing off-loop synthesis for trip '{correlation_id}'")
+
         if data.get("status") == "CANCELLED" or await db_is_workflow_cancelled(
             tenant_id, correlation_id
         ):
@@ -137,17 +146,20 @@ async def execute_synthesis(
                 f"Workflow {correlation_id} cancelled; skipping synthesis execution."
             )
             return
+
         if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
             logger.warning(
                 f"Workflow {correlation_id} no longer current; skipping synthesis execution."
             )
             return
+
         await db_update_domain_attempt_state(
             tenant_id=tenant_id,
             correlation_id=correlation_id,
             domain="synthesis",
             status="RUNNING",
         )
+
         await event_bus.publish_progress(
             correlation_id,
             {
@@ -157,34 +169,68 @@ async def execute_synthesis(
             },
             tenant_id=tenant_id,
         )
+
         raw_query = data.get("user_query", "")
         user_id = data.get("user_id", "guest")
+
         raw_flights = data.get("flight_results", "")
         raw_hotels = data.get("hotel_results", "")
         raw_weather = data.get("weather_results", "")
+        raw_dest = data.get("destination_results", "")
+        raw_act = data.get("activities_results", "")
+        raw_trans = data.get("transport_results", "")
+        raw_req = data.get("requirements_results", "")
+
         flight_degraded = data.get("flight_degraded", "false").lower() == "true"
         hotel_degraded = data.get("hotel_degraded", "false").lower() == "true"
         weather_degraded = data.get("weather_degraded", "false").lower() == "true"
+        dest_degraded = data.get("destination_degraded", "false").lower() == "true"
+        act_degraded = data.get("activities_degraded", "false").lower() == "true"
+        trans_degraded = data.get("transport_degraded", "false").lower() == "true"
+        req_degraded = data.get("requirements_degraded", "false").lower() == "true"
+
         clean_query = redact_pii(raw_query)
         clean_flights = sanitize_tool_output(raw_flights, max_length=3000)
         clean_hotels = sanitize_tool_output(raw_hotels, max_length=3000)
         clean_weather = sanitize_tool_output(raw_weather, max_length=3000)
+        clean_dest = sanitize_tool_output(raw_dest, max_length=3000)
+        clean_act = sanitize_tool_output(raw_act, max_length=3000)
+        clean_trans = sanitize_tool_output(raw_trans, max_length=3000)
+        clean_req = sanitize_tool_output(raw_req, max_length=3000)
+
+        conflicts = detect_domain_conflicts(
+            clean_query,
+            clean_flights,
+            clean_hotels,
+            clean_weather,
+            clean_dest,
+            clean_act,
+            clean_trans,
+            clean_req,
+        )
+
         carrier = {"traceparent": traceparent} if traceparent else {}
         otel_ctx = (
             TraceContextTextMapPropagator().extract(carrier)
             if TraceContextTextMapPropagator is not None
             else None
         )
+
         synthesis_timeout = get_settings().workflow.synthesis_timeout_seconds
         with tracer.start_as_current_span("synthesis.execute", context=otel_ctx):
             async with asyncio.timeout(synthesis_timeout):
                 itinerary, final_response = await engine.synthesize_plan(
-                    clean_query,
-                    clean_flights,
-                    clean_hotels,
-                    clean_weather,
+                    user_query=clean_query,
+                    flight_results=clean_flights,
+                    hotel_results=clean_hotels,
+                    weather_results=clean_weather,
+                    destination_results=clean_dest,
+                    activities_results=clean_act,
+                    transport_results=clean_trans,
+                    requirements_results=clean_req,
                     tenant_id=tenant_id,
                 )
+
         workflow_mode = data.get("workflow_mode") or data.get("mode") or "full"
         target_day = (
             int(data["target_day"])
@@ -202,9 +248,11 @@ async def execute_synthesis(
             and str(data.get("expected_version_number")).isdigit()
             else None
         )
+
         gen_items, gen_budgets = normalize_synthesis_output(
-            itinerary, final_response, clean_flights, clean_hotels, clean_weather
+            clean_query, itinerary, final_response
         )
+
         out_payload = SynthesisCompletedPayload(
             correlation_id=correlation_id,
             user_id=user_id,
@@ -214,11 +262,20 @@ async def execute_synthesis(
             flight_results=clean_flights,
             hotel_results=clean_hotels,
             weather_results=clean_weather,
+            destination_results=clean_dest,
+            activities_results=clean_act,
+            transport_results=clean_trans,
+            requirements_results=clean_req,
             itinerary=itinerary,
             final_response=final_response,
             flight_degraded=flight_degraded,
             hotel_degraded=hotel_degraded,
             weather_degraded=weather_degraded,
+            destination_degraded=dest_degraded,
+            activities_degraded=act_degraded,
+            transport_degraded=trans_degraded,
+            requirements_degraded=req_degraded,
+            conflict_warnings=conflicts,
             workflow_mode=workflow_mode,
             mode=workflow_mode,
             target_day=target_day,
@@ -229,6 +286,7 @@ async def execute_synthesis(
             budget_entries=gen_budgets,
             llm_calls=1,
         )
+
         out_event = CloudEvent[SynthesisCompletedPayload](
             id=f"{correlation_id}:synthesis:{expected_version if expected_version is not None else 'base'}",
             source="/services/synthesis-service",
@@ -237,16 +295,19 @@ async def execute_synthesis(
             traceparent=traceparent,
             data=out_payload,
         )
+
         if await db_is_workflow_cancelled(tenant_id, correlation_id):
             logger.warning(
                 f"Workflow {correlation_id} cancelled before publishing synthesis; dropping."
             )
             return
+
         if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
             logger.warning(
                 f"Workflow {correlation_id} no longer current before publishing synthesis; dropping."
             )
             return
+
         last_llm = engine.last_result
         if last_llm:
             await record_llm_usage(
@@ -260,13 +321,16 @@ async def execute_synthesis(
                 total_tokens=last_llm.token_usage.get("total_tokens", 0),
                 latency_ms=last_llm.latency_ms,
             )
+
         await event_bus.publish(STREAM_OUT, out_event)
+
         await db_update_domain_attempt_state(
             tenant_id=tenant_id,
             correlation_id=correlation_id,
             domain="synthesis",
             status="COMPLETED",
         )
+
         await event_bus.publish_progress(
             correlation_id,
             {
@@ -275,10 +339,19 @@ async def execute_synthesis(
                 "percentage": 100,
                 "final_response": final_response,
                 "itinerary": itinerary,
-                "degraded": flight_degraded or hotel_degraded or weather_degraded,
+                "degraded": (
+                    flight_degraded
+                    or hotel_degraded
+                    or weather_degraded
+                    or dest_degraded
+                    or act_degraded
+                    or trans_degraded
+                    or req_degraded
+                ),
             },
             tenant_id=tenant_id,
         )
+
         if barrier_sm:
             await barrier_sm.mark_done(correlation_id, tenant_id=tenant_id)
         logger.info(f"Synthesis completed successfully for trip '{correlation_id}'")
@@ -316,14 +389,19 @@ async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
         )
     tenant_id = str(tenant_id).strip()
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
+
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         return
+
     if await db_is_workflow_cancelled(
         tenant_id, cid
     ) or not await db_is_workflow_current(tenant_id, trip_id, cid):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
+
+    req_domains = data.get("requested_domains")
+
     if barrier_sm:
         await barrier_sm.init_barrier(
             correlation_id=cid,
@@ -336,12 +414,14 @@ async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
             target_section=data.get("target_section"),
             preserve_user_edits=data.get("preserve_user_edits"),
             expected_version_number=data.get("expected_version_number"),
+            requested_domains=req_domains,
         )
         claimed = await barrier_sm.try_claim_synthesis(cid, tenant_id=tenant_id)
         if claimed:
             _spawn_synthesis_task(
                 cid, tenant_id=tenant_id, traceparent=event.traceparent
             )
+
     if event.id:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
 
@@ -357,14 +437,17 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
         )
     tenant_id = str(tenant_id).strip()
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
+
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         return
+
     if await db_is_workflow_cancelled(
         tenant_id, cid
     ) or not await db_is_workflow_current(tenant_id, trip_id, cid):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
+
     if barrier_sm:
         await barrier_sm.record_agent_result(
             correlation_id=cid,
@@ -379,6 +462,7 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
             _spawn_synthesis_task(
                 cid, tenant_id=tenant_id, traceparent=event.traceparent
             )
+
     if event.id:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
 
@@ -400,6 +484,7 @@ async def main() -> None:
     await init_db_pool(service_name="synthesis_service")
     await event_bus.connect()
     barrier_sm = BarrierStateMachine(event_bus.client, default_deadline_seconds=15.0)
+
     loop = asyncio.get_running_loop()
 
     def handle_shutdown() -> None:
@@ -411,8 +496,10 @@ async def main() -> None:
             loop.add_signal_handler(sig, handle_shutdown)
         except NotImplementedError:
             pass
+
     asyncio.create_task(start_health_server())
     janitor_task = asyncio.create_task(janitor_loop())
+
     try:
         await asyncio.gather(
             event_bus.consume(
@@ -441,6 +528,34 @@ async def main() -> None:
                 CONSUMER_GROUP,
                 f"{CONSUMER_NAME}-wt",
                 lambda evt: handle_agent_completed(evt, "weather"),
+                stop_event=stop_event,
+            ),
+            event_bus.consume(
+                STREAM_DESTINATIONS,
+                CONSUMER_GROUP,
+                f"{CONSUMER_NAME}-dest",
+                lambda evt: handle_agent_completed(evt, "destination"),
+                stop_event=stop_event,
+            ),
+            event_bus.consume(
+                STREAM_ACTIVITIES,
+                CONSUMER_GROUP,
+                f"{CONSUMER_NAME}-act",
+                lambda evt: handle_agent_completed(evt, "activities"),
+                stop_event=stop_event,
+            ),
+            event_bus.consume(
+                STREAM_TRANSPORT,
+                CONSUMER_GROUP,
+                f"{CONSUMER_NAME}-trans",
+                lambda evt: handle_agent_completed(evt, "transport"),
+                stop_event=stop_event,
+            ),
+            event_bus.consume(
+                STREAM_REQUIREMENTS,
+                CONSUMER_GROUP,
+                f"{CONSUMER_NAME}-req",
+                lambda evt: handle_agent_completed(evt, "requirements"),
                 stop_event=stop_event,
             ),
         )

@@ -2,14 +2,13 @@
 State Transitions: GATHERING -> SYNTHESIZING -> DONE (or CANCELLED).
 Uses atomic Lua claims, deadline ZSET tracking, and Janitor-driven partial synthesis on expiration.
 """
-
 import logging
 import time
 from typing import Any
-
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.barrier")
+
 CLAIM_BARRIER_LUA = """
 local barrier_key = KEYS[1]
 local deadline_zset = KEYS[2]
@@ -22,18 +21,35 @@ local query = redis.call('HGET', barrier_key, 'user_query')
 if not query or query == '' then
     return 0
 end
-local fl = redis.call('HEXISTS', barrier_key, 'flight_results')
-local ht = redis.call('HEXISTS', barrier_key, 'hotel_results')
-local wt = redis.call('HEXISTS', barrier_key, 'weather_results')
+
+local req_doms_raw = redis.call('HGET', barrier_key, 'requested_domains')
+local req_doms = {}
+if req_doms_raw and req_doms_raw ~= '' then
+    for dom in string.gmatch(req_doms_raw, '([^,]+)') do
+        table.insert(req_doms, dom)
+    end
+else
+    req_doms = {'flight', 'hotel', 'weather'}
+end
+
 local force_partial = ARGV[2]
-if (fl == 1 and ht == 1 and wt == 1) or force_partial == 'true' then
+local has_all = 1
+for i, dom in ipairs(req_doms) do
+    local key_check = dom .. '_results'
+    if redis.call('HEXISTS', barrier_key, key_check) == 0 then
+        has_all = 0
+        break
+    end
+end
+
+if has_all == 1 or force_partial == 'true' then
     redis.call('HSET', barrier_key, 'status', 'SYNTHESIZING')
     redis.call('HSET', barrier_key, 'synthesis_started_at', tostring(ARGV[3]))
-    -- Keep the deadline member while SYNTHESIZING so the janitor can reclaim a stuck synthesis claim.
     return 1
 end
 return 0
 """
+
 CANCEL_BARRIER_LUA = """
 local barrier_key = KEYS[1]
 local deadline_zset = KEYS[2]
@@ -91,6 +107,7 @@ class BarrierStateMachine:
         target_section: str | None = None,
         preserve_user_edits: bool | None = None,
         expected_version_number: int | None = None,
+        requested_domains: str | list[str] | None = None,
     ) -> None:
         """Initialize barrier hash idempotently and register deadline score in ZSET."""
         if not self.redis:
@@ -123,6 +140,11 @@ class BarrierStateMachine:
             mapping["preserve_user_edits"] = str(preserve_user_edits).lower()
         if expected_version_number is not None:
             mapping["expected_version_number"] = str(expected_version_number)
+        if requested_domains:
+            if isinstance(requested_domains, list):
+                mapping["requested_domains"] = ",".join(requested_domains)
+            else:
+                mapping["requested_domains"] = str(requested_domains)
         await self.redis.hset(barrier_key, mapping=mapping)
         await self.redis.expire(barrier_key, 3600)
         await self.redis.zadd(
@@ -133,7 +155,7 @@ class BarrierStateMachine:
     async def record_agent_result(
         self,
         correlation_id: str,
-        domain: str,  # 'flight', 'hotel', 'weather'
+        domain: str,
         results: str,
         source: str = "unknown",
         degraded: bool = False,
@@ -225,29 +247,21 @@ class BarrierStateMachine:
             if status != "GATHERING":
                 await self.redis.zrem(self.deadline_zset, member)
                 continue
+
+            req_doms_raw = data.get("requested_domains")
+            if req_doms_raw:
+                domains_to_check = [d.strip() for d in req_doms_raw.split(",") if d.strip()]
+            else:
+                domains_to_check = ["flight", "hotel", "weather"]
+
             updates = {}
-            if "flight_results" not in data:
-                updates["flight_results"] = (
-                    "Flight data unavailable (deadline timeout)."
-                )
-                updates["flight_degraded"] = "true"
-                updates["flight_source"] = "timeout_fallback"
-            if "hotel_results" not in data:
-                updates["hotel_results"] = "Hotel data unavailable (deadline timeout)."
-                updates["hotel_degraded"] = "true"
-                updates["hotel_source"] = "timeout_fallback"
-            if "weather_results" not in data:
-                updates["weather_results"] = (
-                    "Weather data unavailable (deadline timeout)."
-                )
-                updates["weather_degraded"] = "true"
-                updates["weather_source"] = "timeout_fallback"
-            if "destination_results" not in data:
-                updates["destination_results"] = (
-                    "Destination data unavailable (deadline timeout)."
-                )
-                updates["destination_degraded"] = "true"
-                updates["destination_source"] = "timeout_fallback"
+            for dom in domains_to_check:
+                field = f"{dom}_results"
+                if field not in data:
+                    updates[field] = f"{dom.capitalize()} data unavailable (deadline timeout)."
+                    updates[f"{dom}_degraded"] = "true"
+                    updates[f"{dom}_source"] = "timeout_fallback"
+
             if updates:
                 await self.redis.hset(barrier_key, mapping=updates)
             claimed = await self.try_claim_synthesis(
@@ -269,11 +283,12 @@ class BarrierStateMachine:
         await self.redis.zrem(
             self.deadline_zset, self._deadline_member(correlation_id, tenant_id)
         )
+        await self.redis.expire(barrier_key, 86400)
 
     async def cancel(
         self, correlation_id: str, tenant_id: str, reason: str | None = None
     ) -> str:
-        """Atomically sets barrier status to CANCELLED and removes deadline score via Lua script (Gap F / Section 6.5)."""
+        """Atomically cancels barrier state via Lua script."""
         if not self.redis:
             return "CANCELLED"
         barrier_key = self._barrier_key(correlation_id, tenant_id)
@@ -285,12 +300,6 @@ class BarrierStateMachine:
             self.deadline_zset,
             self._deadline_member(correlation_id, tenant_id),
             now_str,
-            reason or "cancelled",
+            reason or "",
         )
         return str(res)
-
-    async def cancel_barrier(
-        self, correlation_id: str, tenant_id: str, reason: str | None = None
-    ) -> None:
-        """Alias for cancel() for backward compatibility."""
-        await self.cancel(correlation_id, tenant_id=tenant_id, reason=reason)

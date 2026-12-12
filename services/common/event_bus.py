@@ -1,10 +1,8 @@
 """Production Redis Streams Event Bus supporting Consumer Groups, PubSub & CloudEvents."""
-
 import asyncio
 import json
 import logging
 from typing import Any
-
 aioredis: Any = None
 try:
     import redis.asyncio as aioredis
@@ -12,33 +10,26 @@ except ImportError:
     aioredis = None
 from services.common.schemas import CloudEvent
 from services.core.config import get_settings
-
 logger = logging.getLogger("travelbrain.event_bus")
 DLQ_STREAM = "stream:travel:dlq"
-
-
 class EventBus:
     """Production Redis Streams Event Bus supporting Consumer Groups & CloudEvents."""
-
     def __init__(self, redis_url: str | None = None, password: str | None = None):
         settings = get_settings()
         self.redis_url = redis_url or settings.redis.url
         self.password = password if password is not None else settings.redis.password
         self.client: Any = None
         self._last_percentages: dict[tuple[str, str], int] = {}
-
     @property
     def _allow_dummy_mode(self) -> bool:
         settings = get_settings()
         return settings.app.environment.lower() == "development" and bool(
             settings.db.allow_dev_fallback
         )
-
     @property
     def is_connected(self) -> bool:
         """True only while a successfully pinged Redis client is retained."""
         return self.client is not None
-
     async def health_check(self) -> bool:
         if not self.client:
             return self._allow_dummy_mode
@@ -46,7 +37,6 @@ class EventBus:
             return bool(await self.client.ping())
         except Exception:  # noqa: BLE001
             return False
-
     async def connect(self) -> None:
         if aioredis is None:
             if self._allow_dummy_mode:
@@ -82,13 +72,11 @@ class EventBus:
                 ) from exc
             self.client = client
             logger.info("Connected to EventBus Redis")
-
     async def close(self) -> None:
         if self.client:
             await self.client.aclose()
             self.client = None
             logger.info("Closed EventBus connection.")
-
     async def publish(
         self, stream_name: str, event: CloudEvent[Any], maxlen: int = 10000
     ) -> str:
@@ -110,7 +98,6 @@ class EventBus:
             approximate=True,
         )
         return str(message_id)
-
     async def subscribe(self, channel_name: str) -> Any:
         """Subscribe to PubSub channel for real-time SSE streaming."""
         if not self.client:
@@ -120,7 +107,6 @@ class EventBus:
         pubsub = self.client.pubsub()
         await pubsub.subscribe(channel_name)
         return pubsub
-
     async def publish_progress(
         self, correlation_id: str, update: dict[str, Any], *, tenant_id: str
     ) -> str:
@@ -158,7 +144,6 @@ class EventBus:
         pubsub_channel_canonical = f"trip:stream:{tenant_id}:{cid}"
         await self.client.publish(pubsub_channel_canonical, msg_payload)
         return str(msg_id)
-
     async def claim_pending_entries(
         self,
         stream_name: str,
@@ -190,7 +175,6 @@ class EventBus:
                 f"XAUTOCLAIM fallback check on {stream_name}/{group_name}: {exc}"
             )
         return claimed_msgs
-
     async def consume(
         self,
         stream_name: str,

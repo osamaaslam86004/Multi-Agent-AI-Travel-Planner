@@ -2,11 +2,9 @@
 Versioned Event and Stream Payload Contracts for Event-Driven Architecture.
 Supports CloudEvents v1.0 specification with explicit event_versioning.
 """
-
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Generic, TypeVar
-
 from pydantic import BaseModel, Field
 
 T = TypeVar("T")
@@ -26,7 +24,7 @@ class CloudEventV1(BaseModel, Generic[T]):
     data: T
 
 
-# Domain Payloads (Phase 1)
+# Domain Payloads
 class PlanningInitiatedPayload(BaseModel):
     correlation_id: str
     user_id: str
@@ -37,11 +35,19 @@ class PlanningInitiatedPayload(BaseModel):
     start_date: str | None = None
     end_date: str | None = None
     dates: str | None = None
+    requested_domains: list[str] | None = None
+    requested_capabilities: list[str] | None = None
+    locale: str | None = "en-US"
+    currency: str | None = "USD"
+    origin_nationality: str | None = None
+    transit_country: str | None = None
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
 class FlightResultPayload(BaseModel):
     correlation_id: str
+    trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -55,6 +61,8 @@ class FlightResultPayload(BaseModel):
 
 class HotelResultPayload(BaseModel):
     correlation_id: str
+    trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -68,6 +76,38 @@ class HotelResultPayload(BaseModel):
 
 class WeatherResultPayload(BaseModel):
     correlation_id: str
+    trip_id: str | None = None
+    attempt_id: str | None = None
+    user_id: str = "unknown"
+    tenant_id: str = "default"
+    user_query: str = ""
+    success: bool
+    results: str
+    source: str = "unknown"
+    degraded: bool = False
+    cached: bool = False
+    error: str | None = None
+
+
+class DestinationResultPayload(BaseModel):
+    correlation_id: str
+    trip_id: str | None = None
+    attempt_id: str | None = None
+    user_id: str = "unknown"
+    tenant_id: str = "default"
+    user_query: str = ""
+    success: bool
+    results: str
+    source: str = "unknown"
+    degraded: bool = False
+    cached: bool = False
+    error: str | None = None
+
+
+class ActivityResultPayload(BaseModel):
+    correlation_id: str
+    trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -81,6 +121,23 @@ class WeatherResultPayload(BaseModel):
 
 class TransportResultPayload(BaseModel):
     correlation_id: str
+    trip_id: str | None = None
+    attempt_id: str | None = None
+    user_id: str = "unknown"
+    tenant_id: str = "default"
+    user_query: str = ""
+    success: bool
+    results: str
+    source: str = "unknown"
+    degraded: bool = False
+    cached: bool = False
+    error: str | None = None
+
+
+class RequirementsResultPayload(BaseModel):
+    correlation_id: str
+    trip_id: str | None = None
+    attempt_id: str | None = None
     user_id: str = "unknown"
     tenant_id: str = "default"
     user_query: str = ""
@@ -97,14 +154,22 @@ class SynthesisCompletedPayload(BaseModel):
     user_id: str
     tenant_id: str = "default"
     user_query: str
-    flight_results: str
-    hotel_results: str
-    weather_results: str
+    flight_results: str = ""
+    hotel_results: str = ""
+    weather_results: str = ""
+    destination_results: str = ""
+    activities_results: str = ""
+    transport_results: str = ""
+    requirements_results: str = ""
     itinerary: str
     final_response: str
     flight_degraded: bool = False
     hotel_degraded: bool = False
     weather_degraded: bool = False
+    destination_degraded: bool = False
+    activities_degraded: bool = False
+    transport_degraded: bool = False
+    requirements_degraded: bool = False
     llm_calls: int = 1
     completed_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
