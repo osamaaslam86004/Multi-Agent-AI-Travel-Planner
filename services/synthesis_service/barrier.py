@@ -242,6 +242,12 @@ class BarrierStateMachine:
                 )
                 updates["weather_degraded"] = "true"
                 updates["weather_source"] = "timeout_fallback"
+            if "destination_results" not in data:
+                updates["destination_results"] = (
+                    "Destination data unavailable (deadline timeout)."
+                )
+                updates["destination_degraded"] = "true"
+                updates["destination_source"] = "timeout_fallback"
             if updates:
                 await self.redis.hset(barrier_key, mapping=updates)
             claimed = await self.try_claim_synthesis(

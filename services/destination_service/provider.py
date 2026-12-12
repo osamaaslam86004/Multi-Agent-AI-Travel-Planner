@@ -1,6 +1,6 @@
 """
-Destination Provider with 3-Tier Fallback Architecture, Bounded Locking, and MCP Integration (Step 15 & Step 16).
-Supports Tavily MCP, DuckDuckGo MCP, and structured fallback disclaimers.
+Destination Provider with Deterministic Priority Selection, Safety Strictness,
+3-Tier Fallback Architecture, Bounded Locking, and MCP Integration (Phase 5.3 & Destination Provider Matrix).
 """
 
 import asyncio
@@ -28,6 +28,21 @@ from services.common.providers.registry import global_provider_registry
 from services.common.resilience import CircuitBreaker
 from services.common.schemas import ProviderResult
 from services.core.config import get_settings
+from services.destination_service.adapters import (
+    DuckDuckGoMCPDestinationAdapter,
+    GooglePlacesNewMCPAdapter,
+    OfficialTourismWebMCPAdapter,
+    OpenMeteoMCPAdapter,
+    OSMOverpassMCPAdapter,
+    PredictHQMCPAdapter,
+    TavilyMCPDestinationAdapter,
+    TripAdvisorContentMCPAdapter,
+    USNPSMCPAdapter,
+    WebResearchFallbackMCPAdapter,
+)
+from services.destination_service.contracts import (
+    DestinationCapability,
+)
 
 logger = logging.getLogger("travelbrain.destination_service")
 
@@ -47,6 +62,19 @@ APPROVED_DESTINATION_TOOLS = {
 }
 
 
+class DestinationProviderRegistry:
+    """Registry wrapper enforcing platform > tenant > config disable precedence."""
+
+    def __init__(self):
+        self._disabled_providers: set[str] = set()
+
+    def disable_provider(self, provider_id: str) -> None:
+        self._disabled_providers.add(provider_id)
+
+    def is_enabled(self, provider_id: str) -> bool:
+        return provider_id not in self._disabled_providers
+
+
 class DestinationProvider:
     """Destination Research Provider facade with 3-tier MCP fallback and bounded locks (Step 15 & Step 16)."""
 
@@ -60,6 +88,7 @@ class DestinationProvider:
         self.lock_manager = BoundedLockManager(max_locks=1000)
         self.tavily_breaker = tavily_breaker
         self.mcp_breaker = mcp_breaker
+        self.registry_wrapper = DestinationProviderRegistry()
 
     def _resolve_mcp_command(self) -> str:
         try:
@@ -139,11 +168,18 @@ class DestinationProvider:
         return self._tavily_mcp_client
 
     async def research_destination(
-        self, destination: str, tenant_id: str = "default"
+        self,
+        destination: str,
+        tenant_id: str = "default",
+        operation: str = "destination.research",
     ) -> ProviderResult:
         """Executes destination research with 3-tier fallback and lock deduplication (Step 15 & 16)."""
         target = destination.strip() or "Global Destination"
         cache_key = f"dest_cache:{tenant_id}:{hashlib.sha256(target.lower().encode()).hexdigest()[:16]}"
+
+        # Strict Safety Fallback Rule
+        if operation == DestinationCapability.SAFETY.value:
+            return await self._execute_safety_research(target, tenant_id)
 
         redis_client = await self.get_redis()
         if redis_client is not None:
@@ -169,7 +205,6 @@ class DestinationProvider:
                     logger.debug("Destination lock recheck error: %s", exc)
 
             result = await self._execute_tiered_research(target, tenant_id)
-
             if redis_client is not None and result and not result.degraded:
                 try:
                     await redis_client.setex(
@@ -177,8 +212,41 @@ class DestinationProvider:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Destination cache write error: %s", exc)
-
             return result
+
+    async def _execute_safety_research(
+        self, target_dest: str, tenant_id: str
+    ) -> ProviderResult:
+        """Strict OFFICIAL-only safety advisory resolution. NEVER falls back to UGC or web search."""
+        for adapter_id in ["official_tourism_web_mcp", "us_nps_mcp"]:
+            adapter = global_provider_registry.select_adapter(
+                "destination", DestinationCapability.SAFETY.value, tenant_id
+            )
+            if adapter and adapter.provider_id == adapter_id:
+                try:
+                    return await adapter.execute(
+                        destination=target_dest, tenant_id=tenant_id
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Official safety provider %s failed: %s", adapter_id, exc
+                    )
+
+        # Fail closed for safety
+        now_utc = datetime.now(UTC)
+        return ProviderResult(
+            text=f"Safety Advisory for {target_dest}: Official government safety advisory source unavailable.",
+            source="official_safety_restricted",
+            degraded=True,
+            domain="destination",
+            provider_id="official_safety_restricted",
+            provider_name="Official Safety Restrictive Gateway",
+            fetched_at=now_utc.isoformat(),
+            expires_at=(now_utc + timedelta(hours=12)).isoformat(),
+            is_stale=False,
+            is_estimate=True,
+            error="SAFETY_OFFICIAL_SOURCE_UNAVAILABLE",
+        )
 
     async def _execute_tiered_research(
         self, target_dest: str, tenant_id: str
@@ -291,16 +359,21 @@ class DestinationProvider:
         )
 
 
-try:
-    from services.destination_service.adapters.duckduckgo_mcp import (
-        DuckDuckGoMCPDestinationAdapter,
-    )
-    from services.destination_service.adapters.tavily_mcp import (
-        TavilyMCPDestinationAdapter,
-    )
+# Instantiate facade and register adapters in global provider registry
+_dest_inst = DestinationProvider()
 
-    _dest_inst = DestinationProvider()
+try:
     global_provider_registry.register(TavilyMCPDestinationAdapter(_dest_inst))
     global_provider_registry.register(DuckDuckGoMCPDestinationAdapter(_dest_inst))
+    global_provider_registry.register(OfficialTourismWebMCPAdapter())
+    global_provider_registry.register(USNPSMCPAdapter())
+    global_provider_registry.register(OSMOverpassMCPAdapter())
+    global_provider_registry.register(GooglePlacesNewMCPAdapter())
+    global_provider_registry.register(PredictHQMCPAdapter())
+    global_provider_registry.register(OpenMeteoMCPAdapter())
+    global_provider_registry.register(TripAdvisorContentMCPAdapter())
+    global_provider_registry.register(WebResearchFallbackMCPAdapter())
 except Exception as _e:  # noqa: BLE001
-    logger.debug("Registry auto-registration skipped for DestinationProvider: %s", _e)
+    logger.debug(
+        "Registry auto-registration skipped for DestinationProvider adapters: %s", _e
+    )

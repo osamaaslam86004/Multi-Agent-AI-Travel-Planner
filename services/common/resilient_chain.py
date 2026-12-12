@@ -9,7 +9,15 @@ from collections.abc import Sequence
 from typing import Any
 
 import httpx
-from langchain_core.messages import BaseMessage
+
+try:
+    from langchain_core.messages import BaseMessage
+except ImportError:
+
+    class BaseMessage:
+        def __init__(self, content: str):
+            self.content = content
+
 
 try:
     from opentelemetry.trace import StatusCode

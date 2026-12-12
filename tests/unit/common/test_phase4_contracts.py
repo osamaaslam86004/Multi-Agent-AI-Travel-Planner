@@ -15,7 +15,19 @@ from services.synthesis_service import worker as synthesis_worker
 from services.synthesis_service.barrier import BarrierStateMachine
 from services.trip_store import recovery as trip_recovery
 from services.trip_store import worker as trip_store_worker
-from tools import dlq_replay
+
+try:
+    from tools import dlq_replay
+except (ImportError, AttributeError):
+    import importlib.util
+    import os
+
+    root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../"))
+    spec = importlib.util.spec_from_file_location(
+        "dlq_replay", os.path.join(root_dir, "tools/dlq_replay.py")
+    )
+    dlq_replay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dlq_replay)
 
 
 @pytest.fixture(autouse=True)
@@ -110,8 +122,6 @@ class FakeRedisBarrier:
 # ---------------------------------------------------------------------------
 # 1. Durable Draft Creation, State Transitions & Conflict Rejection
 # ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_durable_draft_transitions_archive_restore_and_conflicts():
     with patch.object(db, "init_db_pool", AsyncMock(return_value=None)):
@@ -125,7 +135,6 @@ async def test_durable_draft_transitions_archive_restore_and_conflicts():
         assert draft["status"] == "DRAFT"
         assert draft["lock_version"] == 1
         trip_id = draft["trip_id"]
-
         # Valid transition: DRAFT -> PLANNING -> COMPLETED
         planning = await db.transition_trip(
             tenant_id="tenant_a",
@@ -138,7 +147,6 @@ async def test_durable_draft_transitions_archive_restore_and_conflicts():
         assert planning["status"] == "PLANNING"
         assert planning["active_correlation_id"] == "cor_run1"
         assert planning["lock_version"] == 2
-
         completed = await db.transition_trip(
             tenant_id="tenant_a",
             trip_id=trip_id,
@@ -149,7 +157,6 @@ async def test_durable_draft_transitions_archive_restore_and_conflicts():
         assert completed["status"] == "COMPLETED"
         assert completed["active_correlation_id"] is None
         assert completed["lock_version"] == 3
-
         # Conflict rejection: stale expected_status ("PLANNING") fails CAS
         with pytest.raises(db.TripStateConflictError):
             await db.transition_trip(
@@ -159,7 +166,6 @@ async def test_durable_draft_transitions_archive_restore_and_conflicts():
                 new_status="PARTIAL",
                 actor_user_id="system",
             )
-
         # Invalid matrix transition raises ValueError
         with pytest.raises(ValueError):
             await db.transition_trip(
@@ -169,7 +175,6 @@ async def test_durable_draft_transitions_archive_restore_and_conflicts():
                 new_status="DRAFT",
                 actor_user_id="usr_1",
             )
-
         # Archive & restore preserves prior status
         archived = await db.db_archive_trip("tenant_a", trip_id, "usr_1")
         assert archived["status"] == "ARCHIVED"
@@ -180,8 +185,6 @@ async def test_durable_draft_transitions_archive_restore_and_conflicts():
 # ---------------------------------------------------------------------------
 # 2. Duplicate Planning Requests & Event Idempotency
 # ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_duplicate_planning_request_deduplicated_by_idempotency_key():
     mock_cur = AsyncMock()
@@ -231,12 +234,10 @@ async def test_barrier_init_idempotent_and_trip_store_skips_duplicate_event():
     await bm.record_agent_result("cor_1", "weather", "W", tenant_id="tenant_a")
     assert await bm.try_claim_synthesis("cor_1", tenant_id="tenant_a") is True
     await bm.mark_done("cor_1", tenant_id="tenant_a")
-
     # Re-delivery of planning.initiated must NOT reset DONE barrier
     await bm.init_barrier("cor_1", "Paris", tenant_id="tenant_a")
     data = await bm.get_barrier_data("cor_1", tenant_id="tenant_a")
     assert data["status"] == "DONE"
-
     # Trip store consumer skips duplicate CloudEvent ID
     evt = CloudEvent(
         id="evt_dup_99",
@@ -260,8 +261,6 @@ async def test_barrier_init_idempotent_and_trip_store_skips_duplicate_event():
 # ---------------------------------------------------------------------------
 # 3. Cancellation & Execution Fencing
 # ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_cancellation_fencing_across_barrier_and_workers():
     r = FakeRedisBarrier()
@@ -276,7 +275,6 @@ async def test_cancellation_fencing_across_barrier_and_workers():
         )
         is False
     )
-
     # DB cancellation & workflow fencing checks
     with patch.object(db, "init_db_pool", AsyncMock(return_value=None)):
         draft = await db.db_create_draft_trip(
@@ -299,7 +297,6 @@ async def test_cancellation_fencing_across_barrier_and_workers():
             await db.db_is_workflow_current("tenant_a", draft["trip_id"], "cor_cancel")
             is False
         )
-
     # Flight worker fences cancelled workflow before doing work
     flight_evt = CloudEvent(
         id="evt_fl_cancel",
@@ -330,7 +327,6 @@ async def test_cancellation_fencing_across_barrier_and_workers():
         await flight_worker.handle_planning_initiated(flight_evt)
         mock_search.assert_not_called()
         mock_mark.assert_awaited_once()
-
     # Trip store worker fences superseded correlation_id before upsert
     synth_evt = CloudEvent(
         id="evt_stale_synth",
@@ -363,7 +359,6 @@ async def test_cancellation_fencing_across_barrier_and_workers():
         await trip_store_worker.handle_synthesis_completed(synth_evt)
         mock_upsert_ts.assert_not_called()
         mock_mark_ts.assert_awaited_once()
-
     # Synthesis worker fences cancelled barrier before LLM call
     synthesis_worker.barrier_sm = bm
     with (
@@ -381,8 +376,6 @@ async def test_cancellation_fencing_across_barrier_and_workers():
 # ---------------------------------------------------------------------------
 # 4. Stale Workflow Recovery & DLQ Replay Eligibility / Cap
 # ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_reconcile_stale_workflows_redispatch_cancel_and_exhaustion():
     # Row 1: CANCELLED trip -> must not revive, marks attempt CANCELLED
@@ -463,7 +456,6 @@ async def test_reconcile_stale_workflows_redispatch_cancel_and_exhaustion():
     fake_redis.xautoclaim = AsyncMock(
         return_value=("0-0", [("1-0", {"event": "{}"})], [])
     )
-
     with (
         patch.object(trip_recovery, "init_db_pool", AsyncMock(return_value=object())),
         patch.object(trip_recovery, "get_admin_conn", _fake_admin_conn),
@@ -476,7 +468,6 @@ async def test_reconcile_stale_workflows_redispatch_cancel_and_exhaustion():
         statuses = [call.kwargs.get("new_status") for call in mock_trans.call_args_list]
         assert "CANCELLED" in statuses
         assert "PARTIAL" in statuses
-
         reclaimed = await trip_recovery.recover_pending_stream_entries()
         assert reclaimed == len(trip_recovery.STREAMS_AND_GROUPS)
 
@@ -527,7 +518,6 @@ async def test_dlq_replay_eligibility_and_max_replay_cap():
     mock_redis.xadd = AsyncMock(return_value="3-0")
     mock_redis.xdel = AsyncMock(return_value=1)
     mock_redis.close = AsyncMock()
-
     with (
         patch.object(dlq_replay.aioredis, "from_url", return_value=mock_redis),
         patch.object(

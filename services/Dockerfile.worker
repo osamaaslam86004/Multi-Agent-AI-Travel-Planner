@@ -49,3 +49,6 @@ RUN uv tool install --python python3.11 "duckduckgo-mcp==0.1.0" \
     || echo "WARNING: could not pre-install duckduckgo-mcp==0.1.0"
 
 CMD ["python", "-m", "services.flight_service.worker"]
+RUN uv tool install --python python3.11 "tavily-mcp==0.1.0" || echo "WARNING: tavily-mcp install skipped"
+RUN uv tool install --python python3.11 "openstreetmap-mcp-server==0.1.0" || echo "WARNING: openstreetmap-mcp install skipped"
+RUN uv tool install --python python3.11 "google-maps-mcp-server==0.1.0" || echo "WARNING: google-maps-mcp install skipped"

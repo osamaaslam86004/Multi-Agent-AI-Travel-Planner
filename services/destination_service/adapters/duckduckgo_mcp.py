@@ -84,7 +84,6 @@ class DuckDuckGoMCPDestinationAdapter(BaseProviderAdapter):
         target_dest = kwargs.get("destination") or kwargs.get("query", "")
         if request and hasattr(request, "destination"):
             target_dest = target_dest or request.destination
-
         text = await self.provider.mcp_breaker.call(
             self.provider._fetch_duckduckgo_mcp, target_dest
         )

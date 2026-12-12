@@ -14,12 +14,29 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 import httpx
-from langchain_core.messages import (
-    AIMessage,
-    BaseMessage,
-    HumanMessage,
-    SystemMessage,
-)
+
+try:
+    from langchain_core.messages import (
+        AIMessage,
+        BaseMessage,
+        HumanMessage,
+        SystemMessage,
+    )
+except ImportError:
+
+    class BaseMessage:
+        def __init__(self, content: str):
+            self.content = content
+
+    class AIMessage(BaseMessage):
+        pass
+
+    class HumanMessage(BaseMessage):
+        pass
+
+    class SystemMessage(BaseMessage):
+        pass
+
 
 from services.common.schemas import LLMResult
 

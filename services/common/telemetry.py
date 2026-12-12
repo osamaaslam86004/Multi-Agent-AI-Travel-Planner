@@ -216,7 +216,9 @@ class JSONFormatter(logging.Formatter):
         return json.dumps(log_data)
 
 
-def configure_structured_logging(level: int = logging.INFO) -> None:
+def configure_structured_logging(
+    level: int = logging.INFO, service_name: str | None = None
+) -> None:
     """Applies structured JSON logging to the root logger."""
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
@@ -227,7 +229,11 @@ def configure_structured_logging(level: int = logging.INFO) -> None:
     root_logger.addHandler(console_handler)
 
 
-def set_log_context(correlation_id: str, tenant_id: str) -> None:
+def set_log_context(
+    correlation_id: str = "none",
+    tenant_id: str = "default",
+    traceparent: str | None = None,
+) -> None:
     """Helper to set correlation and tenant ID context for logging."""
     correlation_id_var.set(correlation_id)
     tenant_id_var.set(tenant_id)

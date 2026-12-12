@@ -471,3 +471,95 @@ spec:
             limits:
               cpu: 500m
               memory: 512Mi
+
+---
+# Destination Research Agent Service Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: destination-service
+  namespace: travelbrain
+  labels:
+    app: destination-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: destination-service
+  template:
+    metadata:
+      labels:
+        app: destination-service
+    spec:
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: destination-worker
+          image: ghcr.io/travelbrain/domain-worker:v2.0.0
+          command: ["python", "-m", "services.destination_service.worker"]
+          ports:
+            - containerPort: 8083
+              name: health
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8083
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8083
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          envFrom:
+            - configMapRef:
+                name: travelbrain-config
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: REDIS_PASSWORD
+                  optional: true
+            - name: TAVILY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: TAVILY_API_KEY
+                  optional: true
+            - name: BRIGHTDATA_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: BRIGHTDATA_API_TOKEN
+                  optional: true
+            - name: PREDICTHQ_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: PREDICTHQ_API_KEY
+                  optional: true
+            - name: GOOGLE_MAPS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: travelbrain-secrets
+                  key: GOOGLE_MAPS_API_KEY
+                  optional: true
+            - name: PORT
+              value: "8083"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi

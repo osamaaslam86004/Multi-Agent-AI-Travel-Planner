@@ -13,7 +13,6 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
-
 from aiohttp import web
 
 from services.common.db import (
@@ -42,7 +41,6 @@ from services.destination_service.provider import DestinationProvider
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.destination_worker")
-
 REDIS_URL = get_settings().redis.url
 STREAM_IN = "stream:travel:planning:initiated"
 STREAM_OUT = "stream:travel:destinations:completed"
@@ -52,10 +50,8 @@ CONSUMER_NAME = f"destination-worker-{HOSTNAME}-{os.getpid()}"
 
 setup_telemetry(service_name="destination-service")
 tracer = get_tracer("travelbrain.destination_worker")
-
 event_bus = EventBus(redis_url=REDIS_URL)
 provider = DestinationProvider(redis_url=REDIS_URL)
-
 stop_event = asyncio.Event()
 is_healthy = True
 
@@ -111,7 +107,26 @@ async def handle_planning_initiated(
         else getattr(data, "trip_id", correlation_id)
     ) or correlation_id
 
-    set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
+    requested_domains = (
+        data.get("requested_domains")
+        if isinstance(data, dict)
+        else getattr(data, "requested_domains", None)
+    )
+
+    set_log_context(
+        correlation_id=correlation_id,
+        tenant_id=tenant_id,
+        traceparent=event.traceparent,
+    )
+
+    # Filter requested domains if domain-level selective regeneration is requested
+    if requested_domains and "destination" not in requested_domains:
+        logger.info(
+            f"Destination domain not in requested_domains {requested_domains}; skipping event '{event.id}'."
+        )
+        if event.id:
+            await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+        return
 
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         logger.info(f"Duplicate event '{event.id}' already processed; skipping.")
@@ -144,13 +159,11 @@ async def handle_planning_initiated(
 
     target_dest = destination or query or "Global Destination"
     start_time = asyncio.get_event_loop().time()
-
     try:
         prov_res = await provider.research_destination(
             destination=target_dest, tenant_id=tenant_id
         )
         elapsed_ms = (asyncio.get_event_loop().time() - start_time) * 1000.0
-
         out_payload = DestinationResultPayload(
             correlation_id=correlation_id,
             trip_id=trip_id,
@@ -170,7 +183,6 @@ async def handle_planning_initiated(
             is_estimate=prov_res.is_estimate,
             latency_ms=elapsed_ms,
         )
-
         out_event = CloudEvent[DestinationResultPayload](
             source="service:destination-worker",
             type="travelbrain.destination.completed",
@@ -178,7 +190,6 @@ async def handle_planning_initiated(
             data=out_payload,
             traceparent=getattr(event, "traceparent", None),
         )
-
         await event_bus.publish(STREAM_OUT, out_event)
         await db_update_domain_attempt_state(
             tenant_id=tenant_id,
@@ -186,7 +197,6 @@ async def handle_planning_initiated(
             domain="destination",
             status="COMPLETED",
         )
-
     except Exception as exc:  # noqa: BLE001
         logger.error(f"Destination research failed for {correlation_id}: {exc}")
         err_payload = DestinationResultPayload(

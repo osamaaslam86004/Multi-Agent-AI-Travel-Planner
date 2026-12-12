@@ -11,8 +11,10 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
-import redis.asyncio as aioredis
-
+try:
+    import redis.asyncio as aioredis
+except ImportError:
+    aioredis = None
 from services.common.db import (
     db_get_workflow_attempt,
     get_trip_by_id,

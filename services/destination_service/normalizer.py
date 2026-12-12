@@ -1,7 +1,8 @@
 """
-Destination Research Contract Normalizer and Evidence Model (Step 15 & Step 16).
-Implements attraction deduplication, evidence-based tourist cautions, source authority levels,
-and separate retrieval vs. effective date tracking.
+Destination Research Contract Normalizer and Evidence Model (Step 15 & Step 16 & Destination Provider Matrix).
+Implements attraction deduplication (<=150m & >=0.88 similarity), evidence-based tourist cautions,
+source authority levels, separate retrieval vs. effective date tracking, authority separation,
+and quality scoring.
 """
 
 import math
@@ -21,6 +22,10 @@ from services.common.provider_models import (
     TouristCaution,
     TransitOverview,
 )
+from services.destination_service.contracts import (
+    OfficialClaim,
+    UGCSignal,
+)
 
 
 class DestinationResearchResult(BaseModel):
@@ -35,11 +40,21 @@ class DestinationResearchResult(BaseModel):
     local_events: list[LocalEvent] = Field(default_factory=list)
     tourist_cautions: list[TouristCaution] = Field(default_factory=list)
     safety_advisories: list[SafetyAdvisory] = Field(default_factory=list)
+
+    # Authority & signal separation
+    official_claims: list[OfficialClaim] = Field(default_factory=list)
+    ugc_signals: list[UGCSignal] = Field(default_factory=list)
+    caution_flags: list[str] = Field(default_factory=list)
+
+    # Timestamps & Metadata
     retrieved_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+    source_published_at: str | None = None
     primary_source_authority: SourceAuthority = SourceAuthority.COMMUNITY_SEARCH
     data_status: str = "verified"  # "verified", "degraded", "estimate"
     is_estimate: bool = False
     confidence_score: float = 1.0
+    quality_score: float = 1.0
+    quality_components: dict[str, float] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -47,7 +62,6 @@ def classify_source_authority(source_ref: str | None) -> SourceAuthority:
     """Classifies source-authority levels from source references (Step 16)."""
     if not source_ref:
         return SourceAuthority.COMMUNITY_SEARCH
-
     ref_lower = source_ref.lower()
     if any(
         k in ref_lower
@@ -58,14 +72,30 @@ def classify_source_authority(source_ref: str | None) -> SourceAuthority:
             "embassy",
             "ministry of",
             "government",
+            "official_gov",
         ]
     ):
         return SourceAuthority.OFFICIAL_GOVERNMENT
     elif any(
         k in ref_lower
-        for k in ["visit", "tourism", "official site", "tourist board", "municipal"]
+        for k in [
+            "visit",
+            "tourism",
+            "official site",
+            "tourist board",
+            "municipal",
+            "official_tourism",
+        ]
     ):
         return SourceAuthority.OFFICIAL_TOURISM
+    elif "osm" in ref_lower or "overpass" in ref_lower:
+        return SourceAuthority.OPEN_GEO
+    elif "google" in ref_lower or "viator" in ref_lower or "expedia" in ref_lower:
+        return SourceAuthority.COMMERCIAL_API
+    elif "predicthq" in ref_lower or "ticketmaster" in ref_lower:
+        return SourceAuthority.VERIFIED_EVENT
+    elif "tripadvisor" in ref_lower or "ugc" in ref_lower:
+        return SourceAuthority.UGC
     return SourceAuthority.COMMUNITY_SEARCH
 
 
@@ -92,32 +122,38 @@ def normalize_name_token_set(name: str) -> set[str]:
     return {t for t in cleaned.split() if len(t) > 1}
 
 
+def calculate_name_similarity(name1: str, name2: str) -> float:
+    """Calculates token overlap similarity between two attraction names."""
+    tokens1 = normalize_name_token_set(name1)
+    tokens2 = normalize_name_token_set(name2)
+    if not tokens1 or not tokens2:
+        return 0.0
+    intersection = tokens1.intersection(tokens2)
+    union = tokens1.union(tokens2)
+    return len(intersection) / len(union)
+
+
 def deduplicate_attractions(
     attractions: list[AttractionEntity],
 ) -> list[AttractionEntity]:
-    """Deduplicates attractions using stable IDs, conservative coordinate matching (< 0.5km),
-
-    and token overlap (Step 16).
+    """
+    Deduplicates attractions using stable IDs, conservative coordinate matching (<= 150m or < 0.5km),
+    and name similarity (>= 0.88 or >= 80% token overlap) (Step 16 & Destination Provider Matrix).
     """
     if not attractions:
         return []
-
     deduped: list[AttractionEntity] = []
-
     for attr in attractions:
         duplicate_found = False
         attr_tokens = normalize_name_token_set(attr.name)
-
         for idx, existing in enumerate(deduped):
             # 1. Exact or stable ID match
             if attr.attraction_id and attr.attraction_id == existing.attraction_id:
                 duplicate_found = True
-                # Prefer official version if current is official and existing is not
                 if attr.is_official and not existing.is_official:
                     deduped[idx] = attr
                 break
-
-            # 2. Coordinate proximity check (< 0.5 km)
+            # 2. Coordinate proximity check (<= 150m / 0.15km or < 0.5km with high similarity)
             if (
                 attr.latitude is not None
                 and attr.longitude is not None
@@ -127,26 +163,46 @@ def deduplicate_attractions(
                 dist = calculate_haversine_distance(
                     attr.latitude, attr.longitude, existing.latitude, existing.longitude
                 )
-                if dist < 0.5:
+                sim = calculate_name_similarity(attr.name, existing.name)
+                if dist <= 0.15 or (
+                    dist < 0.5
+                    and (
+                        sim >= 0.88
+                        or (
+                            attr_tokens
+                            and normalize_name_token_set(existing.name)
+                            and len(
+                                attr_tokens.intersection(
+                                    normalize_name_token_set(existing.name)
+                                )
+                            )
+                            / min(
+                                len(attr_tokens),
+                                len(normalize_name_token_set(existing.name)),
+                            )
+                            >= 0.8
+                        )
+                    )
+                ):
                     duplicate_found = True
                     if attr.is_official and not existing.is_official:
                         deduped[idx] = attr
                     break
-
-            # 3. Conservative name token overlap (>= 80% overlap for multi-token names)
+            # 3. Conservative name token overlap
             existing_tokens = normalize_name_token_set(existing.name)
             if attr_tokens and existing_tokens:
                 intersection = attr_tokens.intersection(existing_tokens)
                 min_len = min(len(attr_tokens), len(existing_tokens))
-                if min_len >= 2 and (len(intersection) / min_len) >= 0.8:
+                sim = len(intersection) / len(attr_tokens.union(existing_tokens))
+                if (
+                    min_len >= 2 and (len(intersection) / min_len) >= 0.8
+                ) or sim >= 0.88:
                     duplicate_found = True
                     if attr.is_official and not existing.is_official:
                         deduped[idx] = attr
                     break
-
         if not duplicate_found:
             deduped.append(attr)
-
     return deduped
 
 
@@ -154,7 +210,6 @@ def format_evidence_based_caution(
     topic: str, raw_text: str, evidence: str, source_ref: str | None = None
 ) -> TouristCaution:
     """Formats tourist indicators as evidence-based cautions rather than definitive labels (Step 15)."""
-    # Ensure phrasing uses objective caution framing
     cleaned_text = raw_text.strip()
     if not any(
         prefix in cleaned_text.lower()
@@ -169,7 +224,6 @@ def format_evidence_based_caution(
         cleaned_text = (
             f"Visitors should use caution regarding {topic.lower()}: {cleaned_text}"
         )
-
     cid = f"caution_{re.sub(r'[^a-z0-9]', '_', topic.lower())}"
     return TouristCaution(
         caution_id=cid,
@@ -178,6 +232,34 @@ def format_evidence_based_caution(
         evidence=evidence or "Reported in travel advisory search snippets.",
         source_reference=source_ref,
     )
+
+
+def calculate_quality_score(
+    result: DestinationResearchResult,
+) -> tuple[float, dict[str, float]]:
+    """Calculates explainable quality score and components for destination payload."""
+    comp = {}
+    comp["overview_completeness"] = (
+        1.0 if result.overview and result.overview.overview_text else 0.5
+    )
+    comp["attraction_density"] = min(len(result.attractions) / 3.0, 1.0)
+    comp["transit_coverage"] = (
+        1.0
+        if result.transit_overview and result.transit_overview.transit_summary
+        else 0.5
+    )
+    comp["authority_tier"] = (
+        1.0
+        if result.primary_source_authority
+        in (
+            SourceAuthority.OFFICIAL_GOVERNMENT,
+            SourceAuthority.OFFICIAL_TOURISM,
+            getattr(SourceAuthority, "OFFICIAL", None),
+        )
+        else 0.7
+    )
+    score = sum(comp.values()) / len(comp)
+    return round(score, 2), comp
 
 
 def parse_raw_destination_text(
@@ -190,7 +272,6 @@ def parse_raw_destination_text(
     retrieved_now = datetime.now(UTC).isoformat()
     dest_id = f"dest_{re.sub(r'[^a-z0-9]', '_', destination.lower())}"
 
-    # Default Overview
     overview = DestinationOverview(
         destination_id=dest_id,
         place_name=destination,
@@ -199,7 +280,6 @@ def parse_raw_destination_text(
         best_time_to_visit="Spring & Autumn (typical optimal weather)",
     )
 
-    # Cultural Guidance
     cultural = CulturalGuidance(
         etiquette_tips=["Respect local customs, traditions, and quiet hours."],
         dress_code="Modest attire recommended for religious and historical sites.",
@@ -208,7 +288,6 @@ def parse_raw_destination_text(
         language_notes="Official local language with English commonly spoken in tourist areas.",
     )
 
-    # Transit Overview
     transit = TransitOverview(
         transit_summary=f"Public transit network available across {destination}.",
         available_modes=["metro", "bus", "taxi"],
@@ -216,21 +295,21 @@ def parse_raw_destination_text(
         airport_connection_overview="Express airport rail or shuttle bus connections available.",
     )
 
-    # Parse sections if unstructured text contains bullet points or sections
     attractions: list[AttractionEntity] = []
     neighborhoods: list[NeighborhoodInfo] = []
     events: list[LocalEvent] = []
     cautions: list[TouristCaution] = []
     safety_advisories: list[SafetyAdvisory] = []
+    official_claims: list[OfficialClaim] = []
+    ugc_signals: list[UGCSignal] = []
+    caution_flags: list[str] = []
 
     lines = raw_text.split("\n")
     current_section = "overview"
-
     for line in lines:
         line_s = line.strip()
         if not line_s:
             continue
-
         line_l = line_s.lower()
         if "attraction" in line_l or "points of interest" in line_l:
             current_section = "attractions"
@@ -248,7 +327,6 @@ def parse_raw_destination_text(
             current_section = "safety"
             continue
 
-        # Extract items based on current section
         if current_section == "attractions" and (
             line_s.startswith(("-", "*")) or re.match(r"^\d+\.", line_s)
         ):
@@ -278,7 +356,6 @@ def parse_raw_destination_text(
                 )
             )
 
-    # Ensure at least default attractions if none parsed
     if not attractions:
         attractions = [
             AttractionEntity(
@@ -301,7 +378,6 @@ def parse_raw_destination_text(
             ),
         ]
 
-    # Ensure default neighborhoods if none parsed
     if not neighborhoods:
         neighborhoods = [
             NeighborhoodInfo(
@@ -320,7 +396,6 @@ def parse_raw_destination_text(
             ),
         ]
 
-    # Ensure default event with structured date/time
     if not events:
         events = [
             LocalEvent(
@@ -335,10 +410,8 @@ def parse_raw_destination_text(
             )
         ]
 
-    # Deduplicate attractions
     deduped_attractions = deduplicate_attractions(attractions)
 
-    # Standard evidence-based caution
     cautions.append(
         format_evidence_based_caution(
             topic="High-Density Tourist Pricing",
@@ -347,8 +420,8 @@ def parse_raw_destination_text(
             source_ref=provider_id,
         )
     )
+    caution_flags.append("HIGH_DENSITY_TOURIST_PRICING")
 
-    # Default Safety Advisory
     safety_advisories.append(
         SafetyAdvisory(
             safety_level="EXERCISE_NORMAL_PRECAUTIONS",
@@ -362,13 +435,22 @@ def parse_raw_destination_text(
         )
     )
 
+    official_claims.append(
+        OfficialClaim(
+            claim_id=f"claim_{dest_id}_1",
+            statement=f"Official tourist information for {destination}",
+            authority=classify_source_authority(provider_id),
+            published_at="2026-01-15T00:00:00Z",
+        )
+    )
+
     warnings = []
     if is_search_snippet:
         warnings.append(
             "Data retrieved from search snippets; verify operating hours and seasonal events prior to travel."
         )
 
-    return DestinationResearchResult(
+    res = DestinationResearchResult(
         destination=destination,
         overview=overview,
         attractions=deduped_attractions,
@@ -378,9 +460,18 @@ def parse_raw_destination_text(
         local_events=events,
         tourist_cautions=cautions,
         safety_advisories=safety_advisories,
+        official_claims=official_claims,
+        ugc_signals=ugc_signals,
+        caution_flags=caution_flags,
         retrieved_at=retrieved_now,
+        source_published_at="2026-01-15T00:00:00Z",
         primary_source_authority=classify_source_authority(provider_id),
         data_status="degraded" if is_search_snippet else "verified",
         is_estimate=is_search_snippet,
         warnings=warnings,
     )
+
+    score, comp = calculate_quality_score(res)
+    res.quality_score = score
+    res.quality_components = comp
+    return res

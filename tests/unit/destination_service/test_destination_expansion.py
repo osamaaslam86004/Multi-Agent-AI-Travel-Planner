@@ -38,7 +38,6 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(req.destination, "Kyoto")
         self.assertTrue(req.include_events)
-
         overview = DestinationOverview(
             destination_id="dest_kyoto",
             place_name="Kyoto",
@@ -50,7 +49,6 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
             best_time_to_visit="Spring & Autumn",
         )
         self.assertEqual(overview.place_name, "Kyoto")
-
         attr = AttractionEntity(
             attraction_id="attr_fushimi",
             name="Fushimi Inari Shrine",
@@ -70,10 +68,8 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
         """Verify source authority classification hierarchy (Step 16)."""
         gov_auth = classify_source_authority("government_official_portal.gov")
         self.assertEqual(gov_auth, SourceAuthority.OFFICIAL_GOVERNMENT)
-
         tour_auth = classify_source_authority("official_tourism_board")
         self.assertEqual(tour_auth, SourceAuthority.OFFICIAL_TOURISM)
-
         search_auth = classify_source_authority("tavily_mcp_search_snippet")
         self.assertEqual(search_auth, SourceAuthority.COMMUNITY_SEARCH)
 
@@ -81,7 +77,6 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
         """Verify attraction deduplication via stable IDs, coordinates, and token overlap (Step 16)."""
         dist = calculate_haversine_distance(35.0116, 135.7681, 35.0130, 135.7690)
         self.assertLess(dist, 0.5)
-
         attr1 = AttractionEntity(
             attraction_id="attr_1",
             name="Kyoto Imperial Palace",
@@ -91,7 +86,6 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
             description="Official royal park and palace.",
             is_official=True,
         )
-
         # Duplicate nearby coordinate (<0.5km) & similar name
         attr2 = AttractionEntity(
             attraction_id="attr_2_community",
@@ -102,7 +96,6 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
             description="Community search listing for Imperial Palace.",
             is_official=False,
         )
-
         # Distinct attraction
         attr3 = AttractionEntity(
             attraction_id="attr_3",
@@ -113,7 +106,6 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
             description="Golden Pavilion Temple.",
             is_official=True,
         )
-
         deduped = deduplicate_attractions([attr1, attr2, attr3])
         self.assertEqual(len(deduped), 2)
         # Verify official version preferred over search snippet
@@ -137,7 +129,6 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
         """Verify retrieval timestamp is distinct from advisory effective/publication dates (Step 16)."""
         raw = "Safety Advisory for Tokyo: Exercise normal precautions."
         parsed = parse_raw_destination_text(raw, "Tokyo", provider_id="official_gov")
-
         self.assertIsNotNone(parsed.retrieved_at)
         self.assertGreater(len(parsed.safety_advisories), 0)
         adv = parsed.safety_advisories[0]
@@ -170,17 +161,13 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
         mock_provider.tavily_breaker.call.return_value = (
             "Destination research for Barcelona: Sagrada Familia, Gothic Quarter."
         )
-
         tav_adapter = TavilyMCPDestinationAdapter(mock_provider)
         self.assertEqual(tav_adapter.domain, "destination")
         self.assertIn("destination.research", tav_adapter.get_capabilities())
-
         cred = await tav_adapter.validate_credentials()
         self.assertTrue(cred.is_valid)
-
         health = await tav_adapter.health_check()
         self.assertEqual(health.diagnostic_code, "OK")
-
         res = await tav_adapter.execute(destination="Barcelona")
         self.assertEqual(res.domain, "destination")
         self.assertIn("Barcelona", res.text)
@@ -211,7 +198,6 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
             subject="trip_123",
             data=payload,
         )
-
         with (
             patch(
                 "services.destination_service.worker.db_is_event_processed",
