@@ -18,12 +18,12 @@ from services.common.provider_models import (
     LocalEvent,
     NeighborhoodInfo,
     SafetyAdvisory,
-    SourceAuthority,
     TouristCaution,
     TransitOverview,
 )
 from services.destination_service.contracts import (
     OfficialClaim,
+    SourceAuthority,
     UGCSignal,
 )
 

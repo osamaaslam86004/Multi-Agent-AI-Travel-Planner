@@ -153,7 +153,7 @@ async def handle_planning_initiated(
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return True
-    if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
+    if not await db_is_workflow_current(tenant_id, trip_id or "", correlation_id):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return True
@@ -244,7 +244,9 @@ async def handle_planning_initiated(
             )
             if await db_is_workflow_cancelled(
                 tenant_id, correlation_id
-            ) or not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
+            ) or not await db_is_workflow_current(
+                tenant_id, trip_id or "", correlation_id
+            ):
                 if event.id:
                     await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
                 return True

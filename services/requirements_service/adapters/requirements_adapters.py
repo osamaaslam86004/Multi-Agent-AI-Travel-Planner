@@ -68,8 +68,9 @@ class RequirementsProviderAdapter(BaseProviderAdapter):
         return HealthProbeResult(
             status=HealthState.HEALTHY,
             provider_id=self.provider_id,
+            domain="requirements",
             latency_ms=12.5,
-            message=f"{self.provider_name} adapter active.",
+            diagnostic_code=f"{self.provider_name} adapter active.",
         )
 
 

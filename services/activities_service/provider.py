@@ -105,7 +105,9 @@ class ActivitiesProvider:
                 import redis.asyncio as aioredis
 
                 self._redis = aioredis.from_url(
-                    self.redis_url, decode_responses=True, socket_timeout=2.0
+                    self.redis_url or "redis://localhost:6379",
+                    decode_responses=True,
+                    socket_timeout=2.0,
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.debug(

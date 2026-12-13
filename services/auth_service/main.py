@@ -1985,7 +1985,9 @@ async def create_delegated_permission_route(
         raise HTTPException(
             status_code=400, detail="Only trip delegations are supported"
         )
-    trip = await get_trip_by_id(trip_id=req.resource_id, tenant_id=user.tenant_id)
+    trip = await get_trip_by_id(
+        correlation_id=req.resource_id, tenant_id=user.tenant_id
+    )
     if not trip or trip.get("user_id") != user.user_id:
         raise HTTPException(
             status_code=404, detail="Trip not found or ownership denied"
@@ -2021,7 +2023,7 @@ async def share_trip_route(req: TripShareRequest, user: CurrentUserDep):
         "trips:manage"
     ):
         raise HTTPException(status_code=403, detail="Trip sharing permission denied")
-    trip = await get_trip_by_id(trip_id=req.trip_id, tenant_id=user.tenant_id)
+    trip = await get_trip_by_id(correlation_id=req.trip_id, tenant_id=user.tenant_id)
     if not trip or trip.get("user_id") != user.user_id:
         raise HTTPException(
             status_code=404, detail="Trip not found or ownership denied"

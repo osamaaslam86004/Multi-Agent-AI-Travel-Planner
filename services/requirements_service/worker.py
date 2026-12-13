@@ -114,7 +114,9 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
             "Workflow cancelled for trip %s - aborting requirements search", trip_id
         )
         return
-    if trip_id and not await db_is_workflow_current(tenant_id, trip_id, attempt_id):
+    if trip_id and not await db_is_workflow_current(
+        tenant_id, trip_id, str(attempt_id)
+    ):
         logger.warning(
             "Stale attempt %d for trip %s - aborting requirements search",
             attempt_id,

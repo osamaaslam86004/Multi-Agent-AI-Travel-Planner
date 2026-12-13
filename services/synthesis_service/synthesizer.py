@@ -451,6 +451,21 @@ def normalize_synthesis_to_structured(
 
 
 def normalize_synthesis_output(
-    user_query: str, itinerary_text: str, final_response: str
+    user_query: str = "",
+    itinerary_text: str = "",
+    final_response: str = "",
+    flight_results: str = "",
+    hotel_results: str = "",
+    weather_results: str = "",
+    *args: Any,
+    **kwargs: Any,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    return normalize_synthesis_to_structured(user_query, itinerary_text, final_response)
+    actual_query = user_query
+    actual_itinerary = itinerary_text
+    actual_final = final_response
+    if flight_results and not actual_final:
+        actual_itinerary = user_query
+        actual_final = itinerary_text
+    return normalize_synthesis_to_structured(
+        actual_query, actual_itinerary, actual_final
+    )
