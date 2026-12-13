@@ -211,10 +211,10 @@ class DestinationProvider:
     ) -> ProviderResult:
         """Strict OFFICIAL-only safety advisory resolution. NEVER falls back to UGC or web search."""
         for adapter_id in ["official_tourism_web_mcp", "us_nps_mcp"]:
-            adapter = global_provider_registry.select_adapter(
-                "destination", DestinationCapability.SAFETY.value, tenant_id
-            )
-            if adapter and adapter.provider_id == adapter_id:
+            if not self.registry_wrapper.is_enabled(adapter_id):
+                continue
+            adapter = global_provider_registry.get_adapter("destination", adapter_id)
+            if adapter:
                 try:
                     return await adapter.execute(
                         destination=target_dest, tenant_id=tenant_id

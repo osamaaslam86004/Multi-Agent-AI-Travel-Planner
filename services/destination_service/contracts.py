@@ -17,6 +17,7 @@ from services.common.provider_models import (
     LocalEvent,
     NeighborhoodInfo,
     SafetyAdvisory,
+    SourceAuthority,
     TouristCaution,
     TransitOverview,
 )
@@ -28,19 +29,6 @@ class DestinationCapability(str, Enum):
     EVENTS = "destination.events"
     TRANSIT_OVERVIEW = "destination.transit_overview"
     SAFETY = "destination.safety"
-
-
-class SourceAuthority(str, Enum):
-    OFFICIAL = "OFFICIAL"
-    OFFICIAL_GOVERNMENT = "OFFICIAL_GOVERNMENT"
-    OFFICIAL_TOURISM = "OFFICIAL_TOURISM"
-    OPEN_GEO = "OPEN_GEO"
-    OPEN_DATA = "OPEN_DATA"
-    COMMERCIAL_API = "COMMERCIAL_API"
-    VERIFIED_EVENT = "VERIFIED_EVENT"
-    UGC = "UGC"
-    WEB_SEARCH = "WEB_SEARCH"
-    COMMUNITY_SEARCH = "COMMUNITY_SEARCH"
 
 
 class ResultStatus(str, Enum):

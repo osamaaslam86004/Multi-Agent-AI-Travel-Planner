@@ -5,6 +5,7 @@ source authority levels, separate retrieval vs. effective date tracking, authori
 and quality scoring.
 """
 
+import json
 import math
 import re
 from datetime import UTC, datetime
@@ -266,8 +267,103 @@ def parse_raw_destination_text(
     provider_id: str = "tavily_mcp",
     is_search_snippet: bool = True,
 ) -> DestinationResearchResult:
-    """Parses raw text search results into structured DestinationResearchResult (Step 15 & 16)."""
+    """Parses raw text search results or structured JSON into DestinationResearchResult (Step 15 & 16)."""
     retrieved_now = datetime.now(UTC).isoformat()
+    if raw_text and raw_text.strip().startswith("{"):
+        try:
+            raw_dict = json.loads(raw_text)
+            if isinstance(raw_dict, dict) and (
+                "overview" in raw_dict or "attractions" in raw_dict
+            ):
+                overview_data = raw_dict.get("overview") or {}
+                overview = DestinationOverview(
+                    destination_id=overview_data.get(
+                        "destination_id",
+                        f"dest_{re.sub(r'[^a-z0-9]', '_', destination.lower())}",
+                    ),
+                    place_name=overview_data.get("place_name", destination),
+                    overview_text=overview_data.get(
+                        "overview_text", f"Destination intelligence for {destination}."
+                    ),
+                    geographic_context=overview_data.get("geographic_context"),
+                    best_time_to_visit=overview_data.get("best_time_to_visit"),
+                )
+                cultural_data = raw_dict.get("cultural_guidance") or {}
+                cultural = CulturalGuidance(
+                    etiquette_tips=cultural_data.get("etiquette_tips", []),
+                    dress_code=cultural_data.get("dress_code"),
+                    tipping_customs=cultural_data.get("tipping_customs"),
+                    seasonal_considerations=cultural_data.get(
+                        "seasonal_considerations"
+                    ),
+                    language_notes=cultural_data.get("language_notes"),
+                )
+                transit_data = raw_dict.get("transit_overview") or {}
+                transit = TransitOverview(
+                    transit_summary=transit_data.get("transit_summary", ""),
+                    available_modes=transit_data.get("available_modes", []),
+                    ticketing_info=transit_data.get("ticketing_info"),
+                    airport_connection_overview=transit_data.get(
+                        "airport_connection_overview"
+                    ),
+                )
+                json_attractions = [
+                    AttractionEntity(**a) if isinstance(a, dict) else a
+                    for a in raw_dict.get("attractions", [])
+                ]
+                json_neighborhoods = [
+                    NeighborhoodInfo(**n) if isinstance(n, dict) else n
+                    for n in raw_dict.get("neighborhoods", [])
+                ]
+                json_events = [
+                    LocalEvent(**e) if isinstance(e, dict) else e
+                    for e in raw_dict.get("local_events", [])
+                ]
+                json_cautions = [
+                    TouristCaution(**c) if isinstance(c, dict) else c
+                    for c in raw_dict.get("tourist_cautions", [])
+                ]
+                json_safety_advisories = [
+                    SafetyAdvisory(**s) if isinstance(s, dict) else s
+                    for s in raw_dict.get("safety_advisories", [])
+                ]
+                json_official_claims = [
+                    OfficialClaim(**c) if isinstance(c, dict) else c
+                    for c in raw_dict.get("official_claims", [])
+                ]
+                json_ugc_signals = [
+                    UGCSignal(**u) if isinstance(u, dict) else u
+                    for u in raw_dict.get("ugc_signals", [])
+                ]
+                json_caution_flags = raw_dict.get("caution_flags", [])
+                res = DestinationResearchResult(
+                    destination=destination,
+                    overview=overview,
+                    attractions=deduplicate_attractions(json_attractions),
+                    cultural_guidance=cultural,
+                    transit_overview=transit,
+                    neighborhoods=json_neighborhoods,
+                    local_events=json_events,
+                    tourist_cautions=json_cautions,
+                    safety_advisories=json_safety_advisories,
+                    official_claims=json_official_claims,
+                    ugc_signals=json_ugc_signals,
+                    caution_flags=json_caution_flags,
+                    retrieved_at=raw_dict.get("retrieved_at", retrieved_now),
+                    source_published_at=raw_dict.get(
+                        "source_published_at", "2026-01-15T00:00:00Z"
+                    ),
+                    primary_source_authority=classify_source_authority(provider_id),
+                    data_status=raw_dict.get("data_status", "verified"),
+                    is_estimate=raw_dict.get("is_estimate", is_search_snippet),
+                    warnings=raw_dict.get("warnings", []),
+                )
+                score, comp = calculate_quality_score(res)
+                res.quality_score = score
+                res.quality_components = comp
+                return res
+        except Exception:  # noqa: BLE001, S110
+            pass
     dest_id = f"dest_{re.sub(r'[^a-z0-9]', '_', destination.lower())}"
     overview = DestinationOverview(
         destination_id=dest_id,

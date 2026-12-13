@@ -125,15 +125,17 @@ class ActivitySearchRequest(BaseModel):
 # Phase 5.3 Destination Research Domain Models (Step 15 & Step 16)
 # ============================================================================
 class SourceAuthority(str, Enum):
+    OFFICIAL = "OFFICIAL"
     OFFICIAL_GOVERNMENT = "OFFICIAL_GOVERNMENT"
     OFFICIAL_TOURISM = "OFFICIAL_TOURISM"
-    COMMUNITY_SEARCH = "COMMUNITY_SEARCH"
-    OFFICIAL = "OFFICIAL"
-    COMMERCIAL_API = "COMMERCIAL_API"
     OPEN_GEO = "OPEN_GEO"
-    ESTIMATED = "ESTIMATED"
-    WEB_SEARCH = "WEB_SEARCH"
+    OPEN_DATA = "OPEN_DATA"
+    COMMERCIAL_API = "COMMERCIAL_API"
+    VERIFIED_EVENT = "VERIFIED_EVENT"
     UGC = "UGC"
+    WEB_SEARCH = "WEB_SEARCH"
+    COMMUNITY_SEARCH = "COMMUNITY_SEARCH"
+    ESTIMATED = "ESTIMATED"
 
 
 class DestinationSearchRequest(BaseModel):
