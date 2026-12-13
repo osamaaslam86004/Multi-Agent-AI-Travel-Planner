@@ -15,7 +15,6 @@ from services.requirements_service.provider import RequirementsProvider
 
 app = FastAPI(title="Travel Requirements & Safety Agent Service", version="2.0.0")
 provider = RequirementsProvider()
-
 CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
 
 

@@ -37,20 +37,16 @@ from services.requirements_service.provider import RequirementsProvider
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.requirements_worker")
-
 REDIS_URL = get_settings().redis.url
 STREAM_IN = "stream:travel:planning:initiated"
 STREAM_OUT = "stream:travel:requirements:completed"
 CONSUMER_GROUP = "cg-requirements-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"requirements-worker-{HOSTNAME}-{os.getpid()}"
-
 setup_telemetry(service_name="requirements-service")
 tracer = get_tracer("travelbrain.requirements_worker")
-
 event_bus = EventBus(redis_url=REDIS_URL)
 provider = RequirementsProvider(redis_url=REDIS_URL)
-
 stop_event = asyncio.Event()
 is_healthy = True
 
@@ -89,15 +85,12 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
         payload_dict = raw_data
     else:
         payload_dict = raw_data.model_dump()
-
     planning_payload = PlanningInitiatedPayload(**payload_dict)
     correlation_id = planning_payload.correlation_id or cloud_event.id
     tenant_id = planning_payload.tenant_id or "default"
     attempt_id = planning_payload.attempt_id or 1
     trip_id = planning_payload.trip_id
-
     set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
-
     # Domain filtering check
     req_domains = getattr(planning_payload, "requested_domains", None) or []
     if req_domains and not any(
@@ -109,20 +102,17 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
             req_domains,
         )
         return
-
     # Check Idempotency & Fencing
     if await db_is_event_processed(tenant_id, event_id, CONSUMER_GROUP):
         logger.info(
             "Event %s already processed by consumer group %s", event_id, CONSUMER_GROUP
         )
         return
-
     if trip_id and await db_is_workflow_cancelled(tenant_id, trip_id):
         logger.warning(
             "Workflow cancelled for trip %s - aborting requirements search", trip_id
         )
         return
-
     if trip_id and not await db_is_workflow_current(tenant_id, trip_id, attempt_id):
         logger.warning(
             "Stale attempt %d for trip %s - aborting requirements search",
@@ -130,17 +120,14 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
             trip_id,
         )
         return
-
     await db_update_domain_attempt_state(
         tenant_id, trip_id, attempt_id, "requirements", "IN_PROGRESS"
     )
-
     with tracer.start_as_current_span("requirements_worker_process") as span:
         span.set_attribute("tenant_id", tenant_id)
         span.set_attribute("correlation_id", correlation_id)
         if trip_id:
             span.set_attribute("trip_id", trip_id)
-
         try:
             req_dto = RequirementsSearchRequest(
                 destination=planning_payload.destination or "Japan",
@@ -154,7 +141,6 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
             payload = await provider.search_requirements(
                 request=req_dto, tenant_id=tenant_id
             )
-
             result_event = RequirementsResultPayload(
                 correlation_id=correlation_id,
                 trip_id=trip_id,
@@ -172,7 +158,6 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
                 is_stale=False,
                 latency_ms=payload.latency_ms,
             )
-
             out_ce = CloudEvent(
                 type="travel.requirements.completed",
                 source="requirements-worker",
@@ -180,14 +165,12 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
                 tenant_id=tenant_id,
                 correlation_id=correlation_id,
             )
-
             await event_bus.publish(STREAM_OUT, out_ce)
             await db_mark_event_processed(tenant_id, event_id, CONSUMER_GROUP)
             await db_update_domain_attempt_state(
                 tenant_id, trip_id, attempt_id, "requirements", "COMPLETED"
             )
             logger.info("Successfully processed requirements for trip %s", trip_id)
-
         except Exception as exc:
             logger.exception(
                 "Failed to process requirements for trip %s: %s", trip_id, exc

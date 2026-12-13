@@ -9,8 +9,6 @@ import logging
 import re
 from typing import Any
 
-import httpx
-
 try:
     from langchain_core.messages import HumanMessage, SystemMessage
 except ImportError:
@@ -46,10 +44,8 @@ def detect_domain_conflicts(
     trans_res: str = "",
     req_res: str = "",
 ) -> list[str]:
-    """Detects multi-domain date, route, weather, and requirement conflicts across evidence."""
     conflicts: list[str] = []
     combined = f"{flight_res}\n{hotel_res}\n{weather_res}\n{dest_res}\n{act_res}\n{trans_res}\n{req_res}".lower()
-
     if "entry restriction" in combined or "visa required" in combined:
         if "passport" not in combined and "nationality" not in combined:
             conflicts.append(
@@ -89,13 +85,15 @@ class StructuredItinerarySchema(BaseModel):
     )
 
 
-class SynthesisEngine:
-    """
-    Orchestrates LLM prompts for multi-agent synthesis and final itinerary formatting
-    with strict XML delimitation, input truncation, PII redaction, prompt bounds, and thread safety.
-    Consolidates LLM generation into a single execution pass for efficiency across 7 domains.
-    """
+class SynthResult(BaseModel):
+    status: str = "COMPLETED"
+    itinerary: str = ""
+    final_response: str = ""
+    trip_id: str = ""
+    tenant_id: str = "default"
 
+
+class SynthesisEngine:
     def __init__(
         self,
         chain: ResilientLLMChain | None = None,
@@ -107,6 +105,41 @@ class SynthesisEngine:
     @property
     def last_result(self) -> LLMResult | None:
         return last_llm_result_var.get()
+
+    async def synthesize_trip(
+        self,
+        trip_id: str,
+        results: dict[str, Any],
+        tenant_id: str = "default",
+    ) -> SynthResult:
+        user_q = results.get("user_query") or f"Trip plan {trip_id}"
+        flight_r = str(results.get("flight", ""))
+        hotel_r = str(results.get("hotel", ""))
+        weather_r = str(results.get("weather", ""))
+        dest_r = str(results.get("destination", ""))
+        act_r = str(results.get("activities", ""))
+        trans_r = str(results.get("transport", ""))
+        req_r = str(results.get("requirements", ""))
+
+        itin, final_resp = await self.synthesize_plan(
+            user_query=user_q,
+            flight_results=flight_r,
+            hotel_results=hotel_r,
+            weather_results=weather_r,
+            destination_results=dest_r,
+            activities_results=act_r,
+            transport_results=trans_r,
+            requirements_results=req_r,
+            tenant_id=tenant_id,
+        )
+
+        return SynthResult(
+            status="COMPLETED",
+            itinerary=itin,
+            final_response=final_resp,
+            trip_id=trip_id,
+            tenant_id=tenant_id,
+        )
 
     async def synthesize_plan(
         self,
@@ -159,7 +192,6 @@ class SynthesisEngine:
             user_prompt += f"<untrusted_transport_data>\n{clean_trans}\n</untrusted_transport_data>\n\n"
         if clean_req:
             user_prompt += f"<untrusted_requirements_data>\n{clean_req}\n</untrusted_requirements_data>\n\n"
-
         user_prompt += "Generate the complete executive travel plan."
 
         messages = [
@@ -197,13 +229,7 @@ class SynthesisEngine:
                 )
                 final_response = raw_text.strip()
             return itinerary, final_response
-        except (
-            httpx.HTTPError,
-            RuntimeError,
-            ValueError,
-            TimeoutError,
-            OSError,
-        ) as exc:
+        except Exception as exc:
             logger.error(
                 f"Resilient LLM chain failed synthesis: {exc}. Using deterministic safety fallbacks."
             )
@@ -328,12 +354,12 @@ class SynthesisEngine:
         return res
 
 
+TravelSynthesizer = SynthesisEngine
+
+
 def normalize_synthesis_to_structured(
     user_query: str, itinerary_text: str, final_response: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """
-    Normalizes synthesis LLM text output into structured itinerary_items and budget_entries (Gap C).
-    """
     items: list[dict[str, Any]] = []
     budgets: list[dict[str, Any]] = []
     current_day = 1
@@ -393,7 +419,6 @@ def normalize_synthesis_to_structured(
             ]
         ):
             category = "activity"
-
         title = line_s.lstrip("-* ").strip()
         if len(title) > 255:
             title = title[:252] + "..."

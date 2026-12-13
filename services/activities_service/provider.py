@@ -46,7 +46,6 @@ from services.common.resilience import CircuitBreaker
 from services.common.schemas import ProviderResult
 
 logger = logging.getLogger("travelbrain.activities_provider")
-
 viator_breaker = CircuitBreaker(
     "ViatorActivitiesBreaker", fail_max=3, reset_timeout=30.0
 )
@@ -85,7 +84,6 @@ class ActivitiesProvider:
         self._redis: Any = None
         self.lock_manager = BoundedLockManager(max_locks=1000)
         self.registry = ActivitiesProviderRegistry()
-
         # Instantiate adapters for all 11 cataloged activity providers
         self.adapters = {
             "viator_experiences_mcp": ViatorExperiencesMCPAdapter(),
@@ -131,7 +129,6 @@ class ActivitiesProvider:
         dest_norm = destination.strip() or "Global Destination"
         ctx = context or ActivityContext(tenant_id=tenant_id)
         cache_key = f"act_cache:{tenant_id}:{hashlib.sha256(dest_norm.lower().encode()).hexdigest()[:16]}"
-
         redis_client = await self.get_redis()
         if redis_client is not None:
             try:
@@ -142,7 +139,6 @@ class ActivitiesProvider:
                     return ActivitySearchPayload(**val)
             except Exception as exc:
                 logger.debug("Activities cache read error: %s", exc)
-
         async with self.lock_manager.lock(cache_key):
             if redis_client is not None:
                 try:
@@ -153,11 +149,9 @@ class ActivitiesProvider:
                         return ActivitySearchPayload(**val)
                 except Exception as exc:
                     logger.debug("Activities lock recheck error: %s", exc)
-
             payload = await self._execute_tiered_search(
                 dest_norm, category, max_price, ctx
             )
-
             if redis_client is not None and payload and not payload.degraded:
                 try:
                     await redis_client.setex(
@@ -165,7 +159,6 @@ class ActivitiesProvider:
                     )
                 except Exception as exc:
                     logger.debug("Activities cache write error: %s", exc)
-
             return payload
 
     async def _execute_tiered_search(
@@ -176,7 +169,6 @@ class ActivitiesProvider:
         context: ActivityContext,
     ) -> ActivitySearchPayload:
         raw_activities: list[ActivityEntity] = []
-
         # Tier 1: Structured Inventory Providers
         t1_chain = [
             "viator_experiences_mcp",
@@ -204,7 +196,6 @@ class ActivitiesProvider:
                             raw_activities.append(normalize_activity_entity(item, pid))
                 except Exception as exc:
                     logger.warning("Tier 1 activity provider %s failed: %s", pid, exc)
-
         # Tier 2: POI & Civic Providers (if Tier 1 yielded few results or for coverage)
         t2_chain = ["google_places_new_mcp", "osm_overpass_mcp", "us_nps_mcp"]
         for pid in t2_chain:
@@ -227,7 +218,6 @@ class ActivitiesProvider:
                             raw_activities.append(normalize_activity_entity(item, pid))
                 except Exception as exc:
                     logger.warning("Tier 2 activity provider %s failed: %s", pid, exc)
-
         # Tier 3: UGC Ratings & Review Volume Enrichment
         if self.registry.is_enabled("tripadvisor_content_mcp"):
             adapter = self.adapters.get("tripadvisor_content_mcp")
@@ -253,7 +243,6 @@ class ActivitiesProvider:
                     logger.warning(
                         "Tier 3 UGC provider tripadvisor_content_mcp failed: %s", exc
                     )
-
         # Tier 4: Fallback if no structured activities discovered
         degraded = False
         if not raw_activities and self.registry.is_enabled("web_research_fallback_mcp"):
@@ -279,13 +268,11 @@ class ActivitiesProvider:
                             )
                 except Exception as exc:
                     logger.warning("Tier 4 web fallback provider failed: %s", exc)
-
         # Deduplicate and rank activities
         deduped = deduplicate_activities(raw_activities)
         ranked = rank_activities(deduped, category=category, max_price=max_price)
         rain_alts, rain_flags = match_rain_alternatives(ranked)
         constraints = extract_scheduling_constraints(ranked)
-
         return ActivitySearchPayload(
             destination=destination,
             activities=ranked,
@@ -316,7 +303,6 @@ class ActivitiesProvider:
         """
         inventory_chain = ["viator_experiences_mcp", "peek_mcp", "ticketmaster_mcp"]
         ctx = ActivityContext(tenant_id=tenant_id)
-
         for pid in inventory_chain:
             if not self.registry.is_enabled(pid):
                 continue
@@ -334,7 +320,6 @@ class ActivitiesProvider:
                     logger.warning(
                         "Inventory availability provider %s failed: %s", pid, exc
                     )
-
         # Fail closed for availability (No POI/UGC fallback)
         now_utc = datetime.now(UTC)
         return ProviderResult(

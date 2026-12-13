@@ -46,7 +46,6 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(norm_nightly.amount, Decimal("200.00"))
         self.assertEqual(norm_total.amount, Decimal("600.00"))
         self.assertEqual(norm_total.currency, "EUR")
-
         # Test date-based stay duration calculation
         dur = calculate_stay_duration("2026-06-01", "2026-06-05")
         self.assertEqual(dur, 4)
@@ -67,7 +66,6 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
             total_stay_price=Money(amount=Decimal("400.00"), currency="USD"),
             nights=2,
         )
-
         norm_list = normalize_stay_basis([off1, off2], target_nights=4, target_guests=2)
         self.assertEqual(len(norm_list), 2)
         self.assertEqual(norm_list[0].nights, 4)
@@ -79,11 +77,9 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
         """Verify separation of physical star rating from guest review score (Step 14)."""
         snippet = "Luxury 5-Star Grand Hotel in Rome city center. Guest Rating: 8.8/10 based on 1,450 reviews."
         stars, guest_score, rev_count = extract_star_rating_and_guest_score(snippet)
-
         self.assertEqual(stars, 5.0)
         self.assertEqual(guest_score, 8.8)
         self.assertEqual(rev_count, 1450)
-
         prop = HotelProperty(
             property_name="Grand Hotel",
             star_rating=stars,
@@ -102,7 +98,6 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
         dist = calculate_haversine_distance(41.8950, 12.4850, 41.8902, 12.4922)
         self.assertGreater(dist, 0.0)
         self.assertLess(dist, 2.0)
-
         loc_qual = evaluate_location_quality(
             property_lat=41.8950,
             property_lon=12.4850,
@@ -135,10 +130,8 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
         ]
         _, norm_fam = normalize_amenities(raw_fam_amenities)
         fam_ev = evaluate_family_suitability(norm_fam, raw_fam_amenities)
-
         self.assertIn(fam_ev.level, ["HIGH", "MEDIUM"])
         self.assertGreaterEqual(len(fam_ev.supporting_amenities), 3)
-
         raw_biz_amenities = [
             "Free High Speed Wi-Fi",
             "Work Desk & Business Center",
@@ -147,7 +140,6 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
         ]
         _, norm_biz = normalize_amenities(raw_biz_amenities)
         biz_ev = evaluate_business_suitability(norm_biz, raw_biz_amenities)
-
         self.assertEqual(biz_ev.level, "HIGH")
         self.assertGreaterEqual(len(biz_ev.supporting_amenities), 3)
 
@@ -174,7 +166,6 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
             total_stay_price=Money(amount=Decimal("350.00"), currency="USD"),
             refundable=True,
         )
-
         prop2 = HotelProperty(
             property_name="Budget Inn",
             locality="Rome",
@@ -191,7 +182,6 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
             total_stay_price=Money(amount=Decimal("80.00"), currency="USD"),
             refundable=False,
         )
-
         prefs = {
             "nights": 2,
             "guests": 2,
@@ -201,7 +191,6 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
             "family": True,
             "max_budget": 500.0,
         }
-
         ranked = compare_and_rank_hotels([off1, off2], prefs)
         self.assertEqual(len(ranked), 2)
         self.assertEqual(ranked[0]["rank"], 1)
@@ -215,14 +204,12 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
         tracker = HotelPriceTracker()
         prop_id = "prop_rome_grand"
         c_in, c_out = "2026-07-01", "2026-07-05"
-
         # 1 observation -> UNKNOWN trend (no false claims)
         tracker.record_price_observation(
             prop_id, c_in, c_out, Money(amount=Decimal("200.00"), currency="USD")
         )
         trend1 = tracker.get_price_trend(prop_id, c_in, c_out)
         self.assertEqual(trend1["trend"], "UNKNOWN")
-
         # 2nd observation -> Valid trend detected
         tracker.record_price_observation(
             prop_id, c_in, c_out, Money(amount=Decimal("250.00"), currency="USD")

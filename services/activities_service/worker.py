@@ -36,20 +36,16 @@ from services.core.config import get_settings
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.activities_worker")
-
 REDIS_URL = get_settings().redis.url
 STREAM_IN = "stream:travel:planning:initiated"
 STREAM_OUT = "stream:travel:activities:completed"
 CONSUMER_GROUP = "cg-activities-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"activities-worker-{HOSTNAME}-{os.getpid()}"
-
 setup_telemetry(service_name="activities-service")
 tracer = get_tracer("travelbrain.activities_worker")
-
 event_bus = EventBus(redis_url=REDIS_URL)
 provider = ActivitiesProvider(redis_url=REDIS_URL)
-
 stop_event = asyncio.Event()
 is_healthy = True
 
@@ -109,13 +105,11 @@ async def handle_planning_initiated(
         if isinstance(data, dict)
         else getattr(data, "requested_domains", None)
     )
-
     set_log_context(
         correlation_id=correlation_id,
         tenant_id=tenant_id,
         traceparent=event.traceparent,
     )
-
     if requested_domains and "activities" not in requested_domains:
         logger.info(
             f"Activities domain not in requested_domains {requested_domains}; skipping event '{event.id}'."
@@ -123,21 +117,17 @@ async def handle_planning_initiated(
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
-
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         logger.info(f"Duplicate event '{event.id}' already processed; skipping.")
         return
-
     if await db_is_workflow_cancelled(tenant_id, correlation_id):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
-
     if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
-
     query = data.get("user_query") if isinstance(data, dict) else data.user_query
     destination = (
         data.get("destination")
@@ -151,7 +141,6 @@ async def handle_planning_initiated(
         domain="activities",
         status="PROCESSING",
     )
-
     target_dest = destination or query or "Global Destination"
     start_time = asyncio.get_event_loop().time()
     try:
@@ -159,7 +148,6 @@ async def handle_planning_initiated(
             destination=target_dest, tenant_id=tenant_id
         )
         elapsed_ms = (asyncio.get_event_loop().time() - start_time) * 1000.0
-
         out_payload = ActivityResultPayload(
             correlation_id=correlation_id,
             trip_id=trip_id,
@@ -175,7 +163,6 @@ async def handle_planning_initiated(
             domain="activities",
             latency_ms=elapsed_ms,
         )
-
         out_event = CloudEvent[ActivityResultPayload](
             source="activities-service",
             type="travel.activities.completed",
@@ -183,7 +170,6 @@ async def handle_planning_initiated(
             traceparent=event.traceparent,
             data=out_payload,
         )
-
         await event_bus.publish(STREAM_OUT, out_event)
         await db_update_domain_attempt_state(
             tenant_id=tenant_id,
@@ -194,7 +180,6 @@ async def handle_planning_initiated(
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         logger.info(f"Successfully processed activities for {correlation_id}")
-
     except Exception as exc:
         logger.error(f"Activities search failed for {correlation_id}: {exc}")
         await db_update_domain_attempt_state(
@@ -230,11 +215,9 @@ async def main() -> None:
     await init_db_pool()
     await start_health_server()
     await event_bus.create_consumer_group(STREAM_IN, CONSUMER_GROUP)
-
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, lambda: stop_event.set())
-
     logger.info("Activities background worker initialized and polling...")
     while not stop_event.is_set():
         try:

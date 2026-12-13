@@ -58,7 +58,6 @@ class TestTransportExpansion(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(req.origin, "Amsterdam Schiphol Airport")
         self.assertEqual(req.mode, TransportMode.RAIL)
         self.assertEqual(req.passengers, 2)
-
         cost = TransportCost(
             amount=Decimal("5.90"),
             currency="EUR",
@@ -68,7 +67,6 @@ class TestTransportExpansion(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(cost.amount, Decimal)
         self.assertEqual(cost.cost_basis, CostBasis.PER_PERSON)
         self.assertEqual(cost.fare_status, FareStatus.QUOTED)
-
         step = RouteStep(
             step_index=1,
             mode=TransportMode.RAIL,
@@ -80,7 +78,6 @@ class TestTransportExpansion(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(step.step_index, 1)
         self.assertEqual(step.line_name, "NS Intercity")
-
         route = TransportRouteEntity(
             route_id="route_ns_101",
             provider_id="regional_rail_mcp",
@@ -111,7 +108,6 @@ class TestTransportExpansion(unittest.IsolatedAsyncioTestCase):
             ExpediaRecsMCPAdapter(),
         ]
         self.assertEqual(len(adapters), 9)
-
         for adapter in adapters:
             self.assertEqual(adapter.domain, "transport")
             health = await adapter.health_check()
@@ -207,7 +203,6 @@ class TestTransportExpansion(unittest.IsolatedAsyncioTestCase):
                 )
             ],
         )
-
         deduped = deduplicate_transport_routes([r1, r2, r3])
         self.assertEqual(len(deduped), 2)
         tier_names = [d.route_steps[0].line_name for d in deduped]
@@ -226,7 +221,6 @@ class TestTransportExpansion(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(est_ride.cost.amount, Decimal)
         self.assertEqual(est_ride.confidence, 0.70)
         self.assertFalse(est_ride.guaranteed_travel_time)
-
         est_transfer = estimator.estimate_airport_transfer("Airport", "City Center")
         self.assertEqual(est_transfer.cost.cost_basis, CostBasis.PER_PERSON)
         self.assertEqual(est_transfer.cost.fare_status, FareStatus.ESTIMATED)
@@ -234,7 +228,6 @@ class TestTransportExpansion(unittest.IsolatedAsyncioTestCase):
     async def test_provider_facade_priority_selection_and_quota_fallback(self):
         """Verify priority selection and automatic quota fallback from Google Routes & Mapbox to Valhalla (Step 20)."""
         provider = TransportProvider()
-
         # Mock google_routes_mcp and mapbox_mcp to raise ProviderQuotaExceededError
         with (
             patch.object(
@@ -262,13 +255,11 @@ class TestTransportExpansion(unittest.IsolatedAsyncioTestCase):
                 mode=TransportMode.DRIVING,
             )
             res = await provider.search_transport(req)
-
             self.assertGreater(len(res.routes), 0)
             # Should have fallen back to Valhalla OSM
             provider_ids = [r.provider_id for r in res.routes]
             self.assertIn("valhalla_osm_mcp", provider_ids)
             self.assertIn("Provider google_routes_mcp quota exceeded.", res.warnings)
-
         await provider.close()
 
     def test_scheduling_constraint_export(self):
@@ -333,9 +324,7 @@ class TestTransportExpansion(unittest.IsolatedAsyncioTestCase):
             subject="trip_trans_999",
             data=event_payload,
         )
-
         await transport_worker.handle_planning_initiated(event)
-
         # Assert output event was published to STREAM_OUT
         mock_publish.assert_called_once()
         published_stream, published_event = mock_publish.call_args[0]

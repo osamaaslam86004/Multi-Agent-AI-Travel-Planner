@@ -165,13 +165,11 @@ def normalize_activity_entity(raw: dict[str, Any], provider_id: str) -> Activity
         raw.get("activity_id")
         or f"act_{provider_id}_{ext_id or title.replace(' ', '_')}"
     )
-
     family_suitable: bool | None = None
     if "family_suitable" in raw and raw["family_suitable"] is not None:
         family_suitable = bool(raw["family_suitable"])
     elif "is_family_friendly" in raw and raw["is_family_friendly"] is not None:
         family_suitable = bool(raw["is_family_friendly"])
-
     accessible: bool | None = None
     if "accessible" in raw and raw["accessible"] is not None:
         accessible = bool(raw["accessible"])
@@ -181,7 +179,6 @@ def normalize_activity_entity(raw: dict[str, Any], provider_id: str) -> Activity
             accessible = True
         elif wheelchair_val in ("no", "false", "0"):
             accessible = False
-
     duration_mins: int | None = None
     raw_dur = raw.get("duration_minutes") or raw.get("duration")
     if raw_dur is not None:
@@ -192,7 +189,6 @@ def normalize_activity_entity(raw: dict[str, Any], provider_id: str) -> Activity
                 duration_mins = int(float(raw_dur) * 60)
             except (ValueError, TypeError):
                 pass
-
     ticket_prices = parse_ticket_prices(raw.get("ticket_prices"))
     opening_hours = parse_opening_hours(raw.get("opening_hours"))
     booking_url = validate_booking_url(raw.get("booking_url"))
@@ -200,13 +196,11 @@ def normalize_activity_entity(raw: dict[str, Any], provider_id: str) -> Activity
     in_out = normalize_indoor_outdoor(
         raw.get("indoor_outdoor"), raw.get("category", "")
     )
-
     prov_ref = f"{provider_id}:{ext_id or title}"
     existing_refs = raw.get("provenance_refs", [])
     refs = list(existing_refs) if isinstance(existing_refs, list) else []
     if prov_ref not in refs:
         refs.append(prov_ref)
-
     return ActivityEntity(
         activity_id=act_id,
         provider_id=provider_id,
@@ -244,9 +238,7 @@ def deduplicate_activities(activities: list[ActivityEntity]) -> list[ActivityEnt
     """
     if not activities:
         return []
-
     deduped: list[ActivityEntity] = []
-
     for act in activities:
         matched = False
         for i, existing in enumerate(deduped):
@@ -258,17 +250,14 @@ def deduplicate_activities(activities: list[ActivityEntity]) -> list[ActivityEnt
                 and act.provider_id == existing.provider_id
                 and act.external_id == existing.external_id
             )
-
             dist_km = calculate_haversine_distance(
                 act.latitude, act.longitude, existing.latitude, existing.longitude
             )
             title_sim = calculate_title_similarity(act.title, existing.title)
             geo_match = dist_km <= 0.15 and title_sim >= 0.88
-
             if exact_match or geo_match:
                 matched = True
                 merged_refs = list(set(existing.provenance_refs + act.provenance_refs))
-
                 is_act_authoritative = act.is_official or act.provider_id in (
                     "viator_experiences_mcp",
                     "peek_mcp",
@@ -287,14 +276,12 @@ def deduplicate_activities(activities: list[ActivityEntity]) -> list[ActivityEnt
                         "us_nps_mcp",
                     )
                 )
-
                 if is_act_authoritative and not is_exist_authoritative:
                     primary = act
                     secondary = existing
                 else:
                     primary = existing
                     secondary = act
-
                 merged_entity = ActivityEntity(
                     activity_id=primary.activity_id,
                     provider_id=primary.provider_id,
@@ -339,10 +326,8 @@ def deduplicate_activities(activities: list[ActivityEntity]) -> list[ActivityEnt
                 )
                 deduped[i] = merged_entity
                 break
-
         if not matched:
             deduped.append(act)
-
     return deduped
 
 

@@ -19,33 +19,27 @@ class FlightSegment(BaseModel):
     """Normalized flight segment model (Step 10)."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
-
     segment_id: str = Field(default_factory=lambda: f"seg_{uuid.uuid4().hex[:10]}")
     marketing_airline: str
     marketing_airline_code: str | None = None
     operating_airline: str | None = None
     operating_airline_code: str | None = None
     flight_number: str
-
     origin_airport: str  # IATA/ICAO code e.g. 'SFO'
     origin_city: str | None = None
     origin_terminal: str | None = None
     origin_timezone: str | None = None
-
     destination_airport: str  # IATA/ICAO code e.g. 'JFK'
     destination_city: str | None = None
     destination_terminal: str | None = None
     destination_timezone: str | None = None
-
     departure_time_local: str
     departure_time_utc: str | None = None
     arrival_time_local: str
     arrival_time_utc: str | None = None
-
     duration_minutes: int | None = None
     date_rollover_days: int = 0
     is_overnight: bool = False
-
     cabin_class: str = "economy"
     fare_family: str | None = None
     baggage_allowance: str | None = None  # Null if unknown; do not infer
@@ -68,33 +62,27 @@ class FlightItineraryOffer(BaseModel):
     """Normalized flight itinerary offer response model (Step 10)."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
-
     offer_id: str = Field(default_factory=lambda: f"off_{uuid.uuid4().hex[:12]}")
     provider_id: str = "aviationstack_mcp"
     provider_name: str = "AviationStack MCP Provider"
-
     origin: str
     destination: str
     segments: list[FlightSegment] = Field(default_factory=list)
     layovers: list[FlightLayover] = Field(default_factory=list)
-
     stop_count: int = 0
     total_duration_minutes: int = 0
     is_overnight_journey: bool = False
-
     base_fare: Money | None = None
     taxes_and_fees: Money | None = None
     total_price: Money
     price_per_passenger: Money | None = None
     passenger_count: int = Field(default=1, ge=1)
     passenger_composition: str = "1 Adult"
-
     refundable: bool | None = None  # Null if unknown
     change_allowed: bool | None = None  # Null if unknown
     booking_link: str | None = None
     booking_reference: str | None = None
     offer_expires_at: str | None = None
-
     data_status: str = "verified"  # 'verified', 'estimated', 'degraded'
     fetched_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     source_reference: str | None = None
@@ -112,18 +100,15 @@ def validate_segment_continuity(
     warnings: list[str] = []
     if not segments:
         return False, ["No flight segments supplied."]
-
     for i in range(len(segments) - 1):
         curr_seg = segments[i]
         next_seg = segments[i + 1]
-
         # Airport continuity
         if curr_seg.destination_airport.upper() != next_seg.origin_airport.upper():
             warnings.append(
                 f"Discontinuous airports between segment {i + 1} ({curr_seg.destination_airport}) "
                 f"and segment {i + 2} ({next_seg.origin_airport})."
             )
-
         # Chronological ordering check if UTC times available
         if curr_seg.arrival_time_utc and next_seg.departure_time_utc:
             try:
@@ -136,7 +121,6 @@ def validate_segment_continuity(
                     )
             except ValueError:
                 pass
-
     return len(warnings) == 0, warnings
 
 
@@ -148,11 +132,9 @@ def calculate_layovers(
     layovers: list[FlightLayover] = []
     if len(segments) <= 1:
         return layovers
-
     for i in range(len(segments) - 1):
         curr_seg = segments[i]
         next_seg = segments[i + 1]
-
         airport = curr_seg.destination_airport
         city = curr_seg.destination_city
         term_change = (
@@ -162,7 +144,6 @@ def calculate_layovers(
         self_transfer = (
             curr_seg.marketing_airline.lower() != next_seg.marketing_airline.lower()
         )
-
         duration = 0
         if curr_seg.arrival_time_utc and next_seg.departure_time_utc:
             try:
@@ -173,7 +154,6 @@ def calculate_layovers(
                 duration = 60  # Default estimate if parsing fails
         else:
             duration = 60
-
         is_short = duration < min_connection_time_minutes
         notes = []
         if is_short:
@@ -186,7 +166,6 @@ def calculate_layovers(
             notes.append(
                 f"Terminal change: {curr_seg.destination_terminal} -> {next_seg.origin_terminal}"
             )
-
         layovers.append(
             FlightLayover(
                 airport_code=airport,
@@ -198,7 +177,6 @@ def calculate_layovers(
                 notes="; ".join(notes) if notes else None,
             )
         )
-
     return layovers
 
 
@@ -212,13 +190,10 @@ def normalize_raw_flight_text(
     """
     offers: list[FlightItineraryOffer] = []
     now_iso = datetime.now(UTC).isoformat()
-
     if not raw_text or not raw_text.strip():
         return offers
-
     # Look for lines containing flight patterns like 'AA100', 'Flight 123', 'SFO to JFK', '$350'
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-
     # Extract price if present in text
     price_match = re.search(r"\$\s*([0-9]+(?:\.[0-9]{2})?)", raw_text)
     extracted_price = Decimal("350.00")
@@ -227,19 +202,16 @@ def normalize_raw_flight_text(
             extracted_price = Decimal(price_match.group(1))
         except InvalidOperation:
             pass
-
     # Extract origin/destination
     route_match = re.search(
         r"([A-Z]{3}|\w+)\s+(?:to|->|-)\s+([A-Z]{3}|\w+)", raw_text, re.IGNORECASE
     )
     origin = route_match.group(1).upper() if route_match else "SFO"
     destination = route_match.group(2).upper() if route_match else "JFK"
-
     # Extract flight number
     fl_match = re.search(r"\b([A-Z0-9]{2}\s*\d{1,4})\b", raw_text)
     flight_num = fl_match.group(1).replace(" ", "") if fl_match else "AA100"
     airline_name = flight_num[:2] if len(flight_num) >= 2 else "AA"
-
     seg = FlightSegment(
         marketing_airline=airline_name,
         flight_number=flight_num,
@@ -252,9 +224,7 @@ def normalize_raw_flight_text(
         duration_minutes=330,
         is_overnight=False,
     )
-
     valid_continuity, warnings = validate_segment_continuity([seg])
-
     offer = FlightItineraryOffer(
         provider_id=provider_id,
         origin=seg.origin_airport,
@@ -272,5 +242,4 @@ def normalize_raw_flight_text(
         raw_payload={"summary_text": raw_text[:500]},
     )
     offers.append(offer)
-
     return offers

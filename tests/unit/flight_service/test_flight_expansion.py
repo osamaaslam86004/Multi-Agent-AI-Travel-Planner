@@ -45,11 +45,9 @@ class TestFlightAgentExpansion(unittest.IsolatedAsyncioTestCase):
             arrival_time_local="07:00 PM",
             arrival_time_utc="2026-12-16T00:00:00Z",
         )
-
         valid, warnings = validate_segment_continuity([s1, s2])
         self.assertTrue(valid)
         self.assertEqual(len(warnings), 0)
-
         # Discontinuous airports
         s2_discontinuous = FlightSegment(
             marketing_airline="AA",
@@ -89,7 +87,6 @@ class TestFlightAgentExpansion(unittest.IsolatedAsyncioTestCase):
             arrival_time_local="05:30 PM",
             arrival_time_utc="2026-12-15T22:30:00Z",
         )
-
         layovers = calculate_layovers([s1, s2], min_connection_time_minutes=45)
         self.assertEqual(len(layovers), 1)
         lay = layovers[0]
@@ -139,7 +136,6 @@ class TestFlightAgentExpansion(unittest.IsolatedAsyncioTestCase):
             total_duration_minutes=420,
             total_price=Money(amount=Decimal("250.00"), currency="USD"),
         )
-
         ranked, diag = rank_and_filter_flights(
             [off1, off2], max_budget=Decimal("300.00")
         )

@@ -82,20 +82,17 @@ class FakeRedis:
             h["cancel_reason"] = reason
             self.zsets.get(deadline_zset, {}).pop(member, None)
             return "CANCELLED"
-
         force_partial, now_str = args[3], args[4]
         h = self.hashes.get(barrier_key, {})
         if h.get("status") in ("SYNTHESIZING", "DONE", "CANCELLED"):
             return 0
         if not h.get("user_query"):
             return 0
-
         req_raw = h.get("requested_domains")
         if req_raw:
             req_doms = [d.strip() for d in req_raw.split(",") if d.strip()]
         else:
             req_doms = ["flight", "hotel", "weather"]
-
         has_all = all(f"{d}_results" in h for d in req_doms)
         if has_all or force_partial == "true":
             h["status"] = "SYNTHESIZING"
@@ -132,7 +129,6 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(payload.requested_domains), 7)
         self.assertEqual(payload.origin_nationality, "US")
-
         dest_evt = DestinationResultPayload(
             correlation_id="cor_57_1",
             trip_id="trip_57_1",
@@ -142,7 +138,6 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(dest_evt.success)
         self.assertEqual(dest_evt.domain, "destination")
-
         act_evt = ActivityResultPayload(
             correlation_id="cor_57_1",
             trip_id="trip_57_1",
@@ -150,7 +145,6 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
             results="Senso-ji Temple visit",
         )
         self.assertEqual(act_evt.domain, "activities")
-
         trans_evt = TransportResultPayload(
             correlation_id="cor_57_1",
             trip_id="trip_57_1",
@@ -158,7 +152,6 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
             results="Narita Express to Tokyo Station",
         )
         self.assertEqual(trans_evt.domain, "transport")
-
         req_evt = RequirementsResultPayload(
             correlation_id="cor_57_1",
             trip_id="trip_57_1",
@@ -166,7 +159,6 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
             results="Visa exempt for 90 days",
         )
         self.assertEqual(req_evt.domain, "requirements")
-
         retry_doms = _default_retry_domains()
         self.assertIn("destination", retry_doms)
         self.assertIn("activities", retry_doms)
@@ -176,7 +168,6 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
     async def test_step24_dynamic_barrier_expected_domains(self):
         redis_mock = FakeRedis()
         bm = BarrierStateMachine(redis_mock)
-
         doms = [
             "flight",
             "hotel",
@@ -192,7 +183,6 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
             tenant_id="tenant_a",
             requested_domains=",".join(doms),
         )
-
         # Recording 3 domains should NOT claim synthesis when 7 are requested
         await bm.record_agent_result(
             "cor_7dom", "flight", "Flight OK", tenant_id="tenant_a"
@@ -203,15 +193,12 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
         await bm.record_agent_result(
             "cor_7dom", "weather", "Weather OK", tenant_id="tenant_a"
         )
-
         self.assertFalse(await bm.try_claim_synthesis("cor_7dom", tenant_id="tenant_a"))
-
         # Record remaining 4 domains
         for d in ["destination", "activities", "transport", "requirements"]:
             await bm.record_agent_result(
                 "cor_7dom", d, f"{d.capitalize()} OK", tenant_id="tenant_a"
             )
-
         self.assertTrue(await bm.try_claim_synthesis("cor_7dom", tenant_id="tenant_a"))
 
     async def test_step25_multi_domain_synthesis_and_conflict_detection(self):
@@ -224,12 +211,10 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
         a = "Outdoor hiking and walking tour in Montmartre"
         t = "RER B train transfer"
         r = "Visa required for non-EU travelers. Entry restriction warning."
-
         conflicts = detect_domain_conflicts(query, f, h, w, d, a, t, r)
         self.assertGreaterEqual(len(conflicts), 2)
         self.assertTrue(any("Weather Notice" in c for c in conflicts))
         self.assertTrue(any("Requirements Advisory" in c for c in conflicts))
-
         itin, dossier = await engine.synthesize_plan(
             user_query=query,
             flight_results=f,
@@ -244,7 +229,6 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Proposed Itinerary", itin)
         self.assertIn("Ground Transportation", dossier)
         self.assertIn("Travel Requirements", dossier)
-
         items, budgets = normalize_synthesis_output(query, itin, dossier)
         self.assertGreater(len(items), 0)
         self.assertEqual(len(budgets), 6)
@@ -258,7 +242,6 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
                 user_query="Plan Tokyo trip",
             )
             trip_id = draft["trip_id"]
-
             await db.transition_trip(
                 tenant_id="tenant_a",
                 trip_id=trip_id,
@@ -267,7 +250,6 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
                 actor_user_id="usr_57",
                 correlation_id="cor_57_pers",
             )
-
             res = await db.upsert_trip_result(
                 tenant_id="tenant_a",
                 user_id="usr_57",

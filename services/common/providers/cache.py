@@ -39,7 +39,6 @@ class CacheKeyManager:
         """Returns standardized TTL duration in seconds for domain and data class (Step 8)."""
         dom = domain.lower().strip()
         cls = data_class.lower().strip()
-
         if dom == "flight":
             return DomainTTL.FLIGHT
         if dom == "hotel":
@@ -67,13 +66,9 @@ class CacheKeyManager:
         date_range: str | None = None,
         schema_version: str = "1.0",
         invalidation_token: str | None = None,
+        **kwargs: Any,
     ) -> str:
-        """Standardizes cache key dimensions and hashes normalized inputs (Step 8).
-        Dimensions: tenant, domain, provider, normalized request fingerprint, locale, currency, date range.
-        Never puts credentials or raw PII in keys.
-        Format: `{domain}:cache:{tenant_id}:{provider_id}:{hash_hex}`
-        """
-        # 1. Normalize and redact PII from input params
+        """Standardizes cache key dimensions and hashes normalized inputs (Step 8)."""
         if isinstance(request_params, dict):
             clean_params = {}
             for k, v in sorted(request_params.items()):
@@ -88,17 +83,12 @@ class CacheKeyManager:
         dt_str = (date_range or "").strip().lower()
         inv_str = (invalidation_token or "").strip()
 
-        # 2. Construct raw fingerprint
         raw_fingerprint = (
             f"tenant:{tenant_id.strip()}|dom:{domain.strip()}|prov:{provider_id.strip()}|"
             f"params:{params_str}|loc:{locale.strip()}|curr:{currency.strip()}|"
             f"dt:{dt_str}|ver:{schema_version.strip()}|inv:{inv_str}"
         )
-
-        # 3. Compute SHA-256 hash (16 chars hex)
         hash_hex = hashlib.sha256(raw_fingerprint.encode("utf-8")).hexdigest()[:16]
-
-        # 4. Return namespaced cache key
         return f"{domain.strip().lower()}:cache:{tenant_id.strip()}:{provider_id.strip()}:{hash_hex}"
 
     @staticmethod
@@ -111,17 +101,18 @@ class CacheKeyManager:
             if exp_dt.tzinfo is None:
                 exp_dt = exp_dt.replace(tzinfo=UTC)
             return datetime.now(UTC) > exp_dt
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug(
                 "Failed parsing expires_at timestamp '%s': %s", expires_at_iso, exc
             )
             return False
 
 
+ProviderCacheManager = CacheKeyManager
+
+
 class CacheInvalidator:
-    """Manages cache generation tokens and invalidation triggers (Step 8).
-    Supports invalidation on provider disable, credentials rotation, schema version change, and policy change.
-    """
+    """Manages cache generation tokens and invalidation triggers (Step 8)."""
 
     def __init__(self) -> None:
         self._invalidation_tokens: dict[str, str] = {}
@@ -140,36 +131,21 @@ class CacheInvalidator:
         key = f"{tenant_id}:{domain}:{provider_id}"
         new_token = f"gen_{int(datetime.now(UTC).timestamp())}"
         self._invalidation_tokens[key] = new_token
-        logger.info(
-            "Bumped cache invalidation token for '%s' to '%s' (reason: %s)",
-            key,
-            new_token,
-            reason,
-        )
         return new_token
 
     def invalidate_on_credentials_rotation(self, provider_id: str) -> None:
-        """Bumps invalidation tokens across all domains for provider_id (Step 8)."""
         new_token = f"gen_{int(datetime.now(UTC).timestamp())}"
         for key in list(self._invalidation_tokens.keys()):
             if provider_id in key:
                 self._invalidation_tokens[key] = new_token
-        logger.info(
-            "Invalidated cache generation tokens for provider '%s' due to credential rotation",
-            provider_id,
-        )
 
     def invalidate_on_policy_change(self, tenant_id: str) -> None:
-        """Bumps invalidation tokens for all providers under tenant_id (Step 8)."""
         new_token = f"gen_{int(datetime.now(UTC).timestamp())}"
         for key in list(self._invalidation_tokens.keys()):
             if key.startswith(f"{tenant_id}:"):
                 self._invalidation_tokens[key] = new_token
-        logger.info(
-            "Invalidated cache generation tokens for tenant '%s' due to policy change",
-            tenant_id,
-        )
 
 
 global_cache_key_manager = CacheKeyManager()
 global_cache_invalidator = CacheInvalidator()
+global_cache_manager = global_cache_key_manager

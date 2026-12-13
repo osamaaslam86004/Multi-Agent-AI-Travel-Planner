@@ -10,7 +10,6 @@ from typing import Any
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.barrier")
-
 CLAIM_BARRIER_LUA = """
 local barrier_key = KEYS[1]
 local deadline_zset = KEYS[2]
@@ -23,7 +22,6 @@ local query = redis.call('HGET', barrier_key, 'user_query')
 if not query or query == '' then
     return 0
 end
-
 local req_doms_raw = redis.call('HGET', barrier_key, 'requested_domains')
 local req_doms = {}
 if req_doms_raw and req_doms_raw ~= '' then
@@ -33,7 +31,6 @@ if req_doms_raw and req_doms_raw ~= '' then
 else
     req_doms = {'flight', 'hotel', 'weather'}
 end
-
 local force_partial = ARGV[2]
 local has_all = 1
 for i, dom in ipairs(req_doms) do
@@ -43,7 +40,6 @@ for i, dom in ipairs(req_doms) do
         break
     end
 end
-
 if has_all == 1 or force_partial == 'true' then
     redis.call('HSET', barrier_key, 'status', 'SYNTHESIZING')
     redis.call('HSET', barrier_key, 'synthesis_started_at', tostring(ARGV[3]))
@@ -51,7 +47,6 @@ if has_all == 1 or force_partial == 'true' then
 end
 return 0
 """
-
 CANCEL_BARRIER_LUA = """
 local barrier_key = KEYS[1]
 local deadline_zset = KEYS[2]
@@ -249,7 +244,6 @@ class BarrierStateMachine:
             if status != "GATHERING":
                 await self.redis.zrem(self.deadline_zset, member)
                 continue
-
             req_doms_raw = data.get("requested_domains")
             if req_doms_raw:
                 domains_to_check = [
@@ -257,7 +251,6 @@ class BarrierStateMachine:
                 ]
             else:
                 domains_to_check = ["flight", "hotel", "weather"]
-
             updates = {}
             for dom in domains_to_check:
                 field = f"{dom}_results"
@@ -267,7 +260,6 @@ class BarrierStateMachine:
                     )
                     updates[f"{dom}_degraded"] = "true"
                     updates[f"{dom}_source"] = "timeout_fallback"
-
             if updates:
                 await self.redis.hset(barrier_key, mapping=updates)
             claimed = await self.try_claim_synthesis(

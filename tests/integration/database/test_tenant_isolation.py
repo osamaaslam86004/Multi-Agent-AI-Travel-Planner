@@ -100,12 +100,10 @@ class TestPostgresTenantIsolation(unittest.IsolatedAsyncioTestCase):
             "trips",
             {"trip_id": "trip_001", "tenant_id": "tenant-alpha", "title": "Alpha Trip"},
         )
-
         # Verify Tenant A sees 1 trip
         alpha_trips = self.db.select("trips")
         self.assertEqual(len(alpha_trips), 1)
         self.assertEqual(alpha_trips[0]["title"], "Alpha Trip")
-
         # Switch to Tenant B context
         self.db.set_tenant_context("tenant-beta")
         beta_trips = self.db.select("trips")
@@ -140,17 +138,14 @@ class TestPostgresTenantIsolation(unittest.IsolatedAsyncioTestCase):
                 "title": "Beta Confidential",
             },
         )
-
         # Switch context to Tenant A
         self.db.set_tenant_context("tenant-alpha")
         with self.assertRaises(PermissionError):
             self.db.update(
                 "trips", "trip_id", "trip_beta_1", {"title": "Compromised Title"}
             )
-
         deleted = self.db.delete("trips", "trip_id", "trip_beta_1")
         self.assertFalse(deleted, "Tenant A cannot delete Tenant B rows")
-
         # Verify Tenant B row remains intact
         self.db.set_tenant_context("tenant-beta")
         beta_rows = self.db.select("trips")
@@ -164,7 +159,6 @@ class TestPostgresTenantIsolation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             len(rows), 0, "Unset tenant context must fail closed returning 0 rows"
         )
-
         with self.assertRaises(RuntimeError):
             self.db.insert(
                 "trips",
@@ -187,7 +181,6 @@ class TestPostgresTenantIsolation(unittest.IsolatedAsyncioTestCase):
                 "status": "QUEUED",
             },
         )
-
         self.db.set_tenant_context("tenant-beta")
         attempts = self.db.select("trip_workflow_attempts")
         self.assertEqual(len(attempts), 0)

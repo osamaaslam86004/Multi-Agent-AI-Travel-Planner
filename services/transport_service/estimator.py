@@ -46,18 +46,14 @@ class RouteCostEstimator:
         """Estimates taxi / ride-share fare based on distance and duration (Step 20)."""
         dist_m = distance_meters if distance_meters is not None else 15000
         dur_s = duration_seconds if duration_seconds is not None else 1200
-
         dist_km = Decimal(str(dist_m)) / Decimal("1000.0")
         dur_min = Decimal(str(dur_s)) / Decimal("60.0")
-
         est_fare = (
             self.base_taxi_flagfall
             + (dist_km * self.per_km_rate)
             + (dur_min * self.per_min_rate)
         ).quantize(Decimal("0.01"))
-
         now_utc = datetime.now(UTC).isoformat()
-
         return TransportRouteEntity(
             route_id=f"est_rideshare_{hash(f'{origin}_{destination}') & 0xFFFFFFFF}",
             provider_id="transport_estimator",
@@ -101,15 +97,12 @@ class RouteCostEstimator:
         """Estimates airport transfer fare (rail express or express shuttle baseline)."""
         dist_m = distance_meters if distance_meters is not None else 25000
         dur_s = duration_seconds if duration_seconds is not None else 1800
-
         # Typical express rail / airport shuttle flat rate baseline
         dist_km = Decimal(str(dist_m)) / Decimal("1000.0")
         est_fare = (Decimal("10.00") + (dist_km * Decimal("0.30"))).quantize(
             Decimal("0.01")
         )
-
         now_utc = datetime.now(UTC).isoformat()
-
         return TransportRouteEntity(
             route_id=f"est_transfer_{hash(f'{origin}_{destination}') & 0xFFFFFFFF}",
             provider_id="transport_estimator",
@@ -153,11 +146,9 @@ class RouteCostEstimator:
         """Estimates public transit fare baseline."""
         dist_m = distance_meters if distance_meters is not None else 10000
         dur_s = duration_seconds if duration_seconds is not None else 1500
-
         # Flat metro / bus ticket estimate baseline
         est_fare = Decimal("3.20")
         now_utc = datetime.now(UTC).isoformat()
-
         return TransportRouteEntity(
             route_id=f"est_transit_{hash(f'{origin}_{destination}') & 0xFFFFFFFF}",
             provider_id="transport_estimator",

@@ -16,13 +16,11 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
-
 MultiServerMCPClient: Any
 try:
     from langchain_mcp_adapters.client import MultiServerMCPClient
 except ImportError:
     MultiServerMCPClient = None
-
 from services.common.locks import BoundedLockManager
 from services.common.providers.registry import global_provider_registry
 from services.common.resilience import CircuitBreaker
@@ -30,10 +28,8 @@ from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.hotel_service")
-
 tavily_breaker = CircuitBreaker("TavilyHotelBreaker", fail_max=3, reset_timeout=30.0)
 mcp_breaker = CircuitBreaker("DuckDuckGoMCPBreaker", fail_max=3, reset_timeout=20.0)
-
 APPROVED_HOTEL_TOOLS = {
     "duckduckgo_search",
     "ddg_search",
@@ -146,7 +142,6 @@ class HotelProvider:
                             logger.debug("Ignoring MCP client close error: %s", exc)
                         break
                 setattr(self, client_attr, None)
-
         if self._redis is not None:
             try:
                 await self._redis.close()
@@ -182,7 +177,6 @@ class HotelProvider:
             r = await self.get_redis()
         except Exception as exc:  # noqa: BLE001
             logger.warning("Hotel Redis access failed: %s", exc)
-
         if r:
             try:
                 cached_data = await r.get(cache_key)
@@ -204,7 +198,6 @@ class HotelProvider:
                     return res
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Hotel cache read failed (%s): %s", cache_key, exc)
-
         async with self.lock_manager.lock(cache_key):
             if r:
                 try:
@@ -224,7 +217,6 @@ class HotelProvider:
                     logger.warning(
                         "Hotel cache re-read failed (%s): %s", cache_key, exc
                     )
-
             results = await self._execute_tiered_search(target_location, tenant_id)
             if r and not results.degraded:
                 try:
@@ -255,7 +247,6 @@ class HotelProvider:
                     target_location,
                     exc,
                 )
-
         adapter_ddg = global_provider_registry.select_adapter(
             "hotel", "hotel.fallback_search", tenant_id
         )
@@ -270,7 +261,6 @@ class HotelProvider:
                     target_location,
                     exc,
                 )
-
         return self._fallback_hotels(target_location)
 
     async def _fetch_tavily_hotels(self, location: str) -> str:

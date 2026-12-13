@@ -78,16 +78,13 @@ def evaluate_location_quality(
             transit_access_score=5.0,
             location_score=50.0,
         )
-
     dist_km = calculate_haversine_distance(
         property_lat, property_lon, anchor_lat, anchor_lon
     )
     walk_min = round(dist_km * 12.0, 1)  # Approx 12 min per km walking
-
     # Score calculation: 100 at 0km, declining to 0 at 20km
     score = max(0.0, min(100.0, round(100.0 - (dist_km * 5.0), 1)))
     transit_score = max(1.0, min(10.0, round(10.0 - (dist_km * 0.4), 1)))
-
     return LocationQuality(
         anchor_name=anchor_name,
         distance_km=dist_km,
@@ -120,7 +117,6 @@ def evaluate_family_suitability(
     """Grades family suitability based on explicit evidence (Step 14)."""
     supporting: list[str] = []
     score = 0.0
-
     raw_lower = [a.lower() for a in raw_amenities]
     if AmenityCategory.FAMILY in amenities or any(
         "family" in a or "kids" in a or "child" in a for a in raw_lower
@@ -138,7 +134,6 @@ def evaluate_family_suitability(
     if AmenityCategory.AIR_CONDITIONING in amenities:
         supporting.append("In-room climate control / AC")
         score += 0.15
-
     score = min(1.0, score)
     if score >= 0.7:
         level = "HIGH"
@@ -148,13 +143,11 @@ def evaluate_family_suitability(
         level = "LOW"
     else:
         level = "UNSUPPORTED"
-
     policy_notes = (
         "Policy evidence verified."
         if supporting
         else "No explicit family amenities or policies verified in source data."
     )
-
     return FamilySuitabilityEvidence(
         level=level,
         supporting_amenities=supporting,
@@ -171,7 +164,6 @@ def evaluate_business_suitability(
     """Grades business suitability based on explicit evidence (Step 14)."""
     supporting: list[str] = []
     score = 0.0
-
     raw_lower = [a.lower() for a in raw_amenities]
     if AmenityCategory.WIFI in amenities:
         supporting.append("High-speed Wi-Fi / Internet access")
@@ -189,7 +181,6 @@ def evaluate_business_suitability(
     if AmenityCategory.PARKING in amenities:
         supporting.append("On-site parking access")
         score += 0.15
-
     score = min(1.0, score)
     if score >= 0.7:
         level = "HIGH"
@@ -199,13 +190,11 @@ def evaluate_business_suitability(
         level = "LOW"
     else:
         level = "UNSUPPORTED"
-
     policy_notes = (
         "Business amenities verified."
         if supporting
         else "No explicit business facilities verified in source data."
     )
-
     return BusinessSuitabilityEvidence(
         level=level,
         supporting_amenities=supporting,
@@ -226,7 +215,6 @@ def normalize_stay_basis(
     normalized_offers: list[HotelOfferNormalized] = []
     valid_nights = max(1, target_nights)
     valid_guests = max(1, target_guests)
-
     for off in offers:
         copy_off = off.model_copy(deep=True)
         # Adjust price per night and total stay price if nights differ
@@ -239,10 +227,8 @@ def normalize_stay_basis(
             copy_off.price_per_night = n_price
             copy_off.total_stay_price = t_price
             copy_off.nights = valid_nights
-
         copy_off.guest_basis = valid_guests
         normalized_offers.append(copy_off)
-
     return normalized_offers
 
 
@@ -256,21 +242,16 @@ def compare_and_rank_hotels(
     """
     if not offers:
         return []
-
     prefs = preferences or {}
     target_nights = int(prefs.get("nights", 1))
     target_guests = int(prefs.get("guests", 1))
-
     # 1. Normalize stay basis
     norm_offers = normalize_stay_basis(offers, target_nights, target_guests)
-
     # 2. Extract anchor coordinates if provided
     anchor_lat = prefs.get("anchor_lat")
     anchor_lon = prefs.get("anchor_lon")
     anchor_name = prefs.get("anchor_name", "City Center")
-
     ranked_results: list[dict[str, Any]] = []
-
     for off in norm_offers:
         # Evaluate suitability evidence
         fam_ev = evaluate_family_suitability(
@@ -281,7 +262,6 @@ def compare_and_rank_hotels(
         )
         off.family_suitability = fam_ev
         off.business_suitability = biz_ev
-
         # Evaluate location quality
         loc_qual = evaluate_location_quality(
             off.property.latitude,
@@ -290,22 +270,17 @@ def compare_and_rank_hotels(
             anchor_lon,
             anchor_name,
         )
-
         # Get neighborhood safety context separately
         safety_ctx = get_neighborhood_safety_context(off.property.neighborhood)
-
         # Calculate multi-factor match score (0 to 100)
         # Price score (25%)
         tot_price = float(off.total_stay_price.amount)
         max_budget = float(prefs.get("max_budget", 500.0))
         price_score = max(0.0, min(100.0, 100.0 - (tot_price / max_budget * 50.0)))
-
         # Guest review score (25%) - distinct from star rating
         guest_score = (off.property.guest_rating_score or 7.0) * 10.0  # 0-100 scale
-
         # Location score (20%)
         location_score = loc_qual.location_score
-
         # Amenity / Suitability score (20%)
         suitability_score = (
             (fam_ev.evidence_score if prefs.get("family") else biz_ev.evidence_score)
@@ -313,10 +288,8 @@ def compare_and_rank_hotels(
             if (prefs.get("family") or prefs.get("business"))
             else 70.0
         )
-
         # Cancellation flex score (10%)
         cancellation_score = 100.0 if off.refundable else 50.0
-
         overall_score = round(
             (price_score * 0.25)
             + (guest_score * 0.25)
@@ -325,7 +298,6 @@ def compare_and_rank_hotels(
             + (cancellation_score * 0.10),
             1,
         )
-
         ranked_results.append(
             {
                 "offer": off,
@@ -344,12 +316,10 @@ def compare_and_rank_hotels(
                 },
             }
         )
-
     # Sort by overall match_score descending
     ranked_results.sort(key=lambda x: x["match_score"], reverse=True)
     for i, res in enumerate(ranked_results, 1):
         res["rank"] = i
-
     return ranked_results
 
 
@@ -384,7 +354,6 @@ class HotelPriceTracker:
         """
         key = (property_id, check_in_date, check_out_date)
         obs = self._history.get(key, [])
-
         if len(obs) < 2:
             return {
                 "trend": "UNKNOWN",
@@ -393,18 +362,15 @@ class HotelPriceTracker:
                 "min_observed": obs[0][1] if obs else None,
                 "max_observed": obs[0][1] if obs else None,
             }
-
         amounts = [o[1] for o in obs]
         first_amt = amounts[0]
         last_amt = amounts[-1]
-
         if last_amt > first_amt:
             trend = "RISING"
         elif last_amt < first_amt:
             trend = "FALLING"
         else:
             trend = "STABLE"
-
         return {
             "trend": trend,
             "observation_count": len(obs),

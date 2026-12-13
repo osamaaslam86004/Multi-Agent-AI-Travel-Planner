@@ -103,6 +103,11 @@ class HotelOfferNormalized(BaseModel):
 def normalize_amenity_category(raw_amenity: str) -> AmenityCategory:
     """Maps a raw amenity string to a normalized AmenityCategory enum."""
     val = raw_amenity.lower().strip()
+    if any(
+        w in val
+        for w in ["wheelchair", "accessible", "disability", "braille", "elevator"]
+    ):
+        return AmenityCategory.ACCESSIBILITY
     if any(w in val for w in ["wifi", "wi-fi", "internet", "broadband"]):
         return AmenityCategory.WIFI
     if any(w in val for w in ["park", "garage", "valet"]):
@@ -115,7 +120,9 @@ def normalize_amenity_category(raw_amenity: str) -> AmenityCategory:
         return AmenityCategory.GYM
     if any(w in val for w in ["restaurant", "dining", "bistro", "bar", "cafe"]):
         return AmenityCategory.RESTAURANT
-    if any(w in val for w in ["air conditioning", "ac", "climate control", "a/c"]):
+    if any(
+        w in val for w in ["air conditioning", "climate control", "a/c"]
+    ) or re.search(r"\bac\b", val):
         return AmenityCategory.AIR_CONDITIONING
     if any(w in val for w in ["family", "child", "kids", "crib", "baby"]):
         return AmenityCategory.FAMILY
@@ -123,11 +130,6 @@ def normalize_amenity_category(raw_amenity: str) -> AmenityCategory:
         w in val for w in ["business", "meeting", "desk", "conference", "workstation"]
     ):
         return AmenityCategory.BUSINESS
-    if any(
-        w in val
-        for w in ["wheelchair", "accessible", "disability", "braille", "elevator"]
-    ):
-        return AmenityCategory.ACCESSIBILITY
     if any(w in val for w in ["pet", "dog", "cat"]):
         return AmenityCategory.PET_FRIENDLY
     if any(w in val for w in ["breakfast", "buffet", "morning meal"]):
@@ -177,7 +179,6 @@ def normalize_price_basis(
     valid_nights = max(1, nights)
     currency = price_per_night.currency
     nightly_amt = price_per_night.amount
-
     if total_stay_price is not None:
         total_amt = total_stay_price.amount
         curr_total = total_stay_price.currency
@@ -188,7 +189,6 @@ def normalize_price_basis(
         currency = curr_total or currency
     else:
         total_amt = Decimal(str(round(float(nightly_amt) * valid_nights, 2)))
-
     norm_nightly = Money(amount=Decimal(str(nightly_amt)), currency=currency)
     norm_total = Money(amount=Decimal(str(total_amt)), currency=currency)
     return norm_nightly, norm_total
@@ -203,7 +203,6 @@ def extract_star_rating_and_guest_score(
     star_rating: float | None = None
     guest_score: float | None = None
     review_count: int | None = None
-
     # Star rating pattern e.g. "5-Star", "4 star", "4.5 stars"
     star_match = re.search(r"(\b[1-5](?:\.[0-5])?)\s*-?\s*star", text, re.IGNORECASE)
     if star_match:
@@ -211,7 +210,6 @@ def extract_star_rating_and_guest_score(
             star_rating = float(star_match.group(1))
         except ValueError:
             pass
-
     # Guest score pattern e.g. "8.5/10", "Rating: 4.8/5", "Score 9.2"
     score_match_10 = re.search(r"(\b[0-9](?:\.[0-9])?)\s*/\s*10", text)
     if score_match_10:
@@ -227,7 +225,6 @@ def extract_star_rating_and_guest_score(
                 guest_score = round(float(score_match_5.group(1)) * 2.0, 1)
             except ValueError:
                 pass
-
     # Review count pattern e.g. "(1,250 reviews)", "450 reviews"
     rev_match = re.search(r"([\d,]+)\s+reviews?", text, re.IGNORECASE)
     if rev_match:
@@ -235,7 +232,6 @@ def extract_star_rating_and_guest_score(
             review_count = int(rev_match.group(1).replace(",", ""))
         except ValueError:
             pass
-
     return star_rating, guest_score, review_count
 
 
@@ -252,13 +248,10 @@ def parse_raw_hotel_text(
     """
     offers: list[HotelOfferNormalized] = []
     now_iso = datetime.now(UTC).isoformat()
-
     if not raw_text or not raw_text.strip():
         return offers
-
     # Look for hotel lines or sections in text
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-
     # Extract prices e.g. "$140 - $220/night" or "$300"
     price_matches = re.findall(r"\$\s*([0-9]+(?:\.[0-9]{2})?)", raw_text)
     found_prices = []
@@ -267,10 +260,8 @@ def parse_raw_hotel_text(
             found_prices.append(Decimal(pm))
         except InvalidOperation:
             pass
-
     # If lines contain numbered lists or specific hotel names
     hotel_blocks: list[tuple[str, Decimal, str]] = []
-
     for line in lines:
         if any(
             keyword in line.lower()
@@ -295,16 +286,13 @@ def parse_raw_hotel_text(
             clean_name = clean_name.split("(")[0].strip()
             if len(clean_name) > 3:
                 hotel_blocks.append((clean_name[:60], line_price, line))
-
     if not hotel_blocks:
         # Create default discovery block from location
         default_name = f"Recommended Accommodations in {destination}"
         default_price = found_prices[0] if found_prices else Decimal("180.00")
         hotel_blocks.append((default_name, default_price, raw_text[:300]))
-
     for name, price, snippet in hotel_blocks[:5]:
         stars, guest_score, rev_count = extract_star_rating_and_guest_score(snippet)
-
         raw_am = []
         for am_kw in [
             "Wi-Fi",
@@ -318,9 +306,7 @@ def parse_raw_hotel_text(
         ]:
             if am_kw.lower() in snippet.lower():
                 raw_am.append(am_kw)
-
         clean_am, norm_am = normalize_amenities(raw_am)
-
         prop = HotelProperty(
             property_name=name,
             property_type="resort" if "resort" in name.lower() else "hotel",
@@ -333,18 +319,15 @@ def parse_raw_hotel_text(
             amenities=clean_am,
             normalized_amenities=norm_am,
         )
-
         nightly, total = normalize_price_basis(
             price_per_night=Money(amount=price, currency="USD"),
             nights=1,
             guest_count=1,
         )
-
         warnings = [
             "Data derived from search discovery snippet.",
             "Live room availability and exact booking rates must be verified with provider.",
         ]
-
         offer = HotelOfferNormalized(
             property=prop,
             provider_id=provider_id,
@@ -361,5 +344,4 @@ def parse_raw_hotel_text(
             raw_payload={"snippet": snippet},
         )
         offers.append(offer)
-
     return offers

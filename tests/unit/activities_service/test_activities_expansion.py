@@ -46,7 +46,6 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(req.destination, "Rome")
         self.assertEqual(req.category, "museum")
-
         opening = ActivityOpeningHours(
             day_of_week=1,
             open_time="09:00",
@@ -54,7 +53,6 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
             closure_notes="Closed on Mondays",
         )
         self.assertEqual(opening.open_time, "09:00")
-
         price = ActivityTicketPrice(
             amount=Decimal("25.50"),
             currency="EUR",
@@ -63,7 +61,6 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsInstance(price.amount, Decimal)
         self.assertEqual(price.currency, "EUR")
-
         act = ActivityEntity(
             activity_id="act_viator_101",
             provider_id="viator_experiences_mcp",
@@ -114,7 +111,6 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(act.accessible)
         self.assertIsNone(act.family_suitable)  # Evidence-only strictness
         self.assertEqual(act.booking_url, "https://example.com/vatican/tickets")
-
         # Test booking URL safety (never synthesize non-https URLs)
         self.assertIsNone(validate_booking_url("ftp://example.com/item"))
         self.assertIsNone(validate_booking_url("not_a_url"))
@@ -127,7 +123,6 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
         """Verify Haversine distance and conservative title-similarity deduplication (Step 18)."""
         dist = calculate_haversine_distance(41.8902, 12.4922, 41.8910, 12.4930)
         self.assertLess(dist, 0.15)  # Under 150 meters
-
         act1 = ActivityEntity(
             activity_id="act_1",
             provider_id="viator_experiences_mcp",
@@ -159,13 +154,11 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
             indoor_outdoor=IndoorOutdoorClassification.INDOOR,
             provenance_refs=["osm:borghese"],
         )
-
         deduped = deduplicate_activities([act1, act2, act3])
         self.assertEqual(len(deduped), 2)
         titles = [a.title for a in deduped]
         self.assertIn("Rome Colosseum Express Guided Walking Tour", titles)
         self.assertIn("Borghese Gallery & Museum", titles)
-
         colosseum_merged = next(a for a in deduped if "Colosseum" in a.title)
         self.assertEqual(len(colosseum_merged.provenance_refs), 2)
 
@@ -217,12 +210,10 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
         )
         ranked = rank_activities([act_outdoor, act_indoor])
         self.assertEqual(ranked[0].activity_id, "act_museum")  # Highest score first
-
         alts, flags = match_rain_alternatives([act_outdoor, act_indoor])
         self.assertEqual(len(alts), 1)
         self.assertEqual(alts[0].activity_id, "act_museum")
         self.assertEqual(flags, [])
-
         act_unknown = ActivityEntity(
             activity_id="act_unknown",
             provider_id="web_research_fallback_mcp",
@@ -279,7 +270,6 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
                 destination="Rome",
             ),
         )
-
         with (
             patch.object(act_worker, "db_is_event_processed", return_value=False),
             patch.object(act_worker, "db_is_workflow_cancelled", return_value=False),

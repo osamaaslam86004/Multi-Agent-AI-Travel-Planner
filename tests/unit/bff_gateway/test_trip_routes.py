@@ -42,13 +42,11 @@ class TestGatewayTripRoutes(unittest.TestCase):
         self.assertTrue(check_permission("owner", "write"))
         self.assertTrue(check_permission("owner", "archive"))
         self.assertTrue(check_permission("owner", "delete"))
-
         # Editor checks
         self.assertTrue(check_permission("editor", "read"))
         self.assertTrue(check_permission("editor", "write"))
         self.assertFalse(check_permission("editor", "archive"))
         self.assertFalse(check_permission("editor", "delete"))
-
         # Viewer checks
         self.assertTrue(check_permission("viewer", "read"))
         self.assertFalse(check_permission("viewer", "write"))

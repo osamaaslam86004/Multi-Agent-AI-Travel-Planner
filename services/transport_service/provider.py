@@ -47,7 +47,6 @@ from services.transport_service.normalizer import (
 )
 
 logger = logging.getLogger("travelbrain.transport_provider")
-
 transport_breaker = CircuitBreaker(
     "GroundTransportBreaker", fail_max=5, reset_timeout=30.0
 )
@@ -63,7 +62,6 @@ class TransportProvider:
     ):
         self._timeout_seconds = timeout_seconds or 15.0
         self.lock_manager = BoundedLockManager(max_locks=1000)
-
         # Initialize and register adapter suite
         self.adapters = {
             "google_routes_mcp": GoogleRoutesMCPAdapter(),
@@ -76,7 +74,6 @@ class TransportProvider:
             "uber_mcp": UberMCPAdapter(),
             "expedia_recs_mcp": ExpediaRecsMCPAdapter(),
         }
-
         for adapter in self.adapters.values():
             try:
                 global_provider_registry.register(adapter, allow_override=True)
@@ -93,7 +90,6 @@ class TransportProvider:
         origin = request.origin
         destination = request.destination
         mode_filter = request.mode
-
         # Check deadline budgeting (<1.5s remaining aborts search)
         if ctx.deadline_utc:
             now_dt = datetime.now(UTC)
@@ -106,25 +102,21 @@ class TransportProvider:
                 return self._build_degraded_payload(
                     origin, destination, "Search aborted due to tight deadline budget."
                 )
-
         routes: list[TransportRouteEntity] = []
         warnings: list[str] = []
         degraded = False
-
         # Operation Priority Chains
         # If specific mode requested, run targeted priority chain
         if mode_filter == TransportMode.RENTAL_CAR:
             car_routes, car_warn = await self._search_rental_car(request, ctx)
             routes.extend(car_routes)
             warnings.extend(car_warn)
-
         elif (
             mode_filter == TransportMode.RIDESHARE or mode_filter == TransportMode.TAXI
         ):
             ride_routes, ride_warn = await self._search_rideshare(request, ctx)
             routes.extend(ride_routes)
             warnings.extend(ride_warn)
-
         elif (
             mode_filter == TransportMode.PUBLIC_TRANSIT
             or mode_filter == TransportMode.RAIL
@@ -132,34 +124,27 @@ class TransportProvider:
             transit_routes, transit_warn = await self._search_transit(request, ctx)
             routes.extend(transit_routes)
             warnings.extend(transit_warn)
-
         elif mode_filter == TransportMode.AIRPORT_TRANSFER:
             transfer_routes, transfer_warn = await self._search_transfer(request, ctx)
             routes.extend(transfer_routes)
             warnings.extend(transfer_warn)
-
         else:
             # Multi-mode search: fan out across transit, routing, rideshare, and transfer
             t_routes, t_warn = await self._search_transit(request, ctx)
             r_routes, r_warn = await self._search_routing(request, ctx)
             u_routes, u_warn = await self._search_rideshare(request, ctx)
-
             routes.extend(t_routes)
             routes.extend(r_routes)
             routes.extend(u_routes)
-
             warnings.extend(t_warn)
             warnings.extend(r_warn)
             warnings.extend(u_warn)
-
         # Deduplicate and extract scheduling constraints
         unique_routes = deduplicate_transport_routes(routes)
         constraints = extract_scheduling_constraints(unique_routes)
-
         status = ResultStatus.LIVE if unique_routes else ResultStatus.FALLBACK
         if any(r.provider_id == "transport_estimator" for r in unique_routes):
             status = ResultStatus.ESTIMATED
-
         return TransportSearchPayload(
             origin=origin,
             destination=destination,
@@ -290,18 +275,15 @@ class TransportProvider:
         """Iterates through priority list of provider adapters until valid routes are returned."""
         routes: list[TransportRouteEntity] = []
         warnings: list[str] = []
-
         for p_id in provider_ids:
             adapter = self.adapters.get(p_id)
             if not adapter:
                 continue
-
             # Feature flag & rate limit check
             if not global_provider_registry.is_enabled(
                 "transport", p_id, ctx.tenant_id
             ):
                 continue
-
             prov_ctx = ProviderContext(
                 tenant_id=ctx.tenant_id,
                 correlation_id=ctx.correlation_id,
@@ -309,24 +291,20 @@ class TransportProvider:
                 event_id=ctx.event_id,
                 deadline_utc=ctx.deadline_utc,
             )
-
             try:
                 res: ProviderResult = await asyncio.wait_for(
                     adapter.execute(capability, params, prov_ctx),
                     timeout=timeout,
                 )
-
                 if res and res.structured_data and "routes" in res.structured_data:
                     raw_routes = res.structured_data["routes"]
                     for rr in raw_routes:
                         if isinstance(rr, dict):
                             norm_entity = normalize_transport_route(rr, p_id)
                             routes.append(norm_entity)
-
                 if routes:
                     # Successfully obtained routes from highest priority provider in chain
                     break
-
             except ProviderQuotaExceededError:
                 logger.warning("Provider %s quota exceeded; trying next in chain", p_id)
                 warnings.append(f"Provider {p_id} quota exceeded.")
@@ -336,7 +314,6 @@ class TransportProvider:
             except Exception as exc:
                 logger.warning("Provider %s failed: %s", p_id, exc)
                 warnings.append(f"Provider {p_id} failed: {exc}")
-
         return routes, warnings
 
     def _build_degraded_payload(

@@ -30,10 +30,8 @@ from services.requirements_service.contracts import (
 from services.requirements_service.normalizer import RequirementsNormalizer
 
 logger = logging.getLogger("travelbrain.requirements_provider")
-
 # Register adapters on module load
 register_requirements_adapters()
-
 # Circuit breakers
 orizn_breaker = CircuitBreaker("orizn_visa_mcp", fail_max=3, reset_timeout=30.0)
 advisory_breaker = CircuitBreaker("travel_advisory_mcp", fail_max=3, reset_timeout=30.0)
@@ -102,7 +100,6 @@ class RequirementsProvider:
     ) -> RequirementsResearchPayload:
         context = context or RequirementsContext(tenant_id=tenant_id)
         start_time = datetime.now(UTC)
-
         # Build tenant-isolated cache key
         cache_key = CacheKeyManager.build_cache_key(
             tenant_id=tenant_id,
@@ -116,7 +113,6 @@ class RequirementsProvider:
                 "dates": request.travel_dates,
             },
         )
-
         redis_client = self._get_redis()
         if redis_client:
             try:
@@ -129,7 +125,6 @@ class RequirementsProvider:
                     return payload
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Redis cache read error: %s", exc)
-
         # Cache Stampede Protection with BoundedLockManager
         async with self.lock_manager.lock(cache_key):
             # Double-check cache inside lock
@@ -144,7 +139,6 @@ class RequirementsProvider:
                         return payload
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Redis cache read re-check error: %s", exc)
-
             # Determine Priority Chains
             # Entry Rules Chain: orizn_visa_mcp (or departi_mcp if EU) -> sabre_visa_mcp -> official_gov_web_mcp -> web_research_fallback_mcp
             entry_chain = [
@@ -171,10 +165,8 @@ class RequirementsProvider:
                     "official_gov_web_mcp",
                     "web_research_fallback_mcp",
                 ]
-
             # Travel Advisory & Health Chain: travel_advisory_mcp -> official_gov_web_mcp (NEVER web_research_fallback_mcp)
             advisory_chain = ["travel_advisory_mcp", "official_gov_web_mcp"]
-
             primary_provider = "orizn_visa_mcp"
             merged_raw: dict[str, Any] = {
                 "entry_rules": [],
@@ -185,7 +177,6 @@ class RequirementsProvider:
                 "local_laws": [],
             }
             degraded = False
-
             # Execute Entry Rules Chain
             entry_res = await self._execute_chain(
                 entry_chain,
@@ -202,7 +193,6 @@ class RequirementsProvider:
                 primary_provider = entry_res.source
                 degraded = entry_res.degraded
                 self._update_merged_payload(merged_raw, entry_res.text)
-
             # Execute Advisory & Health Chain
             if request.include_advisories or request.include_health:
                 adv_res = await self._execute_chain(
@@ -213,7 +203,6 @@ class RequirementsProvider:
                 )
                 if adv_res:
                     self._update_merged_payload(merged_raw, adv_res.text)
-
             # Normalize output
             payload = self.normalizer.normalize(
                 raw_data=merged_raw,
@@ -225,10 +214,8 @@ class RequirementsProvider:
                 travel_dates=request.travel_dates,
             )
             payload.degraded = degraded
-
             latency = (datetime.now(UTC) - start_time).total_seconds() * 1000.0
             payload.latency_ms = latency
-
             # Cache in Redis with 12h TTL
             if redis_client:
                 try:
@@ -237,7 +224,6 @@ class RequirementsProvider:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Redis cache write error: %s", exc)
-
             return payload
 
     async def _execute_chain(
@@ -254,11 +240,9 @@ class RequirementsProvider:
             attempt_id=context.attempt_id,
             deadline_utc=context.deadline_utc,
         )
-
         for provider_id in chain:
             if not self.is_enabled(provider_id):
                 continue
-
             # Check deadline remaining
             if context.deadline_utc:
                 now_dt = datetime.now(UTC)
@@ -269,11 +253,9 @@ class RequirementsProvider:
                         provider_id,
                     )
                     break
-
             adapter = global_provider_registry.get_adapter("requirements", provider_id)
             if not adapter:
                 continue
-
             # Timeout check (5.0s default, 8.0s for official_gov_web_mcp)
             timeout = 8.0 if provider_id == "official_gov_web_mcp" else 5.0
             try:
@@ -291,7 +273,6 @@ class RequirementsProvider:
                     exc,
                 )
                 continue
-
         return None
 
     def _update_merged_payload(self, target: dict[str, Any], source_text: str) -> None:

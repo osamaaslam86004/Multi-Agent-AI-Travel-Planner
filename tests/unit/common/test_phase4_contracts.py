@@ -25,7 +25,6 @@ except ImportError:
             return _Mark()
 
     pytest = _PytestMock()
-
 from services.common import db
 from services.common.schemas import CloudEvent
 from services.flight_service import worker as flight_worker
@@ -527,10 +526,8 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         mock_redis.xadd = AsyncMock(return_value="3-0")
         mock_redis.xdel = AsyncMock(return_value=1)
         mock_redis.close = AsyncMock()
-
         if dlq_replay.aioredis is None:
             dlq_replay.aioredis = MagicMock()
-
         with (
             patch.object(dlq_replay.aioredis, "from_url", return_value=mock_redis),
             patch.object(

@@ -47,12 +47,10 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(eval_res.provider_id, "tavily_mcp")
         self.assertEqual(eval_res.domain, "hotel")
         self.assertGreaterEqual(eval_res.overall_score, 0.8)
-
         # Check component scores
         comp_schema = eval_res.component_scores[QualityDimension.SCHEMA_VALIDITY.value]
         self.assertEqual(comp_schema.score, 1.0)
         self.assertEqual(comp_schema.reason_code, "VALID_STRUCTURED_SCHEMA")
-
         comp_auth = eval_res.component_scores[QualityDimension.SOURCE_AUTHORITY.value]
         self.assertEqual(comp_auth.score, 0.9)
         self.assertEqual(comp_auth.reason_code, "VERIFIED_PRIMARY_API")
@@ -68,7 +66,6 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cost.pricing_model, PricingModel.UNKNOWN)
         self.assertIsNone(cost.estimated_cost)  # Null, not Decimal("0")
         self.assertIsNone(cost.actual_cost)  # Null, not Decimal("0")
-
         # Known pricing models return Decimal values
         flight_cost = self.cost_catalog.calculate_cost(
             domain="flight",
@@ -93,7 +90,6 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNotNone(rec1)
         self.assertEqual(rec1.tenant_id, "tenant_a")
-
         # Duplicate write with same idempotency key is suppressed
         rec2 = self.usage_tracker.record_usage(
             tenant_id="tenant_a",
@@ -104,7 +100,6 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
             trip_id="trip_99",
         )
         self.assertIsNone(rec2)
-
         # Aggregated metrics check
         metrics = self.usage_tracker.get_aggregated_metrics(domain="flight")
         self.assertEqual(len(metrics), 1)
@@ -132,7 +127,6 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(key_b.startswith("flight:cache:tenant_beta:aviationstack_mcp:"))
         self.assertNotEqual(key_a, key_b)
         self.assertNotIn("john.doe@example.com", key_a)  # PII redacted and hashed
-
         # Verify domain TTL policy
         self.assertEqual(
             self.cache_key_manager.get_default_ttl("flight"), DomainTTL.FLIGHT
@@ -161,7 +155,6 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
         """Step 8 Acceptance: Provenance stores payload hash and bounded source reference without secrets."""
         raw_payload = {"flights": [{"flight_no": "AA100", "price": 350.0}]}
         raw_ref = "Search via AviationStack API (user email: test@domain.com)"
-
         record = self.provenance_tracker.create_provenance_record(
             trip_id="trip_prov_1",
             tenant_id="tenant_prov_a",
@@ -172,14 +165,12 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
             raw_payload=raw_payload,
             source_reference=raw_ref,
         )
-
         self.assertEqual(record.trip_id, "trip_prov_1")
         self.assertEqual(len(record.raw_payload_hash), 64)  # Valid SHA-256
         self.assertNotIn(
             "test@domain.com", record.bounded_source_reference
         )  # PII redacted
         self.assertIn("[REDACTED_EMAIL]", record.bounded_source_reference)
-
         # Record to DB helper
         pid = await self.provenance_tracker.record_provenance(record)
         self.assertIsNotNone(pid)

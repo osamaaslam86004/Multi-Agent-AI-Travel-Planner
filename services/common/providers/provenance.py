@@ -74,13 +74,11 @@ class ProvenanceTracker:
     ) -> ProvenanceRecord:
         """Builds a normalized ProvenanceRecord with hashed payload and bounded source references (Step 8)."""
         payload_hash = ProvenanceTracker.compute_payload_hash(raw_payload)
-
         # Bounded source reference (sanitized and capped at 500 chars)
         bounded_ref = None
         if source_reference:
             clean_ref = redact_pii(source_reference)
             bounded_ref = sanitize_tool_output(clean_ref, max_length=500)
-
         return ProvenanceRecord(
             trip_id=trip_id,
             tenant_id=tenant_id,

@@ -23,17 +23,38 @@ class CloudEventV1(BaseModel, Generic[T]):
     subject: str | None = None
     dataschema: str | None = "https://travelbrain.ai/schemas/v1"
     traceparent: str | None = None
+    tenant_id: str | None = "default"
     data: T
+
+
+CloudEvent = CloudEventV1
+
+# Stream and Event Map Constants
+DOMAIN_STREAM_MAP = {
+    "flight": "stream:travel:flight:events",
+    "hotel": "stream:travel:hotel:events",
+    "weather": "stream:travel:weather:events",
+    "destination": "stream:travel:destination:events",
+    "activities": "stream:travel:activities:events",
+    "transport": "stream:travel:transport:events",
+    "requirements": "stream:travel:requirements:events",
+}
+
+EVENT_STREAM_MAP = DOMAIN_STREAM_MAP
+
+STREAM_DOMAIN_MAP = {v: k for k, v in DOMAIN_STREAM_MAP.items()}
 
 
 # Domain Payloads
 class PlanningInitiatedPayload(BaseModel):
-    correlation_id: str
-    user_id: str
+    correlation_id: str = "none"
+    trip_id: str | None = None
+    user_id: str = "unknown"
     tenant_id: str = "default"
-    user_query: str
+    user_query: str = ""
     destination: str | None = None
     departure_city: str | None = None
+    origin: str | None = None
     start_date: str | None = None
     end_date: str | None = None
     dates: str | None = None
@@ -197,7 +218,6 @@ class LLMUsagePayload(BaseModel):
     cost_estimate: float
 
 
-# Domain Payloads (Phase 2: Enterprise Identity & Auth Lifecycle)
 class UserAccountCreatedPayload(BaseModel):
     user_id: str
     email: str

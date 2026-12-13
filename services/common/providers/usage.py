@@ -93,11 +93,9 @@ class ProviderUsageTracker:
                 idempotency_key,
             )
             return None
-
         cost = cost_estimate or global_cost_catalog.calculate_cost(
             domain=domain, provider_id=provider_id, operation=operation
         )
-
         record = ProviderUsageRecord(
             tenant_id=tenant_id,
             trip_id=trip_id,
@@ -111,10 +109,8 @@ class ProviderUsageTracker:
             quality_evaluation=quality_eval,
             idempotency_key=idempotency_key,
         )
-
         self._seen_idempotency_keys.add(idempotency_key)
         self._usage_records.append(record)
-
         # Update bounded aggregate metrics (safe, low-cardinality labels only)
         agg_key = f"{domain}:{provider_id}:{operation}"
         if agg_key not in self._bounded_aggregates:
@@ -127,7 +123,6 @@ class ProviderUsageTracker:
                 "quality_score_sum": 0.0,
                 "quality_score_count": 0,
             }
-
         agg = self._bounded_aggregates[agg_key]
         agg["total_calls"] += 1
         if cost.actual_cost is not None:
@@ -135,7 +130,6 @@ class ProviderUsageTracker:
         if quality_eval is not None:
             agg["quality_score_sum"] += quality_eval.overall_score
             agg["quality_score_count"] += 1
-
         return record
 
     def get_aggregated_metrics(self, domain: str | None = None) -> list[dict[str, Any]]:

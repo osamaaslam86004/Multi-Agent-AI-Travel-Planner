@@ -35,7 +35,6 @@ class ResultStatus(str, Enum):
 
 class TransportContext(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
-
     tenant_id: str = "default"
     trip_id: str | None = None
     correlation_id: str = "none"
@@ -46,7 +45,6 @@ class TransportContext(BaseModel):
 
 class ProviderResultEnvelope(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
-
     provider_id: str
     domain: str = "transport"
     capability: TransportCapability | str
@@ -70,7 +68,6 @@ class TransportSchedulingConstraint(BaseModel):
 
 class TransportSearchPayload(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
-
     origin: str
     destination: str
     routes: list[TransportRouteEntity] = Field(default_factory=list)

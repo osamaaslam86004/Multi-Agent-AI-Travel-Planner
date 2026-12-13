@@ -16,13 +16,11 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
-
 MultiServerMCPClient: Any
 try:
     from langchain_mcp_adapters.client import MultiServerMCPClient
 except ImportError:
     MultiServerMCPClient = None
-
 from services.common.locks import BoundedLockManager
 from services.common.providers.registry import global_provider_registry
 from services.common.resilience import CircuitBreaker
@@ -45,14 +43,12 @@ from services.destination_service.contracts import (
 )
 
 logger = logging.getLogger("travelbrain.destination_service")
-
 tavily_breaker = CircuitBreaker(
     "TavilyDestinationBreaker", fail_max=3, reset_timeout=30.0
 )
 mcp_breaker = CircuitBreaker(
     "DuckDuckGoDestinationMCPBreaker", fail_max=3, reset_timeout=20.0
 )
-
 APPROVED_DESTINATION_TOOLS = {
     "duckduckgo_search",
     "ddg_search",
@@ -176,11 +172,9 @@ class DestinationProvider:
         """Executes destination research with 3-tier fallback and lock deduplication (Step 15 & 16)."""
         target = destination.strip() or "Global Destination"
         cache_key = f"dest_cache:{tenant_id}:{hashlib.sha256(target.lower().encode()).hexdigest()[:16]}"
-
         # Strict Safety Fallback Rule
         if operation == DestinationCapability.SAFETY.value:
             return await self._execute_safety_research(target, tenant_id)
-
         redis_client = await self.get_redis()
         if redis_client is not None:
             try:
@@ -191,7 +185,6 @@ class DestinationProvider:
                     return ProviderResult(**val)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Destination cache read error: %s", exc)
-
         async with self.lock_manager.lock(cache_key):
             # Double check cache
             if redis_client is not None:
@@ -203,7 +196,6 @@ class DestinationProvider:
                         return ProviderResult(**val)
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Destination lock recheck error: %s", exc)
-
             result = await self._execute_tiered_research(target, tenant_id)
             if redis_client is not None and result and not result.degraded:
                 try:
@@ -231,7 +223,6 @@ class DestinationProvider:
                     logger.warning(
                         "Official safety provider %s failed: %s", adapter_id, exc
                     )
-
         # Fail closed for safety
         now_utc = datetime.now(UTC)
         return ProviderResult(
@@ -266,7 +257,6 @@ class DestinationProvider:
                     target_dest,
                     exc,
                 )
-
         # Tier 2: DuckDuckGo MCP Adapter
         adapter_ddg = global_provider_registry.select_adapter(
             "destination", "destination.fallback_search", tenant_id
@@ -282,7 +272,6 @@ class DestinationProvider:
                     target_dest,
                     exc,
                 )
-
         # Tier 3: Hardcoded Fallback
         return self._fallback_destination(target_dest)
 
@@ -361,7 +350,6 @@ class DestinationProvider:
 
 # Instantiate facade and register adapters in global provider registry
 _dest_inst = DestinationProvider()
-
 try:
     global_provider_registry.register(TavilyMCPDestinationAdapter(_dest_inst))
     global_provider_registry.register(DuckDuckGoMCPDestinationAdapter(_dest_inst))

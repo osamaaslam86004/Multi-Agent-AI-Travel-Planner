@@ -22,7 +22,6 @@ from services.flight_service.provider import FlightProvider
 
 app = FastAPI(title="Flight Agent Service", version="2.1.0")
 provider = FlightProvider()
-
 CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
 
 
@@ -94,7 +93,6 @@ async def rank_flights(
         offers, max_budget=max_budget, direct_only=direct_only
     )
     risks = [assess_connection_risk(off).model_dump() for off in ranked]
-
     return {
         "ranked_offers": [off.model_dump() for off in ranked],
         "diagnostics": diag.model_dump(),

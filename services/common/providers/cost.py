@@ -23,48 +23,31 @@ class PricingModel(str, Enum):
 
 
 class ProviderPricingMetadata(BaseModel):
-    """Pricing configuration metadata for a provider operation (Step 7).
-    Unknown costs must remain None (null), not zero.
-    """
+    """Pricing configuration metadata for a provider operation (Step 7)."""
 
     provider_id: str
     domain: str
     operation: str
     pricing_model: PricingModel = PricingModel.UNKNOWN
-    unit_cost: Decimal | None = Field(
-        default=None,
-        description="Unit cost as Decimal. Must be None (null) if unknown, NOT zero.",
-    )
-    currency: str = Field(default="USD", description="ISO-4217 3-letter currency code")
-    pricing_version: str = Field(
-        default="1.0.0", description="Pricing catalog version tag"
-    )
+    unit_cost: Decimal | None = Field(default=None)
+    currency: str = Field(default="USD")
+    pricing_version: str = Field(default="1.0.0")
 
 
 class ProviderCostEstimate(BaseModel):
-    """Estimated vs actual cost accounting model per provider operation (Step 7).
-    Tracks pricing version, currency, quantities, and calculation basis.
-    """
+    """Estimated vs actual cost accounting model per provider operation (Step 7)."""
 
     provider_id: str
     domain: str
     operation: str
     pricing_model: PricingModel = PricingModel.UNKNOWN
-    estimated_cost: Decimal | None = Field(
-        default=None,
-        description="Estimated cost as Decimal. Null if cost is unknown.",
-    )
-    actual_cost: Decimal | None = Field(
-        default=None,
-        description="Actual cost as Decimal post-execution. Null if unknown.",
-    )
-    currency: str = Field(default="USD", description="ISO-4217 currency code")
+    estimated_cost: Decimal | None = Field(default=None)
+    estimated_cost_usd: float = Field(default=0.0)
+    actual_cost: Decimal | None = Field(default=None)
+    currency: str = Field(default="USD")
     pricing_version: str = Field(default="1.0.0")
     quantity: int = Field(default=1, ge=0)
-    calculation_basis: str = Field(
-        default="unknown_cost_basis",
-        description="Textual explanation of calculation basis e.g. 'unit_cost * quantity'",
-    )
+    calculation_basis: str = Field(default="unknown_cost_basis")
 
 
 class CostCatalog:
@@ -75,8 +58,6 @@ class CostCatalog:
         self._init_defaults()
 
     def _init_defaults(self) -> None:
-        """Populates baseline pricing rules for known provider inventory (Step 7)."""
-        # AviationStack MCP
         self.register_pricing(
             ProviderPricingMetadata(
                 provider_id="aviationstack_mcp",
@@ -87,7 +68,6 @@ class CostCatalog:
                 currency="USD",
             )
         )
-        # Tavily MCP
         self.register_pricing(
             ProviderPricingMetadata(
                 provider_id="tavily_mcp",
@@ -95,28 +75,6 @@ class CostCatalog:
                 operation="search",
                 pricing_model=PricingModel.PER_REQUEST,
                 unit_cost=Decimal("0.0050"),
-                currency="USD",
-            )
-        )
-        # DuckDuckGo MCP
-        self.register_pricing(
-            ProviderPricingMetadata(
-                provider_id="duckduckgo_mcp",
-                domain="hotel",
-                operation="fallback_search",
-                pricing_model=PricingModel.FREE,
-                unit_cost=Decimal("0.0000"),
-                currency="USD",
-            )
-        )
-        # OpenWeather MCP
-        self.register_pricing(
-            ProviderPricingMetadata(
-                provider_id="openweather_mcp",
-                domain="weather",
-                operation="search",
-                pricing_model=PricingModel.PER_REQUEST,
-                unit_cost=Decimal("0.0015"),
                 currency="USD",
             )
         )
@@ -131,27 +89,35 @@ class CostCatalog:
         key = f"{domain}:{provider_id}:{operation}"
         if key in self._pricing_map:
             return self._pricing_map[key]
-        # Generic domain fallback or unknown
         return ProviderPricingMetadata(
             provider_id=provider_id,
             domain=domain,
             operation=operation,
             pricing_model=PricingModel.UNKNOWN,
-            unit_cost=None,  # Null when unknown
+            unit_cost=None,
             currency="USD",
+        )
+
+    def estimate_cost(
+        self,
+        domain: str,
+        provider_id: str,
+        operation: str = "search",
+        request_units: int = 1,
+    ) -> ProviderCostEstimate:
+        return self.calculate_cost(
+            domain, provider_id, operation, quantity=request_units
         )
 
     def calculate_cost(
         self,
         domain: str,
         provider_id: str,
-        operation: str,
+        operation: str = "search",
         quantity: int = 1,
         actual_results_count: int | None = None,
     ) -> ProviderCostEstimate:
-        """Calculates reproducible cost estimate and actual cost (Step 7)."""
         pricing = self.get_pricing(domain, provider_id, operation)
-
         if pricing.pricing_model == PricingModel.FREE:
             return ProviderCostEstimate(
                 provider_id=provider_id,
@@ -159,31 +125,29 @@ class CostCatalog:
                 operation=operation,
                 pricing_model=PricingModel.FREE,
                 estimated_cost=Decimal("0.0000"),
+                estimated_cost_usd=0.0,
                 actual_cost=Decimal("0.0000"),
                 currency=pricing.currency,
                 pricing_version=pricing.pricing_version,
                 quantity=quantity,
                 calculation_basis="Free tier provider (zero cost)",
             )
-
         if pricing.unit_cost is None or pricing.pricing_model == PricingModel.UNKNOWN:
             return ProviderCostEstimate(
                 provider_id=provider_id,
                 domain=domain,
                 operation=operation,
                 pricing_model=PricingModel.UNKNOWN,
-                estimated_cost=None,  # NULL when unknown, NOT zero
-                actual_cost=None,  # NULL when unknown, NOT zero
+                estimated_cost=None,
+                estimated_cost_usd=0.0,
+                actual_cost=None,
                 currency=pricing.currency,
                 pricing_version=pricing.pricing_version,
                 quantity=quantity,
                 calculation_basis="Unknown pricing model or unconfigured unit cost",
             )
-
-        # Per request or metered
         qty = Decimal(str(max(1, quantity)))
         est_val = pricing.unit_cost * qty
-
         act_qty = (
             Decimal(str(max(1, actual_results_count)))
             if actual_results_count is not None
@@ -194,13 +158,13 @@ class CostCatalog:
             if pricing.pricing_model == PricingModel.PER_RESULT
             else est_val
         )
-
         return ProviderCostEstimate(
             provider_id=provider_id,
             domain=domain,
             operation=operation,
             pricing_model=pricing.pricing_model,
             estimated_cost=est_val.quantize(Decimal("0.0001")),
+            estimated_cost_usd=float(est_val),
             actual_cost=act_val.quantize(Decimal("0.0001")),
             currency=pricing.currency,
             pricing_version=pricing.pricing_version,
@@ -209,4 +173,5 @@ class CostCatalog:
         )
 
 
+CostAccountingEngine = CostCatalog
 global_cost_catalog = CostCatalog()

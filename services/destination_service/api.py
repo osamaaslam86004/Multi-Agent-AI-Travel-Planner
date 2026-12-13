@@ -15,7 +15,6 @@ from services.destination_service.provider import DestinationProvider
 
 app = FastAPI(title="Destination Research Agent Service", version="2.0.0")
 provider = DestinationProvider()
-
 CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
 
 
@@ -53,7 +52,6 @@ async def research(request: DestinationSearchRequest, user: CurrentUser):
     prov_result = await provider.research_destination(
         destination=request.destination, tenant_id=tenant_id
     )
-
     parsed = parse_raw_destination_text(
         raw_text=prov_result.text,
         destination=request.destination,

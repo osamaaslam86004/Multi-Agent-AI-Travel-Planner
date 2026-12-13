@@ -125,7 +125,6 @@ class TestCrossRoadmapPrerequisites(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(evidence.evidence_type, "official_advisory")
         self.assertIn("Informational travel intelligence only", evidence.disclaimer)
-
         safety_prov = SafetyRequirementsProvenance(
             source_name="Official Embassy Portal",
             jurisdiction="JP",

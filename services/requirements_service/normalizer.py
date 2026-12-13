@@ -75,14 +75,12 @@ class RequirementsNormalizer:
         origin_code = (
             normalize_jurisdiction(origin_nationality) if origin_nationality else None
         )
-
         nationality_supplied = bool(origin_nationality and origin_nationality.strip())
         initial_status = (
             ResultStatus.LIVE
             if nationality_supplied
             else ResultStatus.NATIONALITY_NOT_SUPPLIED
         )
-
         payload = RequirementsResearchPayload(
             destination=dest_code,
             origin_nationality=origin_code if nationality_supplied else None,
@@ -91,7 +89,6 @@ class RequirementsNormalizer:
             status=initial_status,
             provider_id=provider_id,
         )
-
         # Handle string or dict raw_data
         data_dict: dict[str, Any] = {}
         if isinstance(raw_data, str):
@@ -101,7 +98,6 @@ class RequirementsNormalizer:
                 data_dict = {"summary": raw_data}
         elif isinstance(raw_data, dict):
             data_dict = raw_data
-
         # Determine default authority level
         default_auth = (
             SourceAuthority.COMMERCIAL_API
@@ -112,9 +108,7 @@ class RequirementsNormalizer:
                 else SourceAuthority.WEB_SEARCH
             )
         )
-
         now_iso = datetime.now(UTC).isoformat()
-
         # Parse Entry Rules (Visa, Passport, Restrictions)
         raw_entry = (
             data_dict.get("entry_rules")
@@ -145,7 +139,6 @@ class RequirementsNormalizer:
                     nationality_supplied,
                 )
                 payload.entry_rules.append(rec)
-
         # Fallback default entry rule if empty
         if not payload.entry_rules and "summary" in data_dict and data_dict["summary"]:
             summary_text = (
@@ -168,7 +161,6 @@ class RequirementsNormalizer:
                 retrieved_at=now_iso,
             )
             payload.entry_rules.append(rec)
-
         # Parse Transit Visa Rules
         raw_transit = data_dict.get("transit_visa_rules") or data_dict.get(
             "transit_visa"
@@ -199,7 +191,6 @@ class RequirementsNormalizer:
                     transit_code,
                 )
                 payload.transit_visa_rules.append(rec)
-
         # Parse Travel Advisories
         raw_advisories = (
             data_dict.get("advisories")
@@ -230,7 +221,6 @@ class RequirementsNormalizer:
                     True,
                 )
                 payload.advisories.append(rec)
-
         # Parse Health Guidance
         raw_health = data_dict.get("health_guidance") or data_dict.get("health")
         if raw_health:
@@ -257,7 +247,6 @@ class RequirementsNormalizer:
                     True,
                 )
                 payload.health_guidance.append(rec)
-
         # Parse Emergency Contacts & Deduplicate
         raw_contacts = data_dict.get("emergency_contacts") or data_dict.get("contacts")
         if raw_contacts and isinstance(raw_contacts, list):
@@ -283,7 +272,6 @@ class RequirementsNormalizer:
                                 is_official=True,
                             )
                         )
-
         # Parse Local Laws
         raw_laws = data_dict.get("local_laws") or data_dict.get("laws")
         if raw_laws:
@@ -310,7 +298,6 @@ class RequirementsNormalizer:
                     True,
                 )
                 payload.local_laws.append(rec)
-
         # Check freshness on all records
         all_records = (
             payload.entry_rules
@@ -321,17 +308,14 @@ class RequirementsNormalizer:
         )
         for r in all_records:
             is_record_stale(r)
-
         # Detect conflicts and attach warning notes
         all_entry_transit = (
             payload.entry_rules + payload.transit_visa_rules + payload.advisories
         )
         _, conflicts = detect_and_resolve_conflicts(all_entry_transit)
         payload.conflict_warnings = conflicts
-
         # Apply Legal/Medical Disclaimers
         apply_disclaimers(payload)
-
         return payload
 
     def _build_record(
@@ -357,13 +341,11 @@ class RequirementsNormalizer:
                 source_authority=default_auth,
                 retrieved_at=now_iso,
             )
-
         summary = sanitize_safety_content(
             item.get("summary", item.get("text", "Official requirement guidance."))
         )
         url = item.get("official_source_url") or item.get("source_url")
         auth = evaluate_source_authority(url, default_auth)
-
         return RequirementRecord(
             record_id=item.get("record_id", f"rec_{uuid.uuid4().hex[:8]}"),
             origin_nationality=origin_code if nationality_supplied else None,

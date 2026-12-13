@@ -55,12 +55,10 @@ def assess_connection_risk(itinerary: FlightItineraryOffer) -> ConnectionRiskAss
             risk_factors=["Direct flight - zero layover risk."],
             is_viable=True,
         )
-
     risk_score = 0.0
     risk_factors = []
     missing_inputs = 0
     total_inputs = len(itinerary.layovers) * 4
-
     for lay in itinerary.layovers:
         # Layover duration risk
         if lay.duration_minutes < 45:
@@ -74,26 +72,21 @@ def assess_connection_risk(itinerary: FlightItineraryOffer) -> ConnectionRiskAss
         elif lay.duration_minutes > 360:
             risk_score += 0.1
             risk_factors.append(f"Extended layover duration ({lay.duration_minutes}m)")
-
         # Self transfer
         if lay.is_self_transfer:
             risk_score += 0.35
             risk_factors.append("Self-transfer required between separate airlines")
-
         # Terminal change
         if lay.terminal_change:
             risk_score += 0.25
             risk_factors.append("Airport terminal change required")
-
         # Missing input checks
         if lay.duration_minutes == 0:
             missing_inputs += 1
-
     # Confidence penalty for missing evidence
     confidence = max(0.2, 1.0 - (missing_inputs / float(max(1, total_inputs))))
     final_risk = min(1.0, round(risk_score, 2))
     is_viable = final_risk < 0.85
-
     return ConnectionRiskAssessment(
         risk_score=final_risk,
         confidence_score=round(confidence, 2),
@@ -123,28 +116,22 @@ def rank_and_filter_flights(
             "direct_only": direct_only,
         },
     )
-
     filtered: list[FlightItineraryOffer] = []
     excluded_counts: dict[str, int] = {}
-
     for it in itineraries:
         exclude_reason = None
-
         if direct_only and it.stop_count > 0:
             exclude_reason = "direct_only_filter"
         elif max_stops is not None and it.stop_count > max_stops:
             exclude_reason = "max_stops_exceeded"
         elif max_budget is not None and it.total_price.amount > max_budget:
             exclude_reason = "max_budget_exceeded"
-
         if exclude_reason:
             excluded_counts[exclude_reason] = excluded_counts.get(exclude_reason, 0) + 1
         else:
             filtered.append(it)
-
     diagnostics.excluded_reasons = excluded_counts
     diagnostics.filtered_count = len(itineraries) - len(filtered)
-
     # If filters excluded ALL results, return all results with warnings in diagnostics
     if not filtered and itineraries:
         diagnostics.returned_count = len(itineraries)
@@ -168,10 +155,8 @@ def compare_flight_prices(
     comparisons = []
     if not itineraries:
         return comparisons
-
     base_currency = itineraries[0].total_price.currency
     base_pax = itineraries[0].passenger_count
-
     for offer in itineraries:
         comparable = (
             offer.total_price.currency == base_currency
@@ -189,5 +174,4 @@ def compare_flight_prices(
                 "comparable": comparable,
             }
         )
-
     return comparisons

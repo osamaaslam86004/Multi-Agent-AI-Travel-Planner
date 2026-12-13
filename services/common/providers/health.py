@@ -50,6 +50,30 @@ class ProviderHealthMonitor:
             self._locks[provider_id] = asyncio.Lock()
         return self._locks[provider_id]
 
+    def record_success(self, domain: str, provider_id: str) -> None:
+        snap = ProviderHealthSnapshot(
+            provider_id=provider_id,
+            domain=domain,
+            status=HealthState.HEALTHY,
+            safe_reason="OK",
+        )
+        self._snapshots[provider_id] = snap
+
+    def record_failure(self, domain: str, provider_id: str, reason: str = "") -> None:
+        snap = ProviderHealthSnapshot(
+            provider_id=provider_id,
+            domain=domain,
+            status=HealthState.DEGRADED,
+            safe_reason=reason or "Failure recorded",
+        )
+        self._snapshots[provider_id] = snap
+
+    def get_health_state(self, domain: str, provider_id: str) -> HealthState:
+        snap = self._snapshots.get(provider_id)
+        if snap:
+            return snap.status
+        return HealthState.UNKNOWN
+
     def is_in_cooldown(self, provider_id: str) -> bool:
         snap = self._snapshots.get(provider_id)
         if not snap or not snap.cooldown_expiry_at:
@@ -58,7 +82,7 @@ class ProviderHealthMonitor:
             expiry_dt = datetime.fromisoformat(snap.cooldown_expiry_at)
             if datetime.now(UTC) < expiry_dt:
                 return True
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         return False
 
@@ -67,15 +91,11 @@ class ProviderHealthMonitor:
         adapter: Any,
         force: bool = False,
     ) -> ProviderHealthSnapshot:
-        """
-        Executes lightweight health probe without issuing paid search calls (Step 5).
-        Caches health status for cache_ttl_seconds and prevents concurrent probe storms.
-        """
         pid = getattr(adapter, "provider_id", "unknown")
         domain = getattr(adapter, "domain", "unknown")
         caps = getattr(adapter, "capabilities", [])
         now_ts = time.time()
-        # Check existing snapshot cache
+
         lock = self._get_lock(pid)
         async with lock:
             last_ts = self._probe_timestamps.get(pid, 0.0)
@@ -87,12 +107,12 @@ class ProviderHealthMonitor:
                 snap = self._snapshots[pid]
                 snap.is_in_cooldown = self.is_in_cooldown(pid)
                 return snap
-            # Check if currently in cooldown
+
             if not force and self.is_in_cooldown(pid):
                 existing_snap = self._snapshots[pid]
                 existing_snap.is_in_cooldown = True
                 return existing_snap
-            # Execute lightweight probe
+
             start_t = time.perf_counter()
             probe_st = HealthState.UNKNOWN
             safe_reason = "OK"
@@ -128,14 +148,17 @@ class ProviderHealthMonitor:
                 logger.warning(
                     f"Health probe failed for provider '{pid}': {safe_reason}"
                 )
+
             if latency == 0.0:
                 latency = (time.perf_counter() - start_t) * 1000.0
+
             cooldown_expiry = None
             in_cd = False
             if probe_st in (HealthState.UNHEALTHY, HealthState.DISABLED):
                 expiry_dt = datetime.now(UTC) + timedelta(seconds=self.cooldown_seconds)
                 cooldown_expiry = expiry_dt.isoformat()
                 in_cd = True
+
             snap = ProviderHealthSnapshot(
                 provider_id=pid,
                 domain=domain,
@@ -165,4 +188,5 @@ class ProviderHealthMonitor:
         return res
 
 
+HealthMonitor = ProviderHealthMonitor
 global_health_monitor = ProviderHealthMonitor()

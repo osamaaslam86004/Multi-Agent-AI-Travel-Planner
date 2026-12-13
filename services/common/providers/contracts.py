@@ -38,6 +38,15 @@ class CredentialStatus(str, Enum):
     UNKNOWN = "unknown"
 
 
+class ProviderTier(str, Enum):
+    """Provider selection priority tier classification (Step 3)."""
+
+    PRIMARY = "PRIMARY"
+    SECONDARY = "SECONDARY"
+    FALLBACK = "FALLBACK"
+    TERTIARY = "TERTIARY"
+
+
 class CapabilityMetadata(BaseModel):
     """Metadata describing a single domain capability in the provider catalog (Step 1)."""
 

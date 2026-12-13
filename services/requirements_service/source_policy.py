@@ -26,7 +26,6 @@ TTL_MAP_HOURS = {
     RequirementType.LOCAL_LAW: 12,
 }
 FALLBACK_TTL_HOURS = 3
-
 OFFICIAL_DOMAINS = (
     ".gov",
     ".gov.uk",
@@ -73,14 +72,12 @@ def evaluate_source_authority(
 def is_record_stale(record: RequirementRecord, now: datetime | None = None) -> bool:
     """Checks five-timestamp freshness and explicit expiry boundaries (Step 22.4)."""
     now = now or datetime.now(UTC)
-
     # 1. Explicit expiry check
     if record.expires_at:
         exp_dt = parse_iso_datetime(record.expires_at)
         if exp_dt and exp_dt < now:
             record.is_stale = True
             return True
-
     # 2. TTL window check
     retrieved_dt = parse_iso_datetime(record.retrieved_at)
     if retrieved_dt:
@@ -90,7 +87,6 @@ def is_record_stale(record: RequirementRecord, now: datetime | None = None) -> b
         if now - retrieved_dt > timedelta(hours=ttl_hours):
             record.is_stale = True
             return True
-
     return record.is_stale
 
 
@@ -119,19 +115,16 @@ def detect_and_resolve_conflicts(
     warnings: list[str] = []
     if len(records) < 2:
         return records, warnings
-
     # Group records by (requirement_type, destination_jurisdiction)
     grouped: dict[tuple[str, str], list[RequirementRecord]] = {}
     for r in records:
         key = (r.requirement_type, r.destination_jurisdiction.upper())
         grouped.setdefault(key, []).append(r)
-
     resolved: list[RequirementRecord] = []
     for (req_type, jurisdiction), group in grouped.items():
         if len(group) == 1:
             resolved.append(group[0])
             continue
-
         # Check for conflicts among official or commercial records
         officials = [
             r
@@ -153,7 +146,6 @@ def detect_and_resolve_conflicts(
                 SourceAuthority.COMMERCIAL_API,
             )
         ]
-
         if len(officials) >= 2:
             # Compare summaries/conditions
             first = officials[0]
@@ -174,7 +166,6 @@ def detect_and_resolve_conflicts(
                         first.conflict_notes.append(warn_msg)
                     if warn_msg not in other.conflict_notes:
                         other.conflict_notes.append(warn_msg)
-
         # Secondary sources must not override official sources
         if officials and secondaries:
             for sec in secondaries:
@@ -182,9 +173,7 @@ def detect_and_resolve_conflicts(
                     "Secondary source guidance suppressed where official guidance is present."
                 )
                 sec.confidence = min(sec.confidence, 0.3)
-
         resolved.extend(group)
-
     return resolved, warnings
 
 

@@ -176,8 +176,8 @@ class ProviderExecutionEngine:
         attempted_providers: set[str] = set()
         attempts_history: list[ProviderAttemptRecord] = []
         max_retries = kwargs.get("max_retries", max_retries_per_provider)
+
         while True:
-            # 1. Enforce overall agent deadline
             elapsed = time.perf_counter() - start_time
             remaining_deadline = agent_deadline - elapsed
             if remaining_deadline <= 0.05:
@@ -187,7 +187,7 @@ class ProviderExecutionEngine:
                     domain,
                 )
                 break
-            # 2. Select next eligible provider
+
             (
                 eligible,
                 diagnostics,
@@ -206,11 +206,12 @@ class ProviderExecutionEngine:
                     attempted_providers,
                 )
                 break
+
             target_adapter = eligible[0]
             pid = target_adapter.provider_id
             attempted_providers.add(pid)
             breaker = self.get_circuit_breaker(pid)
-            # 3. Execution loop for this provider (with retries if transient)
+
             retry_count = 0
             adapter_timeout = min(cfg.overall_timeout_seconds, remaining_deadline)
             while retry_count <= max_retries:
@@ -223,7 +224,6 @@ class ProviderExecutionEngine:
                     attempt_number=attempt_num,
                 )
                 try:
-                    # Enforce remaining deadline for this call
                     curr_elapsed = time.perf_counter() - start_time
                     curr_remaining = agent_deadline - curr_elapsed
                     if curr_remaining <= 0.05:
@@ -235,7 +235,6 @@ class ProviderExecutionEngine:
                         )
                     call_deadline = min(adapter_timeout, curr_remaining)
 
-                    # Execute via CircuitBreaker
                     async def _raw_call() -> ProviderResult:
                         async with asyncio.timeout(call_deadline):
                             return await target_adapter.execute(
@@ -267,7 +266,6 @@ class ProviderExecutionEngine:
                     res.structured_data["execution_report"] = report.model_dump()
                     return res
                 except asyncio.CancelledError:
-                    # CANCELLATION MUST PROPAGATE PROMPTLY (Step 4 Rule 6)
                     logger.info("Provider execution cancelled for '%s'", pid)
                     raise
                 except Exception as exc:
@@ -297,9 +295,8 @@ class ProviderExecutionEngine:
                         if curr_rem > delay:
                             await asyncio.sleep(delay)
                             continue
-                    # Non-transient error or retries exhausted -> failover to next adapter
                     break
-        # 5. All eligible adapters exhausted or deadline exceeded -> invoke fallback
+
         total_latency = (time.perf_counter() - start_time) * 1000.0
         final_diagnostics = (
             diagnostics
@@ -334,7 +331,7 @@ class ProviderExecutionEngine:
                     fb_res.structured_data = {}
                 fb_res.structured_data["execution_report"] = report.model_dump()
                 return fb_res
-            except Exception as fb_exc:  # noqa: BLE001
+            except Exception as fb_exc:
                 logger.error(
                     "Fallback function failed for domain '%s': %s", domain, fb_exc
                 )
@@ -344,8 +341,8 @@ class ProviderExecutionEngine:
             details={"execution_report": report.model_dump()},
         )
 
-    # Alias method for backward compatibility
     execute_failover_chain = execute_with_failover
 
 
+ExecutionEngine = ProviderExecutionEngine
 global_execution_engine = ProviderExecutionEngine()

@@ -21,10 +21,8 @@ class TestRepositoryCRUD(unittest.IsolatedAsyncioTestCase):
             "status": "DRAFT",
             "title": "Summer Beach Trip",
         }
-
         created = await mock_repo.create_draft({"title": "Summer Beach Trip"})
         fetched = await mock_repo.get_by_id(created["trip_id"])
-
         self.assertEqual(created["trip_id"], fetched["trip_id"])
         self.assertEqual(fetched["status"], "DRAFT")
 

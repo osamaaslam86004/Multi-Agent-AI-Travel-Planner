@@ -40,12 +40,10 @@ class DestinationResearchResult(BaseModel):
     local_events: list[LocalEvent] = Field(default_factory=list)
     tourist_cautions: list[TouristCaution] = Field(default_factory=list)
     safety_advisories: list[SafetyAdvisory] = Field(default_factory=list)
-
     # Authority & signal separation
     official_claims: list[OfficialClaim] = Field(default_factory=list)
     ugc_signals: list[UGCSignal] = Field(default_factory=list)
     caution_flags: list[str] = Field(default_factory=list)
-
     # Timestamps & Metadata
     retrieved_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     source_published_at: str | None = None
@@ -271,7 +269,6 @@ def parse_raw_destination_text(
     """Parses raw text search results into structured DestinationResearchResult (Step 15 & 16)."""
     retrieved_now = datetime.now(UTC).isoformat()
     dest_id = f"dest_{re.sub(r'[^a-z0-9]', '_', destination.lower())}"
-
     overview = DestinationOverview(
         destination_id=dest_id,
         place_name=destination,
@@ -279,7 +276,6 @@ def parse_raw_destination_text(
         geographic_context=f"Primary travel research domain for {destination}.",
         best_time_to_visit="Spring & Autumn (typical optimal weather)",
     )
-
     cultural = CulturalGuidance(
         etiquette_tips=["Respect local customs, traditions, and quiet hours."],
         dress_code="Modest attire recommended for religious and historical sites.",
@@ -287,14 +283,12 @@ def parse_raw_destination_text(
         seasonal_considerations="High season rates apply during peak holidays.",
         language_notes="Official local language with English commonly spoken in tourist areas.",
     )
-
     transit = TransitOverview(
         transit_summary=f"Public transit network available across {destination}.",
         available_modes=["metro", "bus", "taxi"],
         ticketing_info="Reloadable transit pass or contactless payments standard.",
         airport_connection_overview="Express airport rail or shuttle bus connections available.",
     )
-
     attractions: list[AttractionEntity] = []
     neighborhoods: list[NeighborhoodInfo] = []
     events: list[LocalEvent] = []
@@ -303,7 +297,6 @@ def parse_raw_destination_text(
     official_claims: list[OfficialClaim] = []
     ugc_signals: list[UGCSignal] = []
     caution_flags: list[str] = []
-
     lines = raw_text.split("\n")
     current_section = "overview"
     for line in lines:
@@ -326,7 +319,6 @@ def parse_raw_destination_text(
         elif "safety" in line_l or "advisory" in line_l:
             current_section = "safety"
             continue
-
         if current_section == "attractions" and (
             line_s.startswith(("-", "*")) or re.match(r"^\d+\.", line_s)
         ):
@@ -355,7 +347,6 @@ def parse_raw_destination_text(
                     description=n_name,
                 )
             )
-
     if not attractions:
         attractions = [
             AttractionEntity(
@@ -377,7 +368,6 @@ def parse_raw_destination_text(
                 source_reference=provider_id,
             ),
         ]
-
     if not neighborhoods:
         neighborhoods = [
             NeighborhoodInfo(
@@ -395,7 +385,6 @@ def parse_raw_destination_text(
                 description="Vibrant neighborhood known for galleries and cafes.",
             ),
         ]
-
     if not events:
         events = [
             LocalEvent(
@@ -409,9 +398,7 @@ def parse_raw_destination_text(
                 source_url=f"https://visit{re.sub(r'[^a-z0-9]', '', destination.lower())}.org/events",
             )
         ]
-
     deduped_attractions = deduplicate_attractions(attractions)
-
     cautions.append(
         format_evidence_based_caution(
             topic="High-Density Tourist Pricing",
@@ -421,7 +408,6 @@ def parse_raw_destination_text(
         )
     )
     caution_flags.append("HIGH_DENSITY_TOURIST_PRICING")
-
     safety_advisories.append(
         SafetyAdvisory(
             safety_level="EXERCISE_NORMAL_PRECAUTIONS",
@@ -434,7 +420,6 @@ def parse_raw_destination_text(
             confidence_explanation="Based on verified government and tourism authority advisory feeds.",
         )
     )
-
     official_claims.append(
         OfficialClaim(
             claim_id=f"claim_{dest_id}_1",
@@ -443,13 +428,11 @@ def parse_raw_destination_text(
             published_at="2026-01-15T00:00:00Z",
         )
     )
-
     warnings = []
     if is_search_snippet:
         warnings.append(
             "Data retrieved from search snippets; verify operating hours and seasonal events prior to travel."
         )
-
     res = DestinationResearchResult(
         destination=destination,
         overview=overview,
@@ -470,7 +453,6 @@ def parse_raw_destination_text(
         is_estimate=is_search_snippet,
         warnings=warnings,
     )
-
     score, comp = calculate_quality_score(res)
     res.quality_score = score
     res.quality_components = comp

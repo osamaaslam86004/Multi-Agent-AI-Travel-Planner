@@ -3,6 +3,7 @@ Provider Credential Validation and Secret Redaction Utilities (Step 5).
 """
 
 import logging
+import os
 import re
 from typing import Any
 
@@ -12,7 +13,7 @@ from services.common.providers.contracts import (
 )
 
 logger = logging.getLogger("travelbrain.providers.credentials")
-# Regular expression patterns for common API keys and secret tokens
+
 SECRET_PATTERNS = [
     re.compile(r"(gsk_[a-zA-Z0-9_-]{4})[a-zA-Z0-9_-]+"),
     re.compile(r"(AIza[a-zA-Z0-9_-]{4})[a-zA-Z0-9_-]+"),
@@ -27,10 +28,6 @@ SECRET_PATTERNS = [
 
 
 def redact_secrets(text: str) -> str:
-    """
-    Redacts sensitive API keys, bearer tokens, and secrets from logs or exception strings (Step 5).
-    Replaces sensitive suffixes while retaining safe prefix tags for diagnostics.
-    """
     if not text:
         return ""
     redacted = str(text)
@@ -53,11 +50,34 @@ def redact_secrets(text: str) -> str:
     return redacted
 
 
+class CredentialValidator:
+    """Credential Validator class for checking API key configurations and secret redaction."""
+
+    @staticmethod
+    def redact_secret(secret: str) -> str:
+        return redact_secrets(secret)
+
+    @staticmethod
+    def validate_env_var(
+        var_name: str, provider_id: str = "unknown"
+    ) -> CredentialValidationResult:
+        val = os.getenv(var_name)
+        if not val:
+            return CredentialValidationResult(
+                status=CredentialStatus.NOT_CONFIGURED,
+                provider_id=provider_id,
+                is_valid=False,
+                message=f"Missing env var {var_name}",
+            )
+        return CredentialValidationResult(
+            status=CredentialStatus.VALID,
+            provider_id=provider_id,
+            is_valid=True,
+            message=f"Env var {var_name} set",
+        )
+
+
 async def validate_provider_credentials(adapter: Any) -> CredentialValidationResult:
-    """
-    Validates provider configuration and credentials without exposing secret values (Step 5).
-    Catches exceptions, redacts secret content, and returns structured CredentialValidationResult.
-    """
     pid = getattr(adapter, "provider_id", "unknown")
     try:
         res = await adapter.validate_credentials()

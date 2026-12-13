@@ -95,7 +95,6 @@ from services.common.providers.quota import (
 )
 
 QuotaReservation = QuotaReservationResult
-
 from services.common.providers.registry import (
     FakeProviderAdapter,
     ProviderRegistry,

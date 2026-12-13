@@ -47,7 +47,6 @@ STREAM_OUT = "stream:travel:destinations:completed"
 CONSUMER_GROUP = "cg-destination-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"destination-worker-{HOSTNAME}-{os.getpid()}"
-
 setup_telemetry(service_name="destination-service")
 tracer = get_tracer("travelbrain.destination_worker")
 event_bus = EventBus(redis_url=REDIS_URL)
@@ -106,19 +105,16 @@ async def handle_planning_initiated(
         if isinstance(data, dict)
         else getattr(data, "trip_id", correlation_id)
     ) or correlation_id
-
     requested_domains = (
         data.get("requested_domains")
         if isinstance(data, dict)
         else getattr(data, "requested_domains", None)
     )
-
     set_log_context(
         correlation_id=correlation_id,
         tenant_id=tenant_id,
         traceparent=event.traceparent,
     )
-
     # Filter requested domains if domain-level selective regeneration is requested
     if requested_domains and "destination" not in requested_domains:
         logger.info(
@@ -127,28 +123,23 @@ async def handle_planning_initiated(
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
-
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         logger.info(f"Duplicate event '{event.id}' already processed; skipping.")
         return
-
     if await db_is_workflow_cancelled(tenant_id, correlation_id):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
-
     if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
-
     query = data.get("user_query") if isinstance(data, dict) else data.user_query
     destination = (
         data.get("destination")
         if isinstance(data, dict)
         else getattr(data, "destination", None)
     )
-
     logger.info(f"Processing destination research for trip {correlation_id}")
     await db_update_domain_attempt_state(
         tenant_id=tenant_id,
@@ -156,7 +147,6 @@ async def handle_planning_initiated(
         domain="destination",
         status="PROCESSING",
     )
-
     target_dest = destination or query or "Global Destination"
     start_time = asyncio.get_event_loop().time()
     try:
@@ -224,7 +214,6 @@ async def handle_planning_initiated(
             status="FAILED",
             error_message=str(exc),
         )
-
     if event.id:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
 
@@ -251,11 +240,9 @@ async def main() -> None:
             stop_event=stop_event,
         )
     )
-
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, lambda: stop_event.set())
-
     logger.info("Destination Worker running. Waiting for events...")
     await stop_event.wait()
     logger.info("Destination Worker shutting down...")

@@ -15,7 +15,6 @@ from services.core.config import get_settings
 
 app = FastAPI(title="Activities & Attractions Agent Service", version="2.0.0")
 provider = ActivitiesProvider()
-
 CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
 
 

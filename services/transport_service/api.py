@@ -19,7 +19,6 @@ from services.transport_service.provider import TransportProvider
 
 app = FastAPI(title="Ground Transportation Agent Service", version="2.0.0")
 provider = TransportProvider()
-
 CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
 
 

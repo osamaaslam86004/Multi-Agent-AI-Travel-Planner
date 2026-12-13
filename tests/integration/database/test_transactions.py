@@ -12,14 +12,12 @@ class TestTransactions(unittest.IsolatedAsyncioTestCase):
         mock_tx = AsyncMock()
         mock_tx.commit = AsyncMock()
         mock_tx.rollback = AsyncMock()
-
         try:
             # Simulate step 1 success, step 2 error
             await mock_tx.execute("INSERT INTO trips ...")
             raise RuntimeError("Database constraint failure")
         except RuntimeError:
             await mock_tx.rollback()
-
         mock_tx.rollback.assert_called_once()
         mock_tx.commit.assert_not_called()
 

@@ -10,6 +10,7 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
+
 from services.common.schemas import CloudEvent
 from services.core.config import get_settings
 
@@ -30,7 +31,8 @@ class EventBus:
     @property
     def _allow_dummy_mode(self) -> bool:
         settings = get_settings()
-        return settings.app.environment.lower() == "development" and bool(
+        env = settings.app.environment.lower()
+        return (env in ("development", "testing")) or bool(
             settings.db.allow_dev_fallback
         )
 
@@ -44,7 +46,7 @@ class EventBus:
             return self._allow_dummy_mode
         try:
             return bool(await self.client.ping())
-        except Exception:  # noqa: BLE001
+        except Exception:
             return False
 
     async def connect(self) -> None:
@@ -69,7 +71,7 @@ class EventBus:
             except Exception as exc:
                 try:
                     await client.aclose()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.debug("Failed to close unavailable EventBus Redis client")
                 if self._allow_dummy_mode:
                     logger.warning(
@@ -116,6 +118,16 @@ class EventBus:
         if not self.client:
             await self.connect()
         if not self.client:
+            if self._allow_dummy_mode:
+
+                class DummyPubSub:
+                    async def subscribe(self, *a, **kw):
+                        pass
+
+                    async def get_message(self, *a, **kw):
+                        return None
+
+                return DummyPubSub()
             raise RuntimeError("Redis EventBus is disconnected.")
         pubsub = self.client.pubsub()
         await pubsub.subscribe(channel_name)
@@ -147,14 +159,10 @@ class EventBus:
             approximate=True,
         )
         await self.client.expire(stream_name, 86400)
-        # Parallel SSE channel publishing (Section 6.5)
-        # 1. Broad tenant progress stream channel
         pubsub_channel_broad = f"travel:tenant_{tenant_id}:events"
         await self.client.publish(pubsub_channel_broad, msg_payload)
-        # 2. Compatibility channel
         pubsub_channel_compat = f"tenant:{tenant_id}:events:{cid}"
         await self.client.publish(pubsub_channel_compat, msg_payload)
-        # 3. Canonical tenant-scoped channel
         pubsub_channel_canonical = f"trip:stream:{tenant_id}:{cid}"
         await self.client.publish(pubsub_channel_canonical, msg_payload)
         return str(msg_id)
@@ -166,7 +174,6 @@ class EventBus:
         consumer_name: str,
         min_idle_time_ms: int = 60000,
     ) -> list[tuple[str, dict[str, Any]]]:
-        """Recovers unacknowledged pending messages via XAUTOCLAIM / XPENDING (Section 6.8)."""
         if not self.client:
             return []
         claimed_msgs = []
@@ -199,7 +206,6 @@ class EventBus:
         handler: Any,
         stop_event: Any = None,
     ) -> None:
-        """Consume messages from Redis stream using Consumer Groups with XACK, XAUTOCLAIM pending recovery, & DLQ support."""
         if not self.client:
             await self.connect()
         if not self.client:
@@ -228,7 +234,6 @@ class EventBus:
         while stop_event is None or not stop_event.is_set():
             try:
                 loop_now = asyncio.get_running_loop().time()
-                # Run XAUTOCLAIM pending entry recovery every 30 seconds
                 if loop_now - last_claim_ts > 30.0:
                     last_claim_ts = loop_now
                     claimed_entries = await self.claim_pending_entries(

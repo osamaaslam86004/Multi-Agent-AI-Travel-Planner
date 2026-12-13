@@ -15,13 +15,11 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
-
 MultiServerMCPClient: Any
 try:
     from langchain_mcp_adapters.client import MultiServerMCPClient
 except ImportError:
     MultiServerMCPClient = None
-
 from services.common.locks import BoundedLockManager
 from services.common.providers.registry import global_provider_registry
 from services.common.resilience import CircuitBreaker, resilient_execute
@@ -29,9 +27,7 @@ from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.weather_service")
-
 weather_breaker = CircuitBreaker("OpenWeatherBreaker", fail_max=4, reset_timeout=30.0)
-
 APPROVED_WEATHER_TOOLS = {"get_weather", "weather_get", "get_forecast", "weather"}
 
 
@@ -158,7 +154,6 @@ class WeatherProvider:
             redis = await self.get_redis()
         except Exception as exc:  # noqa: BLE001
             logger.warning("Weather Redis access failed: %s", exc)
-
         if redis:
             try:
                 cached_data = await redis.get(cache_key)
@@ -180,7 +175,6 @@ class WeatherProvider:
                     return res
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Weather cache read failed (%s): %s", cache_key, exc)
-
         async with self.lock_manager.lock(cache_key):
             if redis:
                 try:
@@ -200,14 +194,12 @@ class WeatherProvider:
                     logger.warning(
                         "Weather cache re-read failed (%s): %s", cache_key, exc
                     )
-
             if not self._resolve_api_key():
                 logger.info(
                     "OPENWEATHER_API_KEY not configured; returning degraded fallback for '%s'.",
                     city,
                 )
                 return await self._fallback_weather(city=city, dates=dates)
-
             results: ProviderResult = await resilient_execute(
                 breaker=weather_breaker,
                 primary_func=self._fetch_live_weather,

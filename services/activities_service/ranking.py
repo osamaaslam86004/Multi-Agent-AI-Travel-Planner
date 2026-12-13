@@ -38,7 +38,6 @@ def rank_activities(
     family suitability, and accessibility constraints (Step 17).
     """
     filtered: list[ActivityEntity] = []
-
     for act in activities:
         # Category filter
         if category:
@@ -48,21 +47,17 @@ def rank_activities(
                 and act.category.lower() not in cat_norm
             ):
                 continue
-
         # Family suitability filter (if strictly requested)
         if family_only and act.family_suitable is False:
             continue
-
         # Accessibility filter (if strictly requested)
         if accessible_only and act.accessible is False:
             continue
-
         # Price filter
         if max_price is not None and act.ticket_prices:
             min_price = min(p.amount for p in act.ticket_prices)
             if float(min_price) > max_price:
                 continue
-
         filtered.append(act)
 
     # Sort by rating (descending), review count (descending), official flag, duration
@@ -96,7 +91,6 @@ def match_rain_alternatives(
     flags: list[str] = []
     indoor_matches: list[ActivityEntity] = []
     unverified_candidates: list[ActivityEntity] = []
-
     for act in activities:
         # 1. Explicit indoor classification or category
         is_explicit_indoor = (
@@ -107,10 +101,8 @@ def match_rain_alternatives(
             indoor_matches.append(act)
         elif act.indoor_outdoor == IndoorOutdoorClassification.UNKNOWN:
             unverified_candidates.append(act)
-
     if indoor_matches:
         return indoor_matches, flags
-
     # Fallback when no explicit indoor metadata was provided by upstream providers
     flags.append("RAIN_ALTERNATIVE_UNVERIFIED")
     return unverified_candidates, flags

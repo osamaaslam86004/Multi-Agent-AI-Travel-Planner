@@ -103,16 +103,13 @@ class DestinationResearchPayload(BaseModel):
     local_events: list[LocalEvent] = Field(default_factory=list)
     tourist_cautions: list[TouristCaution] = Field(default_factory=list)
     safety_advisories: list[SafetyAdvisory] = Field(default_factory=list)
-
     # Authority & signal separation
     official_claims: list[OfficialClaim] = Field(default_factory=list)
     ugc_signals: list[UGCSignal] = Field(default_factory=list)
     caution_flags: list[str] = Field(default_factory=list)
-
     # Dual Timestamps
     retrieved_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     source_published_at: str | None = None
-
     primary_source_authority: SourceAuthority = SourceAuthority.WEB_SEARCH
     status: ResultStatus = ResultStatus.LIVE
     is_estimate: bool = False

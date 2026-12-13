@@ -33,7 +33,6 @@ def calculate_haversine_distance(
     phi2 = math.radians(lat2)
     delta_phi = math.radians(lat2 - lat1)
     delta_lambda = math.radians(lon2 - lon1)
-
     a = (
         math.sin(delta_phi / 2.0) ** 2
         + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2.0) ** 2
@@ -54,41 +53,34 @@ def normalize_transport_route(
         mode_enum = TransportMode(mode_str)
     except ValueError:
         mode_enum = TransportMode.PUBLIC_TRANSIT
-
     origin = str(raw.get("origin") or "Unknown")
     destination = str(raw.get("destination") or "Unknown")
-
     origin_lat = raw.get("origin_lat")
     origin_lng = raw.get("origin_lng")
     destination_lat = raw.get("destination_lat")
     destination_lng = raw.get("destination_lng")
-
     distance_meters = raw.get("distance_meters")
     if distance_meters is not None:
         try:
             distance_meters = int(distance_meters)
         except (ValueError, TypeError):
             distance_meters = None
-
     duration_seconds = raw.get("duration_seconds")
     if duration_seconds is not None:
         try:
             duration_seconds = int(duration_seconds)
         except (ValueError, TypeError):
             duration_seconds = None
-
     departure_at = raw.get("departure_at")
     arrival_at = raw.get("arrival_at")
     departure_local = raw.get("departure_local")
     arrival_local = raw.get("arrival_local")
-
     # Traffic vs Static guardrail (Valhalla and un-timestamped routes are not live traffic)
     is_live_traffic = bool(raw.get("is_live_traffic", False))
     traffic_timestamp = raw.get("traffic_timestamp")
     if provider_id == "valhalla_osm_mcp" or not traffic_timestamp:
         is_live_traffic = False
         traffic_timestamp = None
-
     # Explicit Cost Basis & Fare Status
     raw_cost = raw.get("cost")
     cost_obj: TransportCost | None = None
@@ -100,29 +92,24 @@ def normalize_transport_route(
                 amt_dec = Decimal(str(amt_raw))
             except Exception:
                 amt_dec = None
-
         cb_str = str(raw_cost.get("cost_basis") or "per_person").lower()
         try:
             cb_enum = CostBasis(cb_str)
         except ValueError:
             cb_enum = CostBasis.PER_PERSON
-
         fs_str = str(raw_cost.get("fare_status") or "estimated").lower()
         try:
             fs_enum = FareStatus(fs_str)
         except ValueError:
             fs_enum = FareStatus.ESTIMATED
-
         if amt_dec is None and fs_enum == FareStatus.QUOTED:
             fs_enum = FareStatus.UNAVAILABLE
-
         cost_obj = TransportCost(
             amount=amt_dec,
             currency=str(raw_cost.get("currency") or "USD"),
             cost_basis=cb_enum,
             fare_status=fs_enum,
         )
-
     # Transit Details
     transfers_count = raw.get("transfers_count")
     if transfers_count is not None:
@@ -130,22 +117,18 @@ def normalize_transport_route(
             transfers_count = int(transfers_count)
         except (ValueError, TypeError):
             transfers_count = None
-
     walking_distance_meters = raw.get("walking_distance_meters")
     if walking_distance_meters is not None:
         try:
             walking_distance_meters = int(walking_distance_meters)
         except (ValueError, TypeError):
             walking_distance_meters = None
-
     service_alerts = raw.get("service_alerts")
     if not isinstance(service_alerts, list):
         service_alerts = []
-
     accessible = raw.get("accessible")
     if accessible is not None:
         accessible = bool(accessible)
-
     # Route Steps
     raw_steps = raw.get("route_steps") or []
     steps: list[RouteStep] = []
@@ -170,9 +153,7 @@ def normalize_transport_route(
                         agency_name=st.get("agency_name"),
                     )
                 )
-
     confidence = float(raw.get("confidence", 1.0))
-
     return TransportRouteEntity(
         route_id=route_id,
         provider_id=provider_id,
@@ -218,22 +199,18 @@ def deduplicate_transport_routes(
     """
     if not routes:
         return []
-
     unique: list[TransportRouteEntity] = []
-
     for r in routes:
         duplicate = False
         for u in unique:
             # 1. Mode check
             if r.mode != u.mode:
                 continue
-
             # Check for distinct service tiers / line names (e.g. UberX vs UberXL)
             r_tier = r.route_steps[0].line_name if r.route_steps else None
             u_tier = u.route_steps[0].line_name if u.route_steps else None
             if r_tier and u_tier and r_tier.lower() != u_tier.lower():
                 continue
-
             # 2. Origin spatial match
             orig_match = False
             if (
@@ -248,10 +225,8 @@ def deduplicate_transport_routes(
                 orig_match = dist_o <= 100.0
             else:
                 orig_match = r.origin.lower().strip() == u.origin.lower().strip()
-
             if not orig_match:
                 continue
-
             # 3. Destination spatial match
             dest_match = False
             if (
@@ -271,10 +246,8 @@ def deduplicate_transport_routes(
                 dest_match = (
                     r.destination.lower().strip() == u.destination.lower().strip()
                 )
-
             if not dest_match:
                 continue
-
             # 4. Departure time window (within 5 minutes)
             time_match = True
             if r.departure_at and u.departure_at:
@@ -285,7 +258,6 @@ def deduplicate_transport_routes(
                     time_match = delta <= 300.0
                 except Exception:
                     time_match = r.departure_at == u.departure_at
-
             if orig_match and dest_match and time_match:
                 duplicate = True
                 # Merge provenance refs
@@ -293,10 +265,8 @@ def deduplicate_transport_routes(
                     if p not in u.provenance_refs:
                         u.provenance_refs.append(p)
                 break
-
         if not duplicate:
             unique.append(r)
-
     return unique
 
 

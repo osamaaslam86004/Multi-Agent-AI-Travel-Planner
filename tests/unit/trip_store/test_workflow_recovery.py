@@ -23,7 +23,6 @@ class TestWorkflowRecovery(unittest.TestCase):
         current_attempt_id = "att_456"
         worker_attempt_id = "att_456"
         stale_attempt_id = "att_111"
-
         self.assertTrue(current_attempt_id == worker_attempt_id)
         self.assertFalse(current_attempt_id == stale_attempt_id)
 
@@ -49,7 +48,6 @@ class TestWorkflowRecovery(unittest.TestCase):
             if att["status"] == "RUNNING" and elapsed > timeout_seconds:
                 att["status"] = "STALE"
                 stale_ids.append(att["attempt_id"])
-
         self.assertEqual(stale_ids, ["att_stale"])
         self.assertEqual(attempts[1]["status"], "STALE")
 
@@ -57,7 +55,6 @@ class TestWorkflowRecovery(unittest.TestCase):
         """Verify acquiring lock fails when active RUNNING attempt exists."""
         active_workflows = {"trip_777": "att_active"}
         trip_id = "trip_777"
-
         already_running = trip_id in active_workflows
         self.assertTrue(already_running)
 

@@ -105,7 +105,6 @@ class OriznVisaMCPAdapter(RequirementsProviderAdapter):
         nationality = params.get("origin_nationality")
         residency = params.get("origin_residency")
         transit = params.get("transit_country")
-
         summary_text = (
             (
                 f"Visa requirement check for passport '{nationality or 'UNSPECIFIED'}' traveling to '{dest}': "
@@ -114,7 +113,6 @@ class OriznVisaMCPAdapter(RequirementsProviderAdapter):
             if nationality
             else f"General entry requirements for {dest}: Valid passport and proof of onward travel required."
         )
-
         payload = {
             "entry_rules": [
                 {
@@ -148,7 +146,6 @@ class OriznVisaMCPAdapter(RequirementsProviderAdapter):
                     "source_authority": "COMMERCIAL_API",
                 }
             ]
-
         return ProviderResult(
             text=json.dumps(payload),
             source=self.provider_id,
@@ -186,7 +183,6 @@ class DepartiMCPAdapter(RequirementsProviderAdapter):
     ) -> ProviderResult:
         dest = params.get("destination", "FR")
         nationality = params.get("origin_nationality")
-
         payload = {
             "entry_rules": [
                 {

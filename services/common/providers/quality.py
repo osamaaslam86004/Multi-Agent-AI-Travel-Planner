@@ -78,7 +78,6 @@ class ProviderQualityEvaluator:
         """Evaluates explainable quality score for a ProviderResult (Step 7)."""
         pid = res.provider_id or "unknown"
         components: dict[str, QualityComponentScore] = {}
-
         # 1. Schema Validity & Format Completeness
         if res.degraded:
             components[QualityDimension.SCHEMA_VALIDITY.value] = QualityComponentScore(
@@ -112,7 +111,6 @@ class ProviderQualityEvaluator:
                 reason_code="EMPTY_OR_TRUNCATED_TEXT",
                 notes="Payload contains sparse or empty text",
             )
-
         # 2. Source Authority
         source_str = (res.source or "").lower()
         pname_str = (res.provider_name or "").lower()
@@ -133,7 +131,6 @@ class ProviderQualityEvaluator:
         else:
             auth_score = 0.7
             auth_reason = "STANDARD_AGGREGATOR"
-
         components[QualityDimension.SOURCE_AUTHORITY.value] = QualityComponentScore(
             dimension=QualityDimension.SOURCE_AUTHORITY,
             score=auth_score,
@@ -141,7 +138,6 @@ class ProviderQualityEvaluator:
             reason_code=auth_reason,
             notes=f"Evaluated source authority for source '{res.source}'",
         )
-
         # 3. Freshness Decay
         if res.is_stale:
             fresh_score = 0.3
@@ -165,7 +161,6 @@ class ProviderQualityEvaluator:
         else:
             fresh_score = 0.7
             fresh_reason = "NO_FETCH_TIMESTAMP"
-
         components[QualityDimension.FRESHNESS.value] = QualityComponentScore(
             dimension=QualityDimension.FRESHNESS,
             score=fresh_score,
@@ -173,7 +168,6 @@ class ProviderQualityEvaluator:
             reason_code=fresh_reason,
             notes=f"Freshness evaluated (is_stale={res.is_stale})",
         )
-
         # 4. Consistency & Completeness
         if res.quality_score > 0.0 and res.quality_score != 1.0:
             comp_score = min(1.0, max(0.0, res.quality_score))
@@ -181,7 +175,6 @@ class ProviderQualityEvaluator:
         else:
             comp_score = 0.9 if not res.degraded else 0.5
             comp_reason = "DEFAULT_COMPLETENESS_ESTIMATE"
-
         components[QualityDimension.COMPLETENESS.value] = QualityComponentScore(
             dimension=QualityDimension.COMPLETENESS,
             score=comp_score,
@@ -189,7 +182,6 @@ class ProviderQualityEvaluator:
             reason_code=comp_reason,
             notes="Completeness derived from provider result metadata",
         )
-
         # 5. Optional User Feedback
         if user_feedback_score is not None:
             clamped_fb = min(1.0, max(0.0, user_feedback_score))
@@ -200,12 +192,10 @@ class ProviderQualityEvaluator:
                 reason_code="USER_EXPLICIT_FEEDBACK",
                 notes=f"User feedback score provided: {clamped_fb}",
             )
-
         # Calculate weighted average
         total_weighted_score = sum(c.score * c.weight for c in components.values())
         total_weight = sum(c.weight for c in components.values())
         overall = total_weighted_score / total_weight if total_weight > 0 else 0.5
-
         return QualityEvaluationResult(
             provider_id=pid,
             domain=domain,
