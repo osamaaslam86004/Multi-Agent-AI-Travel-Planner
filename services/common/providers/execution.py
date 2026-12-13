@@ -176,7 +176,6 @@ class ProviderExecutionEngine:
         attempted_providers: set[str] = set()
         attempts_history: list[ProviderAttemptRecord] = []
         max_retries = kwargs.get("max_retries", max_retries_per_provider)
-
         while True:
             elapsed = time.perf_counter() - start_time
             remaining_deadline = agent_deadline - elapsed
@@ -187,7 +186,6 @@ class ProviderExecutionEngine:
                     domain,
                 )
                 break
-
             (
                 eligible,
                 diagnostics,
@@ -206,12 +204,10 @@ class ProviderExecutionEngine:
                     attempted_providers,
                 )
                 break
-
             target_adapter = eligible[0]
             pid = target_adapter.provider_id
             attempted_providers.add(pid)
             breaker = self.get_circuit_breaker(pid)
-
             retry_count = 0
             adapter_timeout = min(cfg.overall_timeout_seconds, remaining_deadline)
             while retry_count <= max_retries:
@@ -235,7 +231,9 @@ class ProviderExecutionEngine:
                         )
                     call_deadline = min(adapter_timeout, curr_remaining)
 
-                    async def _raw_call() -> ProviderResult:
+                    async def _raw_call(
+                        target_adapter=target_adapter, call_deadline=call_deadline
+                    ) -> ProviderResult:
                         async with asyncio.timeout(call_deadline):
                             return await target_adapter.execute(
                                 operation=operation,
@@ -268,7 +266,7 @@ class ProviderExecutionEngine:
                 except asyncio.CancelledError:
                     logger.info("Provider execution cancelled for '%s'", pid)
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     call_latency = (time.perf_counter() - call_start) * 1000.0
                     classification, is_transient, retry_after = classify_error(exc)
                     attempt_rec.latency_ms = round(call_latency, 2)
@@ -296,7 +294,6 @@ class ProviderExecutionEngine:
                             await asyncio.sleep(delay)
                             continue
                     break
-
         total_latency = (time.perf_counter() - start_time) * 1000.0
         final_diagnostics = (
             diagnostics
@@ -331,7 +328,7 @@ class ProviderExecutionEngine:
                     fb_res.structured_data = {}
                 fb_res.structured_data["execution_report"] = report.model_dump()
                 return fb_res
-            except Exception as fb_exc:
+            except Exception as fb_exc:  # noqa: BLE001
                 logger.error(
                     "Fallback function failed for domain '%s': %s", domain, fb_exc
                 )

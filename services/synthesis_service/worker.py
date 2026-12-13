@@ -12,12 +12,13 @@ from typing import Any
 
 from aiohttp import web
 
+TraceContextTextMapPropagator: Any = None
 try:
     from opentelemetry.trace.propagation.tracecontext import (
         TraceContextTextMapPropagator,
     )
 except ImportError:
-    TraceContextTextMapPropagator = None
+    pass
 from services.common.db import (
     db_health_check,
     db_is_event_processed,

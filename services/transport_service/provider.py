@@ -77,7 +77,7 @@ class TransportProvider:
         for adapter in self.adapters.values():
             try:
                 global_provider_registry.register(adapter, allow_override=True)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Provider registration notice: %s", exc)
 
     async def search_transport(
@@ -311,7 +311,7 @@ class TransportProvider:
             except TimeoutError:
                 logger.warning("Provider %s timed out after %.1fs", p_id, timeout)
                 warnings.append(f"Provider {p_id} query timed out.")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("Provider %s failed: %s", p_id, exc)
                 warnings.append(f"Provider {p_id} failed: {exc}")
         return routes, warnings
@@ -336,5 +336,5 @@ class TransportProvider:
         for adapter in self.adapters.values():
             try:
                 await adapter.close()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Error closing adapter: %s", exc)

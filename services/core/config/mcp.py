@@ -25,7 +25,6 @@ class MCPSettings(BaseDomainSettings):
     aviationstack_api_key: str | None = None
     flight_timeout_seconds: float = Field(default=15.0, gt=0.0)
     flight_cache_ttl_seconds: int = Field(default=3600, ge=0)
-
     # Hotel Agent MCP Settings
     hotel_mcp_command: str | None = Field(
         default="npx -y @modelcontextprotocol/server-duckduckgo"
@@ -33,18 +32,15 @@ class MCPSettings(BaseDomainSettings):
     tavily_api_key: str | None = None
     tavily_mcp_command: str | None = Field(default="npx -y @tavily/mcp-server")
     hotel_timeout_seconds: float = Field(default=15.0, gt=0.0)
-
     # Weather Agent MCP Settings
     weather_mcp_command: str | None = Field(default="openweather-mcp")
     openweather_api_key: str | None = None
     openweather_base_url: str = "https://api.openweathermap.org/data/2.5"
-
     # Destination Research Agent MCP Settings
     wikivoyage_mcp_command: str | None = Field(default="wikivoyage-mcp")
     wikidata_mcp_command: str | None = Field(default="wikidata-mcp")
     unesco_mcp_command: str | None = Field(default="unesco-mcp")
     overpass_mcp_command: str | None = Field(default="overpass-mcp")
-
     # Activities & Attractions Agent MCP Settings
     viator_api_key: str | None = None
     viator_mcp_command: str | None = Field(default="viator-mcp")
@@ -55,7 +51,6 @@ class MCPSettings(BaseDomainSettings):
     osm_mcp_command: str | None = Field(default="openstreetmap-mcp-server")
     tripadvisor_api_key: str | None = None
     tripadvisor_mcp_command: str | None = Field(default="tripadvisor-mcp")
-
     # Ground Transport Agent MCP Settings
     google_maps_api_key: str | None = None
     google_routes_mcp_command: str | None = Field(
@@ -76,7 +71,6 @@ class MCPSettings(BaseDomainSettings):
     uber_mcp_command: str | None = Field(default="mcp-uber")
     expedia_api_key: str | None = None
     expedia_recs_mcp_command: str | None = Field(default="expedia-recs-mcp")
-
     # Requirements & Destination Safety Agent MCP Settings
     sherpa_api_key: str | None = None
     sherpa_mcp_command: str | None = Field(default="sherpa-mcp")
@@ -84,7 +78,6 @@ class MCPSettings(BaseDomainSettings):
     cdc_mcp_command: str | None = Field(default="cdc-health-mcp")
     who_mcp_command: str | None = Field(default="who-health-mcp")
     embassy_mcp_command: str | None = Field(default="embassy-mcp")
-
     # Global MCP execution bounds
     mcp_timeout_seconds: float = Field(default=15.0, gt=0.0, le=120.0)
     mcp_max_retries: int = Field(default=2, ge=0, le=5)

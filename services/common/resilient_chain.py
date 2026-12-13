@@ -14,7 +14,7 @@ try:
     from langchain_core.messages import BaseMessage
 except ImportError:
 
-    class BaseMessage:
+    class BaseMessage:  # type: ignore[no-redef]
         def __init__(self, content: str):
             self.content = content
 
@@ -23,7 +23,7 @@ try:
     from opentelemetry.trace import StatusCode
 except ImportError:
 
-    class StatusCode:
+    class StatusCode:  # type: ignore[no-redef]
         OK = "OK"
         ERROR = "ERROR"
 

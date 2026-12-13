@@ -152,7 +152,7 @@ def compare_flight_prices(
     """
     Compare alternatives by total price and duration when currency & passenger basis match (Step 11).
     """
-    comparisons = []
+    comparisons: list[dict[str, Any]] = []
     if not itineraries:
         return comparisons
     base_currency = itineraries[0].total_price.currency

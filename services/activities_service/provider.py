@@ -107,7 +107,7 @@ class ActivitiesProvider:
                 self._redis = aioredis.from_url(
                     self.redis_url, decode_responses=True, socket_timeout=2.0
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug(
                     "Redis connection unavailable for activities_service: %s", exc
                 )
@@ -137,7 +137,7 @@ class ActivitiesProvider:
                     val = json.loads(cached)
                     val["status"] = ResultStatus.CACHED
                     return ActivitySearchPayload(**val)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Activities cache read error: %s", exc)
         async with self.lock_manager.lock(cache_key):
             if redis_client is not None:
@@ -147,7 +147,7 @@ class ActivitiesProvider:
                         val = json.loads(cached)
                         val["status"] = ResultStatus.CACHED
                         return ActivitySearchPayload(**val)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.debug("Activities lock recheck error: %s", exc)
             payload = await self._execute_tiered_search(
                 dest_norm, category, max_price, ctx
@@ -157,7 +157,7 @@ class ActivitiesProvider:
                     await redis_client.setex(
                         cache_key, 43200, json.dumps(payload.model_dump(mode="json"))
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.debug("Activities cache write error: %s", exc)
             return payload
 
@@ -194,7 +194,7 @@ class ActivitiesProvider:
                     ):
                         for item in res.structured_data["activities"]:
                             raw_activities.append(normalize_activity_entity(item, pid))
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("Tier 1 activity provider %s failed: %s", pid, exc)
         # Tier 2: POI & Civic Providers (if Tier 1 yielded few results or for coverage)
         t2_chain = ["google_places_new_mcp", "osm_overpass_mcp", "us_nps_mcp"]
@@ -216,7 +216,7 @@ class ActivitiesProvider:
                     ):
                         for item in res.structured_data["activities"]:
                             raw_activities.append(normalize_activity_entity(item, pid))
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("Tier 2 activity provider %s failed: %s", pid, exc)
         # Tier 3: UGC Ratings & Review Volume Enrichment
         if self.registry.is_enabled("tripadvisor_content_mcp"):
@@ -239,7 +239,7 @@ class ActivitiesProvider:
                                     item, "tripadvisor_content_mcp"
                                 )
                             )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Tier 3 UGC provider tripadvisor_content_mcp failed: %s", exc
                     )
@@ -266,7 +266,7 @@ class ActivitiesProvider:
                                     item, "web_research_fallback_mcp"
                                 )
                             )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("Tier 4 web fallback provider failed: %s", exc)
         # Deduplicate and rank activities
         deduped = deduplicate_activities(raw_activities)
@@ -316,7 +316,7 @@ class ActivitiesProvider:
                     )
                     if res and not res.degraded:
                         return res
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Inventory availability provider %s failed: %s", pid, exc
                     )

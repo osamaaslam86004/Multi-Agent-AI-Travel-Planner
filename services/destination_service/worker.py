@@ -212,7 +212,7 @@ async def handle_planning_initiated(
             correlation_id=correlation_id,
             domain="destination",
             status="FAILED",
-            error_message=str(exc),
+            error_code=str(exc),
         )
     if event.id:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)

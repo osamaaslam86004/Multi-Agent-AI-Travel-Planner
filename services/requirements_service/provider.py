@@ -288,5 +288,5 @@ class RequirementsProvider:
                         target[k].extend(v)
                     else:
                         target[k] = v
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass

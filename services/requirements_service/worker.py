@@ -1,7 +1,8 @@
+from typing import Any
+
 """
 Requirements Agent Background Worker subscribing to Redis Streams with OpenTelemetry tracing (Step 21 & 22).
 """
-
 import asyncio
 import json
 import logging
@@ -121,7 +122,10 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
         )
         return
     await db_update_domain_attempt_state(
-        tenant_id, trip_id, attempt_id, "requirements", "IN_PROGRESS"
+        tenant_id=tenant_id,
+        correlation_id=correlation_id,
+        domain="requirements",
+        status="IN_PROGRESS",
     )
     with tracer.start_as_current_span("requirements_worker_process") as span:
         span.set_attribute("tenant_id", tenant_id)
@@ -158,7 +162,7 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
                 is_stale=False,
                 latency_ms=payload.latency_ms,
             )
-            out_ce = CloudEvent(
+            out_ce = CloudEvent[dict[str, Any]](
                 type="travel.requirements.completed",
                 source="requirements-worker",
                 data=result_event.model_dump(),
@@ -168,15 +172,20 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
             await event_bus.publish(STREAM_OUT, out_ce)
             await db_mark_event_processed(tenant_id, event_id, CONSUMER_GROUP)
             await db_update_domain_attempt_state(
-                tenant_id, trip_id, attempt_id, "requirements", "COMPLETED"
+                tenant_id=tenant_id,
+                correlation_id=correlation_id,
+                domain="requirements",
+                status="COMPLETED",
             )
             logger.info("Successfully processed requirements for trip %s", trip_id)
         except Exception as exc:
-            logger.exception(
-                "Failed to process requirements for trip %s: %s", trip_id, exc
-            )
+            logger.exception("Failed to process requirements for trip %s", trip_id)
             await db_update_domain_attempt_state(
-                tenant_id, trip_id, attempt_id, "requirements", "FAILED", str(exc)
+                tenant_id=tenant_id,
+                correlation_id=correlation_id,
+                domain="requirements",
+                status="FAILED",
+                error_code=str(exc),
             )
 
 
@@ -198,7 +207,7 @@ async def main() -> None:
                 await process_planning_event(evt_id, cloud_evt)
         except asyncio.CancelledError:
             break
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("Error in consumer loop: %s", exc)
             await asyncio.sleep(1)
 

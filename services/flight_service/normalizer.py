@@ -193,7 +193,6 @@ def normalize_raw_flight_text(
     if not raw_text or not raw_text.strip():
         return offers
     # Look for lines containing flight patterns like 'AA100', 'Flight 123', 'SFO to JFK', '$350'
-    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
     # Extract price if present in text
     price_match = re.search(r"\$\s*([0-9]+(?:\.[0-9]{2})?)", raw_text)
     extracted_price = Decimal("350.00")
@@ -224,7 +223,7 @@ def normalize_raw_flight_text(
         duration_minutes=330,
         is_overnight=False,
     )
-    valid_continuity, warnings = validate_segment_continuity([seg])
+    _valid_continuity, warnings = validate_segment_continuity([seg])
     offer = FlightItineraryOffer(
         provider_id=provider_id,
         origin=seg.origin_airport,

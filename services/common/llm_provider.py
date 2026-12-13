@@ -24,17 +24,17 @@ try:
     )
 except ImportError:
 
-    class BaseMessage:
+    class BaseMessage:  # type: ignore[no-redef]
         def __init__(self, content: str):
             self.content = content
 
-    class AIMessage(BaseMessage):
+    class AIMessage(BaseMessage):  # type: ignore[no-redef]
         pass
 
-    class HumanMessage(BaseMessage):
+    class HumanMessage(BaseMessage):  # type: ignore[no-redef]
         pass
 
-    class SystemMessage(BaseMessage):
+    class SystemMessage(BaseMessage):  # type: ignore[no-redef]
         pass
 
 

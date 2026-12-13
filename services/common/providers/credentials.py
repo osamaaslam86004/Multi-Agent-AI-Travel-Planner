@@ -13,7 +13,6 @@ from services.common.providers.contracts import (
 )
 
 logger = logging.getLogger("travelbrain.providers.credentials")
-
 SECRET_PATTERNS = [
     re.compile(r"(gsk_[a-zA-Z0-9_-]{4})[a-zA-Z0-9_-]+"),
     re.compile(r"(AIza[a-zA-Z0-9_-]{4})[a-zA-Z0-9_-]+"),
@@ -93,7 +92,7 @@ async def validate_provider_credentials(adapter: Any) -> CredentialValidationRes
             is_valid=is_val,
             message=msg,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         safe_msg = redact_secrets(str(exc))
         logger.warning(f"Credential validation failed for provider '{pid}': {safe_msg}")
         return CredentialValidationResult(

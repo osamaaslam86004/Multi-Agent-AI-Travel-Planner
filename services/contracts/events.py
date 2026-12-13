@@ -28,7 +28,6 @@ class CloudEventV1(BaseModel, Generic[T]):
 
 
 CloudEvent = CloudEventV1
-
 # Stream and Event Map Constants
 DOMAIN_STREAM_MAP = {
     "flight": "stream:travel:flight:events",
@@ -39,9 +38,7 @@ DOMAIN_STREAM_MAP = {
     "transport": "stream:travel:transport:events",
     "requirements": "stream:travel:requirements:events",
 }
-
 EVENT_STREAM_MAP = DOMAIN_STREAM_MAP
-
 STREAM_DOMAIN_MAP = {v: k for k, v in DOMAIN_STREAM_MAP.items()}
 
 

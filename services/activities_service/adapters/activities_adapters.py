@@ -27,7 +27,6 @@ from services.common.providers.contracts import (
     CredentialValidationResult,
     HealthProbeResult,
     HealthState,
-    ProviderContext,
 )
 from services.common.schemas import ProviderResult
 
@@ -112,8 +111,13 @@ class ViatorExperiencesMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         destination = params.get("destination", "Unknown")
         return ProviderResult(
             text=f"Viator structured experiences for {destination}",
@@ -178,8 +182,13 @@ class PeekMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         destination = params.get("destination", "Unknown")
         return ProviderResult(
             text=f"Peek activity listings for {destination}",
@@ -231,7 +240,11 @@ class TourRadarMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
         return ProviderResult(
             text="TourRadar multi-day tour inventory",
@@ -262,7 +275,11 @@ class ExpediaRecsMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
         return ProviderResult(
             text="Expedia recommended activities",
@@ -299,8 +316,13 @@ class GooglePlacesNewMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         destination = params.get("destination", "Unknown")
         return ProviderResult(
             text=f"Google Places POIs for {destination}",
@@ -361,8 +383,13 @@ class OSMOverpassMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         destination = params.get("destination", "Unknown")
         return ProviderResult(
             text=f"OSM Overpass open data for {destination}",
@@ -414,8 +441,13 @@ class USNPSMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         destination = params.get("destination", "Unknown")
         return ProviderResult(
             text=f"US NPS official park activities for {destination}",
@@ -452,8 +484,13 @@ class TicketmasterMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         destination = params.get("destination", "Unknown")
         return ProviderResult(
             text=f"Ticketmaster event listings for {destination}",
@@ -484,7 +521,11 @@ class PredictHQMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
         return ProviderResult(
             text="PredictHQ local event intelligence",
@@ -515,8 +556,13 @@ class TripAdvisorContentMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         destination = params.get("destination", "Unknown")
         return ProviderResult(
             text=f"TripAdvisor review ratings for {destination}",
@@ -557,8 +603,13 @@ class WebResearchFallbackMCPAdapter(ActivitiesProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "activities.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         destination = params.get("destination", "Unknown")
         return ProviderResult(
             text=f"Web search activity fallback for {destination}",

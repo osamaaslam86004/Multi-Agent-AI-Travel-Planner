@@ -129,15 +129,16 @@ class SelectionEngine:
             # 4. Check region support
             caps = adapter.get_capabilities()
             cap_meta = caps.get(cap_id) or caps.get(f"{domain}.search")
-            if cap_meta and region != "global":
-                if (
-                    "global" not in cap_meta.supported_regions
-                    and region not in cap_meta.supported_regions
-                ):
-                    diagnostics.excluded_providers[pid] = (
-                        ExcludedReasonCode.REGION_UNSUPPORTED
-                    )
-                    continue
+            if (
+                cap_meta
+                and region != "global"
+                and "global" not in cap_meta.supported_regions
+                and region not in cap_meta.supported_regions
+            ):
+                diagnostics.excluded_providers[pid] = (
+                    ExcludedReasonCode.REGION_UNSUPPORTED
+                )
+                continue
             # 5. Check tenant policy allowlist/denylist
             if not self.policy_manager.is_provider_allowed(pid, tenant_id):
                 diagnostics.excluded_providers[pid] = (

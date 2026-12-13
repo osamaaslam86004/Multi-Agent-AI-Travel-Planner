@@ -162,7 +162,7 @@ def calculate_stay_duration(check_in: str | None, check_out: str | None) -> int:
         d2 = datetime.fromisoformat(check_out.split("T")[0])
         delta = (d2 - d1).days
         return max(1, delta)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return 1
 
 

@@ -15,7 +15,6 @@ class TestProviderLimitsIntegration(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(allowed)
         self.assertEqual(retry_after, 0.0)
-
         res = await global_quota_manager.reserve_quota(
             tenant_id="tenant_a",
             provider_id="mcp_p1",

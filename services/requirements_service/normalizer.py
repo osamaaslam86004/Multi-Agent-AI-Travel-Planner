@@ -94,7 +94,7 @@ class RequirementsNormalizer:
         if isinstance(raw_data, str):
             try:
                 data_dict = json.loads(raw_data)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 data_dict = {"summary": raw_data}
         elif isinstance(raw_data, dict):
             data_dict = raw_data

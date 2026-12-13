@@ -79,10 +79,8 @@ class CacheKeyManager:
             params_str = json.dumps(clean_params, sort_keys=True)
         else:
             params_str = redact_pii(str(request_params)).strip().lower()
-
         dt_str = (date_range or "").strip().lower()
         inv_str = (invalidation_token or "").strip()
-
         raw_fingerprint = (
             f"tenant:{tenant_id.strip()}|dom:{domain.strip()}|prov:{provider_id.strip()}|"
             f"params:{params_str}|loc:{locale.strip()}|curr:{currency.strip()}|"
@@ -101,7 +99,7 @@ class CacheKeyManager:
             if exp_dt.tzinfo is None:
                 exp_dt = exp_dt.replace(tzinfo=UTC)
             return datetime.now(UTC) > exp_dt
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug(
                 "Failed parsing expires_at timestamp '%s': %s", expires_at_iso, exc
             )

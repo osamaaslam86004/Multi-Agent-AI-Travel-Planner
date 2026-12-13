@@ -734,7 +734,7 @@ async def create_trip_draft(req: TripCreateRequest, request: Request):
         user_id=user_id,
         title=req.title,
         user_query=req.user_query,
-        destination=req.destination,
+        destination=req.destination or "",
         departure_city=req.departure_city,
         start_date=req.start_date,
         end_date=req.end_date,

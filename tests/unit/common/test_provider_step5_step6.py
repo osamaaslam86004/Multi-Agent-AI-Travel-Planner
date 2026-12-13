@@ -162,7 +162,7 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         """Step 6 Acceptance: Disabling a provider prevents all calls even when named or pinned."""
-        adapter = self.registry.register_fake(
+        self.registry.register_fake(
             provider_id="pinned_disabled_prov", domain="weather"
         )
         # Enablement check before disable

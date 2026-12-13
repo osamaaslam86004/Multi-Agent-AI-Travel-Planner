@@ -29,12 +29,9 @@ configure_structured_logging()
 logger = logging.getLogger("travelbrain.trip_store_recovery")
 REDIS_URL = get_settings().redis.url
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-recovery"
-
 setup_telemetry(service_name="trip-store-recovery")
-
 event_bus = EventBus(redis_url=REDIS_URL)
 stop_event = asyncio.Event()
-
 STREAMS_AND_GROUPS = [
     ("stream:travel:planning:initiated", "cg-synthesis-init"),
     ("stream:travel:planning:initiated", "cg-flight-service"),
@@ -64,7 +61,7 @@ async def check_cancellation_fence(trip_id: str, tenant_id: str) -> bool:
             )
             if status == "CANCELLED":
                 return True
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
     return False
 
@@ -84,7 +81,6 @@ async def reconcile_stale_workflows() -> int:
     settings = get_settings().workflow
     stale_threshold_seconds = settings.stale_workflow_seconds
     max_domain_attempts = settings.max_domain_attempts
-
     # 1. Query stale attempts using admin pool to scan across all tenants
     async with get_admin_conn(service_name="trip_store") as admin_conn:
         if not admin_conn:
@@ -122,11 +118,9 @@ async def reconcile_stale_workflows() -> int:
                     user_query,
                     lock_version,
                 ) = row
-
                 logger.warning(
                     f"Reconciler evaluating stale attempt '{attempt_id}' for trip '{trip_id}' (correlation: '{correlation_id}')"
                 )
-
                 # Check active execution fence
                 if trip_status != "CANCELLED" and (
                     active_cid != correlation_id
@@ -141,7 +135,6 @@ async def reconcile_stale_workflows() -> int:
                     )
                     reconciled_count += 1
                     continue
-
                 # Check if trip or Redis barrier is CANCELLED
                 is_cancelled = trip_status == "CANCELLED"
                 if not is_cancelled and event_bus.client:
@@ -150,7 +143,6 @@ async def reconcile_stale_workflows() -> int:
                     )
                     if b_status == "CANCELLED":
                         is_cancelled = True
-
                 if is_cancelled:
                     logger.info(
                         f"Attempt '{attempt_id}' or trip '{trip_id}' is CANCELLED; marking attempt CANCELLED."
@@ -183,7 +175,6 @@ async def reconcile_stale_workflows() -> int:
                             logger.debug(f"Transition to CANCELLED skipped: {exc}")
                     reconciled_count += 1
                     continue
-
                 # Parse domain states and requested domains
                 if isinstance(raw_requested, list):
                     requested = raw_requested
@@ -194,7 +185,6 @@ async def reconcile_stale_workflows() -> int:
                         requested = ["flight", "hotel", "weather", "synthesis"]
                 else:
                     requested = ["flight", "hotel", "weather", "synthesis"]
-
                 if isinstance(raw_domain_states, dict):
                     domain_states = raw_domain_states
                 elif isinstance(raw_domain_states, str):
@@ -204,19 +194,16 @@ async def reconcile_stale_workflows() -> int:
                         domain_states = {}
                 else:
                     domain_states = {}
-
                 # Check Redis barrier state for agent results
                 barrier_data: dict[str, Any] = {}
                 if event_bus.client:
                     barrier_data = await event_bus.client.hgetall(
                         f"tenant:{tenant_id}:barrier:{correlation_id}"
                     )
-
                 # Determine completion of each domain
                 agent_domains = [d for d in requested if d != "synthesis"]
                 missing_or_failed = []
                 eligible_for_retry = []
-
                 for domain in agent_domains:
                     d_state = domain_states.get(domain, {})
                     d_status = (
@@ -228,7 +215,6 @@ async def reconcile_stale_workflows() -> int:
                         else 0
                     )
                     has_barrier_res = f"{domain}_results" in barrier_data
-
                     if d_status == "COMPLETED" or has_barrier_res:
                         domain_states[domain] = {
                             "status": "COMPLETED",
@@ -244,13 +230,11 @@ async def reconcile_stale_workflows() -> int:
                         missing_or_failed.append(domain)
                         if d_attempts < max_domain_attempts:
                             eligible_for_retry.append(domain)
-
                 # Execute tenant-scoped recovery logic
                 await cur.execute("SELECT set_tenant_context(%s);", (tenant_id,))
                 t_conn = admin_conn
                 if not t_conn:
                     continue
-
                 # Case A: Missing/failed domains exist and retry logic shares the admin transaction
                 if eligible_for_retry:
                     new_attempt_num = attempt_num + 1
@@ -270,7 +254,6 @@ async def reconcile_stale_workflows() -> int:
                             "last_error_code": "STALE_RECOVERY_RETRY",
                             "retryable": True,
                         }
-
                     # Update attempt row
                     await cur.execute(
                         """
@@ -283,7 +266,6 @@ async def reconcile_stale_workflows() -> int:
                         """,
                         (json.dumps(domain_states), new_attempt_num, attempt_id),
                     )
-
                     # Construct & dispatch recovery event
                     evt_id = f"evt_{uuid.uuid4().hex[:12]}"
                     payload_dict = {
@@ -310,7 +292,6 @@ async def reconcile_stale_workflows() -> int:
                         "datacontenttype": "application/json",
                         "data": payload_dict,
                     }
-
                     # Record event & write to outbox
                     async with t_conn.cursor() as t_cur:
                         await t_cur.execute(
@@ -341,7 +322,6 @@ async def reconcile_stale_workflows() -> int:
                         )
                     reconciled_count += 1
                     continue
-
                 # Case B: All agent domains completed, synthesis is pending/stale
                 synth_state = (
                     domain_states.get("synthesis", {}).get("status")
@@ -360,7 +340,6 @@ async def reconcile_stale_workflows() -> int:
                     await barrier_sm.try_claim_synthesis(
                         correlation_id, force_partial=True, tenant_id=tenant_id
                     )
-
                     curr_synth_cnt = (
                         domain_states.get("synthesis", {}).get("attempt_count", 0)
                         if isinstance(domain_states.get("synthesis"), dict)
@@ -383,7 +362,6 @@ async def reconcile_stale_workflows() -> int:
                     )
                     reconciled_count += 1
                     continue
-
                 # Case C: Retry budget exhausted for failed domains
                 if missing_or_failed and not eligible_for_retry:
                     has_any_results = any(
@@ -529,18 +507,14 @@ async def main() -> None:
             loop.add_signal_handler(sig, handle_shutdown)
         except NotImplementedError:
             pass
-
     app = web.Application()
     app.router.add_get("/health/live", handle_liveness)
     app.router.add_get("/health/ready", handle_readiness)
-
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", 8089)
     await site.start()
-
     rec_task = asyncio.create_task(recovery_loop())
-
     try:
         while not stop_event.is_set():
             await asyncio.sleep(1.0)

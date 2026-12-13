@@ -82,7 +82,7 @@ class ProviderHealthMonitor:
             expiry_dt = datetime.fromisoformat(snap.cooldown_expiry_at)
             if datetime.now(UTC) < expiry_dt:
                 return True
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
         return False
 
@@ -95,7 +95,6 @@ class ProviderHealthMonitor:
         domain = getattr(adapter, "domain", "unknown")
         caps = getattr(adapter, "capabilities", [])
         now_ts = time.time()
-
         lock = self._get_lock(pid)
         async with lock:
             last_ts = self._probe_timestamps.get(pid, 0.0)
@@ -107,12 +106,10 @@ class ProviderHealthMonitor:
                 snap = self._snapshots[pid]
                 snap.is_in_cooldown = self.is_in_cooldown(pid)
                 return snap
-
             if not force and self.is_in_cooldown(pid):
                 existing_snap = self._snapshots[pid]
                 existing_snap.is_in_cooldown = True
                 return existing_snap
-
             start_t = time.perf_counter()
             probe_st = HealthState.UNKNOWN
             safe_reason = "OK"
@@ -142,23 +139,20 @@ class ProviderHealthMonitor:
                         if probe_st == HealthState.HEALTHY
                         else "Credentials Invalid"
                     )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 probe_st = HealthState.UNHEALTHY
                 safe_reason = redact_secrets(f"Health probe error: {exc}")
                 logger.warning(
                     f"Health probe failed for provider '{pid}': {safe_reason}"
                 )
-
             if latency == 0.0:
                 latency = (time.perf_counter() - start_t) * 1000.0
-
             cooldown_expiry = None
             in_cd = False
             if probe_st in (HealthState.UNHEALTHY, HealthState.DISABLED):
                 expiry_dt = datetime.now(UTC) + timedelta(seconds=self.cooldown_seconds)
                 cooldown_expiry = expiry_dt.isoformat()
                 in_cd = True
-
             snap = ProviderHealthSnapshot(
                 provider_id=pid,
                 domain=domain,

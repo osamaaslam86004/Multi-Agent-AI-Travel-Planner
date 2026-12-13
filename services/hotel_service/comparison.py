@@ -1,9 +1,10 @@
+from decimal import Decimal
+
 """
 Hotel Comparison, Location Quality, Evidence Grading, and Price Tracking Engine (Step 14).
 Provides stay basis normalization, anchor-based location scoring, separated safety context,
 evidence-based suitability grading, multi-factor ranking, and historical price tracking.
 """
-
 import math
 from datetime import UTC, datetime
 from typing import Any

@@ -219,7 +219,7 @@ class DestinationProvider:
                     return await adapter.execute(
                         destination=target_dest, tenant_id=tenant_id
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Official safety provider %s failed: %s", adapter_id, exc
                     )

@@ -147,8 +147,13 @@ class ProviderTimeoutError(ProviderError):
         message: str = "Provider query execution timed out",
         provider_id: str | None = None,
         domain: str | None = None,
+        timeout_seconds: float | None = None,
         details: dict[str, Any] | None = None,
     ):
+        if details is None:
+            details = {}
+        if timeout_seconds is not None:
+            details["timeout_seconds"] = timeout_seconds
         super().__init__(
             message=message,
             provider_id=provider_id,

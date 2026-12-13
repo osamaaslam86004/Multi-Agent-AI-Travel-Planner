@@ -29,7 +29,7 @@ async def readiness():
     if r:
         try:
             await r.ping()
-        except Exception:
+        except Exception:  # noqa: BLE001
             r = None
     db_ok = await db_health_check(service_name="activities_service")
     env = get_settings().app.environment.lower()

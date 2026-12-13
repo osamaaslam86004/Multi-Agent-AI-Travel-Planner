@@ -90,7 +90,7 @@ def normalize_transport_route(
         if amt_raw is not None:
             try:
                 amt_dec = Decimal(str(amt_raw))
-            except Exception:
+            except Exception:  # noqa: BLE001
                 amt_dec = None
         cb_str = str(raw_cost.get("cost_basis") or "per_person").lower()
         try:
@@ -252,11 +252,11 @@ def deduplicate_transport_routes(
             time_match = True
             if r.departure_at and u.departure_at:
                 try:
-                    dt1 = datetime.fromisoformat(r.departure_at.replace("Z", "+00:00"))
-                    dt2 = datetime.fromisoformat(u.departure_at.replace("Z", "+00:00"))
+                    dt1 = datetime.fromisoformat(r.departure_at)
+                    dt2 = datetime.fromisoformat(u.departure_at)
                     delta = abs((dt1 - dt2).total_seconds())
                     time_match = delta <= 300.0
-                except Exception:
+                except Exception:  # noqa: BLE001
                     time_match = r.departure_at == u.departure_at
             if orig_match and dest_match and time_match:
                 duplicate = True

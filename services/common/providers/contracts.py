@@ -100,6 +100,9 @@ class ProviderContext(BaseModel):
     tenant_id: str = "default"
     trip_id: str | None = None
     correlation_id: str | None = None
+    attempt_id: int | str | None = None
+    event_id: str | None = None
+    deadline_utc: Any = None
     user_id: str = "unknown"
     traceparent: str | None = None
     deadline_seconds: float = 15.0

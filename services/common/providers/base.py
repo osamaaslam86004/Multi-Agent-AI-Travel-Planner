@@ -12,7 +12,6 @@ from services.common.providers.contracts import (
     CredentialValidationResult,
     HealthProbeResult,
     HealthState,
-    ProviderContext,
 )
 from services.common.schemas import ProviderResult
 
@@ -86,7 +85,7 @@ class BaseProviderAdapter(ABC):
         self,
         operation: str = "search",
         request: Any = None,
-        context: ProviderContext | None = None,
+        context: Any = None,
         **kwargs: Any,
     ) -> ProviderResult:
         """Executes domain lookup and returns a standardized ProviderResult (Step 2)."""

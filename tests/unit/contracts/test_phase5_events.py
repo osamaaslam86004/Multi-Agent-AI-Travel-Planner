@@ -31,7 +31,6 @@ class TestPhase5Events(unittest.TestCase):
         data = payload.model_dump()
         self.assertEqual(data["trip_id"], "trip_event_100")
         self.assertEqual(len(data["requested_domains"]), 7)
-
         # Roundtrip parse
         parsed = PlanningInitiatedPayload.model_validate(data)
         self.assertEqual(parsed.destination, "Tokyo, Japan")

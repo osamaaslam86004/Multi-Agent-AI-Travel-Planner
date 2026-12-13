@@ -135,7 +135,7 @@ class ProviderUsageTracker:
     def get_aggregated_metrics(self, domain: str | None = None) -> list[dict[str, Any]]:
         """Returns bounded aggregated performance and cost metrics (Step 7)."""
         res = []
-        for key, agg in self._bounded_aggregates.items():
+        for agg in self._bounded_aggregates.values():
             if domain and agg["domain"] != domain:
                 continue
             avg_q = (

@@ -168,7 +168,6 @@ async def lifespan(app: FastAPI):
         try:
             pool = await init_db_pool(service_name="auth_service")
             admin_pool = await init_admin_pool(service_name="auth_service")
-
             if pool is not None and admin_pool is not None:
                 async with get_admin_conn(service_name="auth_service") as conn:
                     if conn is not None:
@@ -1986,7 +1985,7 @@ async def create_delegated_permission_route(
         raise HTTPException(
             status_code=400, detail="Only trip delegations are supported"
         )
-    trip = await get_trip_by_id(req.resource_id, tenant_id=user.tenant_id)
+    trip = await get_trip_by_id(trip_id=req.resource_id, tenant_id=user.tenant_id)
     if not trip or trip.get("user_id") != user.user_id:
         raise HTTPException(
             status_code=404, detail="Trip not found or ownership denied"
@@ -2022,7 +2021,7 @@ async def share_trip_route(req: TripShareRequest, user: CurrentUserDep):
         "trips:manage"
     ):
         raise HTTPException(status_code=403, detail="Trip sharing permission denied")
-    trip = await get_trip_by_id(req.trip_id, tenant_id=user.tenant_id)
+    trip = await get_trip_by_id(trip_id=req.trip_id, tenant_id=user.tenant_id)
     if not trip or trip.get("user_id") != user.user_id:
         raise HTTPException(
             status_code=404, detail="Trip not found or ownership denied"

@@ -180,14 +180,14 @@ async def handle_planning_initiated(
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         logger.info(f"Successfully processed activities for {correlation_id}")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.error(f"Activities search failed for {correlation_id}: {exc}")
         await db_update_domain_attempt_state(
             tenant_id=tenant_id,
             correlation_id=correlation_id,
             domain="activities",
             status="FAILED",
-            error_message=str(exc),
+            error_code=str(exc),
         )
         err_payload = ActivityResultPayload(
             correlation_id=correlation_id,
@@ -221,17 +221,20 @@ async def main() -> None:
     logger.info("Activities background worker initialized and polling...")
     while not stop_event.is_set():
         try:
-            events = await event_bus.consume(
+            events = await event_bus.read_group(
                 stream_name=STREAM_IN,
                 group_name=CONSUMER_GROUP,
                 consumer_name=CONSUMER_NAME,
-                payload_cls=PlanningInitiatedPayload,
                 count=5,
                 block_ms=2000,
             )
-            for event in events:
-                await handle_planning_initiated(event)
-        except Exception as exc:
+            for msg_id, raw_evt in events:
+                if raw_evt:
+                    evt_dict = (
+                        json.loads(raw_evt) if isinstance(raw_evt, str) else raw_evt
+                    )
+                    await handle_planning_initiated(evt_dict)
+        except Exception as exc:  # noqa: BLE001
             logger.error(f"Error in worker polling loop: {exc}")
             await asyncio.sleep(1.0)
 

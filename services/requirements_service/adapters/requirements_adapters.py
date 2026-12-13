@@ -22,7 +22,6 @@ from services.common.providers.contracts import (
     CredentialValidationResult,
     HealthProbeResult,
     HealthState,
-    ProviderContext,
 )
 from services.common.providers.registry import global_provider_registry
 from services.common.schemas import ProviderResult
@@ -99,8 +98,13 @@ class OriznVisaMCPAdapter(RequirementsProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "requirements.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         dest = params.get("destination", "JP")
         nationality = params.get("origin_nationality")
         residency = params.get("origin_residency")
@@ -179,8 +183,13 @@ class DepartiMCPAdapter(RequirementsProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "requirements.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         dest = params.get("destination", "FR")
         nationality = params.get("origin_nationality")
         payload = {
@@ -240,8 +249,13 @@ class SabreVisaMCPAdapter(RequirementsProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "requirements.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         dest = params.get("destination", "GLOBAL")
         payload = {
             "entry_rules": [
@@ -288,8 +302,13 @@ class TravelAdvisoryMCPAdapter(RequirementsProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "requirements.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         dest = params.get("destination", "GLOBAL")
         payload = {
             "advisories": [
@@ -376,8 +395,13 @@ class OfficialGovWebMCPAdapter(RequirementsProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "requirements.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         dest = params.get("destination", "GLOBAL")
         payload = {
             "emergency_contacts": [
@@ -463,8 +487,13 @@ class WebResearchFallbackMCPAdapter(RequirementsProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "requirements.search",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         dest = params.get("destination", "GLOBAL")
         payload = {
             "local_laws": [

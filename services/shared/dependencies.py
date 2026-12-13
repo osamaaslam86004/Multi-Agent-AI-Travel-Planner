@@ -11,7 +11,6 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None  # type: ignore[assignment]
-
 from services.common.providers.registry import ProviderRegistry, get_global_registry
 from services.core.config import Settings, get_settings
 from services.core.lifecycle.teardown import get_teardown_registry

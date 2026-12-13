@@ -283,6 +283,11 @@ class BarrierStateMachine:
         )
         await self.redis.expire(barrier_key, 86400)
 
+    async def cancel_barrier(
+        self, correlation_id: str, tenant_id: str, reason: str | None = None
+    ) -> str:
+        return await self.cancel(correlation_id, tenant_id, reason)
+
     async def cancel(
         self, correlation_id: str, tenant_id: str, reason: str | None = None
     ) -> str:

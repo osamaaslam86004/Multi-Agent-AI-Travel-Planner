@@ -18,7 +18,6 @@ from services.core.config import get_settings
 # OpenTelemetry Imports
 trace: Any
 TraceContextTextMapPropagator: Any
-
 try:
     from opentelemetry import trace
     from opentelemetry.trace.propagation.tracecontext import (
@@ -30,7 +29,6 @@ except ImportError:
     trace = None
     TraceContextTextMapPropagator = None
     OPENTELEMETRY_AVAILABLE = False
-
 # Context Variables for Log Correlation across Threads / Async Tasks
 correlation_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "correlation_id", default="none"
@@ -38,7 +36,6 @@ correlation_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
 tenant_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "tenant_id", default="default"
 )
-
 # W3C traceparent regex: 00-{32 hex trace_id}-{16 hex parent_id}-{2 hex flags}
 TRACEPARENT_REGEX = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 
@@ -122,20 +119,19 @@ def setup_telemetry(service_name: str = "travelbrain", app=None):
                 from opentelemetry.sdk.trace.export import ConsoleSpanExporter
 
                 provider.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter()))
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
         trace.set_tracer_provider(provider)
         _tracer_provider = provider
-
         if app is not None:
             try:
                 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
                 FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
         return provider
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logging.getLogger("travelbrain.telemetry").warning(
             f"Failed to setup OpenTelemetry: {e}"
         )
@@ -184,7 +180,9 @@ class LogContextManager:
         self.correlation_id = correlation_id
         self.tenant_id = tenant_id
         self.traceparent = traceparent
-        self._tokens = []
+        self._tokens: list[
+            tuple[contextvars.ContextVar[Any], contextvars.Token[Any]]
+        ] = []
 
     def __enter__(self):
         if self.correlation_id is not None:
@@ -240,7 +238,7 @@ class JSONFormatter(logging.Formatter):
                     ctx = span.get_span_context()
                     trace_id = f"{ctx.trace_id:032x}"
                     span_id = f"{ctx.span_id:016x}"
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
         log_obj = {
             "timestamp": self.formatTime(record, self.datefmt),
@@ -267,7 +265,6 @@ def configure_logging(level: int = logging.INFO, service_name: str = "travelbrai
 
 # Aliases for backward compatibility
 configure_structured_logging = configure_logging
-
 # Prometheus Metrics Definition
 try:
     from prometheus_client import (
@@ -328,7 +325,6 @@ try:
         "Total estimated LLM cost in USD",
         ["tenant_id", "provider", "model"],
     )
-
     # Expanded Bounded Step 28 Metrics
     PROVIDER_CALLS_COUNTER = Counter(
         "travelbrain_provider_calls_total",
@@ -408,36 +404,37 @@ try:
         "Agent workflow domain execution failures",
         ["agent_domain"],
     )
-
     PROMETHEUS_AVAILABLE = True
 except ImportError:
     PROMETHEUS_AVAILABLE = False
     Histogram = Any  # type: ignore[misc, assignment]
-    OPERATION_DURATION_SECONDS = None
-    STREAM_LAG_GAUGE = None
-    PENDING_ENTRY_AGE_GAUGE = None
-    BARRIER_AGE_GAUGE = None
-    CIRCUIT_BREAKER_STATE_GAUGE = None
-    REQUESTS_TOTAL = None
-    DEGRADED_REQUESTS_TOTAL = None
-    ACTIVE_SSE_CONNECTIONS_GAUGE = None
-    LLM_TOKENS_COUNTER = None
-    LLM_COST_COUNTER = None
-    PROVIDER_CALLS_COUNTER = None
-    PROVIDER_LATENCY_HISTOGRAM = None
-    PROVIDER_TIMEOUT_COUNTER = None
-    PROVIDER_RETRY_COUNTER = None
-    PROVIDER_FALLBACK_COUNTER = None
-    RATE_LIMIT_REJECTIONS_COUNTER = None
-    QUOTA_REJECTIONS_COUNTER = None
-    CACHE_OPERATIONS_COUNTER = None
-    PROVIDER_HEALTH_TRANSITIONS_COUNTER = None
-    QUALITY_SCORE_HISTOGRAM = None
-    SCHEMA_VALIDATION_FAILURES_COUNTER = None
-    PROVIDER_COST_COUNTER = None
-    AGENT_EXECUTION_DURATION_HISTOGRAM = None
-    AGENT_PARTIAL_COMPLETIONS_COUNTER = None
-    AGENT_DOMAIN_FAILURES_COUNTER = None
+    Gauge = Any  # type: ignore[misc, assignment]
+    Counter = Any  # type: ignore[misc, assignment]
+    OPERATION_DURATION_SECONDS: Any = None  # type: ignore[assignment]
+    STREAM_LAG_GAUGE: Any = None  # type: ignore[assignment]
+    PENDING_ENTRY_AGE_GAUGE: Any = None  # type: ignore[assignment]
+    BARRIER_AGE_GAUGE: Any = None  # type: ignore[assignment]
+    CIRCUIT_BREAKER_STATE_GAUGE: Any = None  # type: ignore[assignment]
+    REQUESTS_TOTAL: Any = None  # type: ignore[assignment]
+    DEGRADED_REQUESTS_TOTAL: Any = None  # type: ignore[assignment]
+    ACTIVE_SSE_CONNECTIONS_GAUGE: Any = None  # type: ignore[assignment]
+    LLM_TOKENS_COUNTER: Any = None  # type: ignore[assignment]
+    LLM_COST_COUNTER: Any = None  # type: ignore[assignment]
+    PROVIDER_CALLS_COUNTER: Any = None  # type: ignore[assignment]
+    PROVIDER_LATENCY_HISTOGRAM: Any = None  # type: ignore[assignment]
+    PROVIDER_TIMEOUT_COUNTER: Any = None  # type: ignore[assignment]
+    PROVIDER_RETRY_COUNTER: Any = None  # type: ignore[assignment]
+    PROVIDER_FALLBACK_COUNTER: Any = None  # type: ignore[assignment]
+    RATE_LIMIT_REJECTIONS_COUNTER: Any = None  # type: ignore[assignment]
+    QUOTA_REJECTIONS_COUNTER: Any = None  # type: ignore[assignment]
+    CACHE_OPERATIONS_COUNTER: Any = None  # type: ignore[assignment]
+    PROVIDER_HEALTH_TRANSITIONS_COUNTER: Any = None  # type: ignore[assignment]
+    QUALITY_SCORE_HISTOGRAM: Any = None  # type: ignore[assignment]
+    SCHEMA_VALIDATION_FAILURES_COUNTER: Any = None  # type: ignore[assignment]
+    PROVIDER_COST_COUNTER: Any = None  # type: ignore[assignment]
+    AGENT_EXECUTION_DURATION_HISTOGRAM: Any = None  # type: ignore[assignment]
+    AGENT_PARTIAL_COMPLETIONS_COUNTER: Any = None  # type: ignore[assignment]
+    AGENT_DOMAIN_FAILURES_COUNTER: Any = None  # type: ignore[assignment]
 
 
 def _record_observation(
@@ -547,7 +544,6 @@ def record_provider_metrics(
     clean_operation = (operation or "search")[:30]
     clean_outcome = (outcome or "success")[:20]
     clean_tier = (tenant_tier or "standard")[:20]
-
     if PROVIDER_CALLS_COUNTER:
         PROVIDER_CALLS_COUNTER.labels(
             provider=clean_provider,

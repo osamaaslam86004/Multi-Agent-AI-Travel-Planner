@@ -22,6 +22,8 @@ class CloudEvent(BaseModel, Generic[T]):
     datacontenttype: str = "application/json"
     subject: str | None = None
     dataschema: str | None = "https://travelbrain.ai/schemas/v1"
+    tenant_id: str = "default"
+    correlation_id: str | None = None
     traceparent: str | None = None
     data: T
 
@@ -42,6 +44,7 @@ class ProviderResult(BaseModel):
     is_estimate: bool = False
     latency_ms: float = 0.0
     quality_score: float = 1.0
+    error: str | None = None
     structured_data: dict[str, Any] | None = None
     raw_payload: dict[str, Any] | None = None
 

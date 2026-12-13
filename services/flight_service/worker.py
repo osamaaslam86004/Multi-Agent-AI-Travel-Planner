@@ -39,12 +39,10 @@ setup_telemetry(service_name="flight-service")
 configure_structured_logging(service_name="flight-service")
 logger = logging.getLogger("travelbrain.flight_worker")
 tracer = get_tracer("travelbrain.flight_worker")
-
 STREAM_IN = "stream:travel:planning:initiated"
 STREAM_OUT = "stream:travel:flights:completed"
 CONSUMER_GROUP = "cg-flight-service"
 CONSUMER_NAME = f"flight-worker-{os.getpid()}"
-
 provider = FlightProvider()
 event_bus = EventBus()
 stop_event = asyncio.Event()
@@ -57,7 +55,7 @@ async def handle_health_check(request: web.Request) -> web.Response:
         try:
             await r.ping()
             redis_ok = True
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
     db_ok = await db_health_check(service_name="flight_service")
     env = get_settings().app.environment.lower()
@@ -81,7 +79,11 @@ async def handle_health_check(request: web.Request) -> web.Response:
 
 async def start_health_server() -> None:
     app = web.Application()
-    app.router.add_get("/health/live", lambda r: web.json_response({"status": "UP"}))
+
+    async def handle_live_health(request: web.Request) -> web.StreamResponse:
+        return web.json_response({"status": "UP"})
+
+    app.router.add_get("/health/live", handle_live_health)
     app.router.add_get("/health/ready", handle_health_check)
     runner = web.AppRunner(app)
     await runner.setup()
@@ -100,7 +102,6 @@ async def handle_planning_initiated(
         event = CloudEvent[dict[str, Any]](
             id=e_id, type=e_type, tenant_id=e_tenant, source="/tests", data=data
         )
-
     data = event.data
     correlation_id = (
         (
@@ -126,7 +127,6 @@ async def handle_planning_initiated(
         if isinstance(data, dict)
         else getattr(data, "user_id", "unknown")
     ) or "unknown"
-
     set_log_context(
         correlation_id=correlation_id,
         tenant_id=tenant_id,
@@ -144,23 +144,19 @@ async def handle_planning_initiated(
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return True
-
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         logger.info(
             f"Event {event.id} already processed by group {CONSUMER_GROUP}. Skipping."
         )
         return True
-
     if await db_is_workflow_cancelled(tenant_id, correlation_id):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return True
-
     if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return True
-
     query = (
         data.get("user_query")
         if isinstance(data, dict)
@@ -179,7 +175,6 @@ async def handle_planning_initiated(
     dates = (
         data.get("dates") if isinstance(data, dict) else getattr(data, "dates", None)
     )
-
     logger.info(f"Processing flight search for trip {correlation_id}")
     await db_update_domain_attempt_state(
         tenant_id=tenant_id,
@@ -187,11 +182,9 @@ async def handle_planning_initiated(
         domain="flight",
         status="RUNNING",
     )
-
     carrier = {"traceparent": event.traceparent} if event.traceparent else {}
     otel_ctx = extract_otel_context(carrier)
     domain_timeout = get_settings().workflow.domain_timeout_seconds
-
     with tracer.start_as_current_span("flight_worker.search", context=otel_ctx):
         await event_bus.publish_progress(
             correlation_id,
@@ -207,7 +200,6 @@ async def handle_planning_initiated(
                     dates=dates,
                     tenant_id=tenant_id,
                 )
-
             if trip_id:
                 try:
                     prov_dict = {
@@ -223,9 +215,8 @@ async def handle_planning_initiated(
                         ).hexdigest()[:16],
                     }
                     await db_record_provider_provenance(prov_dict)
-                except Exception as prov_exc:
+                except Exception as prov_exc:  # noqa: BLE001
                     logger.debug("Failed recording flight provenance: %s", prov_exc)
-
             out_event = CloudEvent[FlightResultPayload](
                 id=f"{event.id or correlation_id}:flight",
                 source="/services/flight-agent",
@@ -251,14 +242,12 @@ async def handle_planning_initiated(
                     is_estimate=provider_res.is_estimate,
                 ),
             )
-
             if await db_is_workflow_cancelled(
                 tenant_id, correlation_id
             ) or not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
                 if event.id:
                     await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
                 return True
-
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,
                 correlation_id=correlation_id,
@@ -275,7 +264,7 @@ async def handle_planning_initiated(
             )
             logger.info(f"Published flight results for trip {correlation_id}")
             return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error(f"Flight search failed for trip {correlation_id}: {exc}")
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,

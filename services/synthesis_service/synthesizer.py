@@ -13,11 +13,11 @@ try:
     from langchain_core.messages import HumanMessage, SystemMessage
 except ImportError:
 
-    class HumanMessage:
+    class HumanMessage:  # type: ignore[no-redef]
         def __init__(self, content: str):
             self.content = content
 
-    class SystemMessage:
+    class SystemMessage:  # type: ignore[no-redef]
         def __init__(self, content: str):
             self.content = content
 
@@ -46,18 +46,18 @@ def detect_domain_conflicts(
 ) -> list[str]:
     conflicts: list[str] = []
     combined = f"{flight_res}\n{hotel_res}\n{weather_res}\n{dest_res}\n{act_res}\n{trans_res}\n{req_res}".lower()
-    if "entry restriction" in combined or "visa required" in combined:
-        if "passport" not in combined and "nationality" not in combined:
-            conflicts.append(
-                "Requirements Advisory: Traveler nationality or passport details not supplied for visa entry verification."
-            )
+    if ("entry restriction" in combined or "visa required" in combined) and (
+        "passport" not in combined and "nationality" not in combined
+    ):
+        conflicts.append(
+            "Requirements Advisory: Traveler nationality or passport details not supplied for visa entry verification."
+        )
     if any(
         w in combined for w in ["storm", "rain", "thunderstorm", "heavy precipitation"]
-    ):
-        if any(a in combined for a in ["outdoor", "hiking", "beach", "walking tour"]):
-            conflicts.append(
-                "Weather Notice: Outdoor activities or walking tours planned during forecasted rain or adverse weather."
-            )
+    ) and any(a in combined for a in ["outdoor", "hiking", "beach", "walking tour"]):
+        conflicts.append(
+            "Weather Notice: Outdoor activities or walking tours planned during forecasted rain or adverse weather."
+        )
     if (
         "closed" in combined
         or "opening hours" in combined
@@ -66,11 +66,12 @@ def detect_domain_conflicts(
         conflicts.append(
             "Operating Hours Advisory: Verify attraction operating hours and local holiday schedule before visiting."
         )
-    if "layover" in combined or "connection" in combined:
-        if "risk" in combined or "tight" in combined:
-            conflicts.append(
-                "Flight Transit Warning: Connection time below recommended buffer; monitor flight status."
-            )
+    if ("layover" in combined or "connection" in combined) and (
+        "risk" in combined or "tight" in combined
+    ):
+        conflicts.append(
+            "Flight Transit Warning: Connection time below recommended buffer; monitor flight status."
+        )
     return conflicts
 
 
@@ -120,7 +121,6 @@ class SynthesisEngine:
         act_r = str(results.get("activities", ""))
         trans_r = str(results.get("transport", ""))
         req_r = str(results.get("requirements", ""))
-
         itin, final_resp = await self.synthesize_plan(
             user_query=user_q,
             flight_results=flight_r,
@@ -132,7 +132,6 @@ class SynthesisEngine:
             requirements_results=req_r,
             tenant_id=tenant_id,
         )
-
         return SynthResult(
             status="COMPLETED",
             itinerary=itin,
@@ -163,7 +162,6 @@ class SynthesisEngine:
         clean_act = sanitize_tool_output(activities_results, max_length=3000)
         clean_trans = sanitize_tool_output(transport_results, max_length=3000)
         clean_req = sanitize_tool_output(requirements_results, max_length=3000)
-
         system_prompt = (
             "You are TravelBrain AI, an expert executive travel planner. Synthesize multi-domain agent data "
             "(flight, hotel, weather, destination research, activities, ground transportation, and travel requirements) "
@@ -177,7 +175,6 @@ class SynthesisEngine:
             "Section 1: Detailed Day-by-Day Itinerary\n"
             "Section 2: Executive Trip Dossier (with summary, tables, logistics, ground transit, and travel requirements)."
         )
-
         user_prompt = (
             f"<user_query>\n{clean_query}\n</user_query>\n\n"
             f"<untrusted_flight_data>\n{clean_flights}\n</untrusted_flight_data>\n\n"
@@ -193,12 +190,10 @@ class SynthesisEngine:
         if clean_req:
             user_prompt += f"<untrusted_requirements_data>\n{clean_req}\n</untrusted_requirements_data>\n\n"
         user_prompt += "Generate the complete executive travel plan."
-
         messages = [
             SystemMessage(content=system_prompt),
             HumanMessage(content=user_prompt),
         ]
-
         try:
             result = await self.chain.generate(
                 messages,
@@ -229,7 +224,7 @@ class SynthesisEngine:
                 )
                 final_response = raw_text.strip()
             return itinerary, final_response
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error(
                 f"Resilient LLM chain failed synthesis: {exc}. Using deterministic safety fallbacks."
             )

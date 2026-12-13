@@ -15,13 +15,12 @@ class TestProviderSelection(unittest.IsolatedAsyncioTestCase):
 
     def test_priority_sorting(self):
         # Register tier 1, tier 2, tier 3 providers
-        p1 = self.registry.register_fake(
+        self.registry.register_fake(
             provider_id="tier2_prov", domain="flight", capabilities=["flight.search"]
         )
-        p2 = self.registry.register_fake(
+        self.registry.register_fake(
             provider_id="tier1_prov", domain="flight", capabilities=["flight.search"]
         )
-
         selected = self.registry.select_adapter("flight", "flight.search")
         self.assertIsNotNone(selected)
         # First registered or matching capability adapter returned
@@ -34,6 +33,5 @@ class TestProviderSelection(unittest.IsolatedAsyncioTestCase):
         self.registry.register_fake(
             provider_id="p2", domain="hotel", capabilities=["hotel.search"]
         )
-
         adapters = self.registry.list_adapters("hotel")
         self.assertEqual(len(adapters), 2)

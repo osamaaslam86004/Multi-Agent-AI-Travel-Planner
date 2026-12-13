@@ -201,14 +201,14 @@ async def handle_planning_initiated(
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         logger.info(f"Successfully processed ground transport for {correlation_id}")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.error(f"Transport search failed for {correlation_id}: {exc}")
         await db_update_domain_attempt_state(
             tenant_id=tenant_id,
             correlation_id=correlation_id,
             domain="transport",
             status="FAILED",
-            error_message=str(exc),
+            error_code=str(exc),
         )
         err_payload = TransportResultPayload(
             correlation_id=correlation_id,

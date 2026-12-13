@@ -120,11 +120,9 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
 
     async def test_deterministic_provider_selection_ordering(self) -> None:
         """Step 3 Acceptance: Provider order is reproducible; unhealthy/disabled adapters skipped."""
-        p1 = self.registry.register_fake(
-            provider_id="hotel_tier_1_high", domain="hotel"
-        )
-        p2 = self.registry.register_fake(provider_id="hotel_tier_2_mid", domain="hotel")
-        p3 = self.registry.register_fake(provider_id="hotel_tier_3_low", domain="hotel")
+        self.registry.register_fake(provider_id="hotel_tier_1_high", domain="hotel")
+        self.registry.register_fake(provider_id="hotel_tier_2_mid", domain="hotel")
+        self.registry.register_fake(provider_id="hotel_tier_3_low", domain="hotel")
         # Configure custom priority weights
         policy = TenantProviderPolicy(
             tenant_id="tenant_prio",
@@ -136,7 +134,7 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
         )
         global_policy_manager.register_policy(policy)
         ctx = ProviderContext(tenant_id="tenant_prio")
-        eligible, diag = await self.selection_engine.resolve_eligible_adapters(
+        eligible, _diag = await self.selection_engine.resolve_eligible_adapters(
             registry=self.registry,
             domain="hotel",
             operation="search",
@@ -223,13 +221,13 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
     async def test_multi_tier_failover_execution_and_execution_report(self) -> None:
         """Step 4 Acceptance: Multi-tier failover executes seamlessly and attaches execution report."""
         # Tier 1 fails, Tier 2 succeeds
-        tier1 = self.registry.register_fake(
+        self.registry.register_fake(
             provider_id="flight_tier_1_failing",
             domain="flight",
             is_transient_failure=True,
             allow_override=True,
         )
-        tier2 = self.registry.register_fake(
+        self.registry.register_fake(
             provider_id="flight_tier_2_success",
             domain="flight",
             mock_response_text="Tier 2 flight offer OK",

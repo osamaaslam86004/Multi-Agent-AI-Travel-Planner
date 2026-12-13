@@ -24,7 +24,6 @@ from services.common.providers.contracts import (
     CredentialValidationResult,
     HealthProbeResult,
     HealthState,
-    ProviderContext,
 )
 from services.common.schemas import ProviderResult
 from services.transport_service.contracts import TransportCapability
@@ -110,8 +109,13 @@ class GoogleRoutesMCPAdapter(TransportProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "transport.route",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         origin = params.get("origin", "Unknown")
         destination = params.get("destination", "Unknown")
         mock_payload = {
@@ -188,8 +192,13 @@ class MapboxMCPAdapter(TransportProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "transport.route",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         origin = params.get("origin", "Unknown")
         destination = params.get("destination", "Unknown")
         mock_payload = {
@@ -268,8 +277,13 @@ class ValhallaOSMMCPAdapter(TransportProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "transport.route",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         origin = params.get("origin", "Unknown")
         destination = params.get("destination", "Unknown")
         mock_payload = {
@@ -338,8 +352,13 @@ class TripGoMCPAdapter(TransportProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "transport.route",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         origin = params.get("origin", "Unknown")
         destination = params.get("destination", "Unknown")
         mock_payload = {
@@ -434,8 +453,13 @@ class OTPTransitMCPAdapter(TransportProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "transport.route",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         origin = params.get("origin", "Unknown")
         destination = params.get("destination", "Unknown")
         mock_payload = {
@@ -512,8 +536,13 @@ class RegionalRailMCPAdapter(TransportProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "transport.route",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         origin = params.get("origin", "Unknown")
         destination = params.get("destination", "Unknown")
         mock_payload = {
@@ -588,8 +617,13 @@ class VariFlightTripmatchMCPAdapter(TransportProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "transport.route",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         origin = params.get("origin", "Unknown")
         destination = params.get("destination", "Unknown")
         mock_payload = {
@@ -661,8 +695,13 @@ class UberMCPAdapter(TransportProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "transport.route",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         origin = params.get("origin", "Unknown")
         destination = params.get("destination", "Unknown")
         mock_payload = {
@@ -753,8 +792,13 @@ class ExpediaRecsMCPAdapter(TransportProviderAdapter):
         }
 
     async def execute(
-        self, capability: str, params: dict[str, Any], context: ProviderContext
+        self,
+        operation: str = "transport.route",
+        request: Any = None,
+        context: Any = None,
+        **kwargs: Any,
     ) -> ProviderResult:
+        params = request if isinstance(request, dict) else (kwargs if kwargs else {})
         destination = params.get("destination", params.get("origin", "Unknown"))
         mock_payload = {
             "routes": [

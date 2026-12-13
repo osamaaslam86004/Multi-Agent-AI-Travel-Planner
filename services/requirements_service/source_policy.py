@@ -46,7 +46,7 @@ def parse_iso_datetime(dt_str: str | None) -> datetime | None:
     if not dt_str:
         return None
     try:
-        dt = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(dt_str)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=UTC)
         return dt
@@ -92,10 +92,10 @@ def is_record_stale(record: RequirementRecord, now: datetime | None = None) -> b
 
 def validate_operation_source(operation: str, authority: SourceAuthority) -> bool:
     """Blocks secondary unverified sources for strict official ops (advisories & health) (Step 22.3)."""
-    if operation in ("safety.advisory", "safety.health"):
-        if authority in (SourceAuthority.WEB_SEARCH, SourceAuthority.UGC):
-            return False
-    return True
+    return not (
+        operation in ("safety.advisory", "safety.health")
+        and authority in (SourceAuthority.WEB_SEARCH, SourceAuthority.UGC)
+    )
 
 
 def sanitize_safety_content(text: str) -> str:

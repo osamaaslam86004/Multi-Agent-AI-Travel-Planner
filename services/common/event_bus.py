@@ -10,7 +10,6 @@ try:
     import redis.asyncio as aioredis
 except ImportError:
     aioredis = None
-
 from services.common.schemas import CloudEvent
 from services.core.config import get_settings
 
@@ -46,7 +45,7 @@ class EventBus:
             return self._allow_dummy_mode
         try:
             return bool(await self.client.ping())
-        except Exception:
+        except Exception:  # noqa: BLE001
             return False
 
     async def connect(self) -> None:
@@ -71,7 +70,7 @@ class EventBus:
             except Exception as exc:
                 try:
                     await client.aclose()
-                except Exception:
+                except Exception:  # noqa: BLE001
                     logger.debug("Failed to close unavailable EventBus Redis client")
                 if self._allow_dummy_mode:
                     logger.warning(
@@ -84,6 +83,47 @@ class EventBus:
                 ) from exc
             self.client = client
             logger.info("Connected to EventBus Redis")
+
+    async def create_consumer_group(self, stream_name: str, group_name: str) -> None:
+        if not self.client:
+            await self.connect()
+        if self.client:
+            try:
+                await self.client.xgroup_create(
+                    stream_name, group_name, id="0", mkstream=True
+                )
+            except Exception:  # noqa: BLE001, S110
+                pass
+
+    async def read_group(
+        self,
+        stream_name: str,
+        group_name: str,
+        consumer_name: str = "default",
+        count: int = 10,
+        block_ms: int = 2000,
+    ) -> list[tuple[str, Any]]:
+        if not self.client:
+            await self.connect()
+        if not self.client:
+            return []
+        try:
+            entries = await self.client.xreadgroup(
+                groupname=group_name,
+                consumername=consumer_name,
+                streams={stream_name: ">"},
+                count=count,
+                block=block_ms,
+            )
+            res = []
+            if entries:
+                for _, messages in entries:
+                    for msg_id, fields in messages:
+                        raw_event = fields.get("event") or fields.get("data")
+                        res.append((msg_id, raw_event))
+            return res
+        except Exception:  # noqa: BLE001
+            return []
 
     async def close(self) -> None:
         if self.client:
@@ -113,7 +153,16 @@ class EventBus:
         )
         return str(message_id)
 
-    async def subscribe(self, channel_name: str) -> Any:
+    async def subscribe(
+        self,
+        channel_name: str = "default",
+        stream_name: str | None = None,
+        group_name: str | None = None,
+        consumer_name: str | None = None,
+        handler: Any = None,
+        stop_event: Any = None,
+        payload_type: Any = None,
+    ) -> Any:
         """Subscribe to PubSub channel for real-time SSE streaming."""
         if not self.client:
             await self.connect()

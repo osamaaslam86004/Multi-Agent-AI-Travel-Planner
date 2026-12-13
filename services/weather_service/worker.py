@@ -43,10 +43,8 @@ STREAM_OUT = "stream:travel:weather:completed"
 CONSUMER_GROUP = "cg-weather-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"weather-worker-{HOSTNAME}-{os.getpid()}"
-
 setup_telemetry(service_name="weather-service")
 tracer = get_tracer("travelbrain.weather_worker")
-
 event_bus = EventBus(redis_url=REDIS_URL)
 provider = WeatherProvider(redis_url=REDIS_URL)
 stop_event = asyncio.Event()
@@ -81,16 +79,18 @@ async def start_health_server() -> None:
 async def handle_planning_initiated(
     event: CloudEvent[PlanningInitiatedPayload] | dict[str, Any],
 ) -> bool:
+    event_obj: CloudEvent[Any]
     if isinstance(event, dict):
         e_id = event.get("id", "evt_dict_wt")
         e_type = event.get("type", "com.travelbrain.trip.planning.initiated")
         e_tenant = event.get("tenant_id", "default")
         data = event.get("data", {})
-        event = CloudEvent[dict[str, Any]](
+        event_obj = CloudEvent[dict[str, Any]](
             id=e_id, type=e_type, tenant_id=e_tenant, source="/tests", data=data
         )
-
-    data = event.data
+    else:
+        event_obj = event
+    data = event_obj.data
     correlation_id = (
         data.get("correlation_id")
         if isinstance(data, dict)
@@ -112,7 +112,6 @@ async def handle_planning_initiated(
         if isinstance(data, dict)
         else getattr(data, "trip_id", correlation_id)
     ) or correlation_id
-
     set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
     requested_domains = (
         data.get("requested_domains")
@@ -121,26 +120,24 @@ async def handle_planning_initiated(
     )
     if requested_domains and "weather" not in requested_domains:
         logger.info(
-            f"Weather domain not in requested_domains {requested_domains}; skipping event '{event.id}'."
+            f"Weather domain not in requested_domains {requested_domains}; skipping event '{event_obj.id}'."
         )
-        if event.id:
-            await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+        if event_obj.id:
+            await db_mark_event_processed(tenant_id, event_obj.id, CONSUMER_GROUP)
         return True
-
-    if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
-        logger.info(f"Duplicate event '{event.id}' already processed; skipping.")
+    if event_obj.id and await db_is_event_processed(
+        tenant_id, event_obj.id, CONSUMER_GROUP
+    ):
+        logger.info(f"Duplicate event '{event_obj.id}' already processed; skipping.")
         return True
-
     if await db_is_workflow_cancelled(tenant_id, correlation_id):
-        if event.id:
-            await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+        if event_obj.id:
+            await db_mark_event_processed(tenant_id, event_obj.id, CONSUMER_GROUP)
         return True
-
     if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
-        if event.id:
-            await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+        if event_obj.id:
+            await db_mark_event_processed(tenant_id, event_obj.id, CONSUMER_GROUP)
         return True
-
     query = (
         data.get("user_query")
         if isinstance(data, dict)
@@ -154,7 +151,6 @@ async def handle_planning_initiated(
     dates = (
         data.get("dates") if isinstance(data, dict) else getattr(data, "dates", None)
     )
-
     logger.info(f"Processing weather search for trip {correlation_id}")
     await db_update_domain_attempt_state(
         tenant_id=tenant_id,
@@ -162,11 +158,9 @@ async def handle_planning_initiated(
         domain="weather",
         status="RUNNING",
     )
-
-    carrier = {"traceparent": event.traceparent} if event.traceparent else {}
+    carrier = {"traceparent": event_obj.traceparent} if event_obj.traceparent else {}
     otel_ctx = extract_otel_context(carrier)
     domain_timeout = get_settings().workflow.domain_timeout_seconds
-
     with tracer.start_as_current_span("weather_worker.search", context=otel_ctx):
         await event_bus.publish_progress(
             correlation_id,
@@ -181,13 +175,12 @@ async def handle_planning_initiated(
                     dates=dates,
                     tenant_id=tenant_id,
                 )
-
             out_event = CloudEvent[WeatherResultPayload](
-                id=f"{event.id or correlation_id}:weather",
+                id=f"{event_obj.id or correlation_id}:weather",
                 source="/services/weather-agent",
                 type="com.travelbrain.weather.completed.v1",
                 subject=correlation_id,
-                traceparent=event.traceparent,
+                traceparent=event_obj.traceparent,
                 data=WeatherResultPayload(
                     correlation_id=correlation_id,
                     trip_id=trip_id,
@@ -207,14 +200,14 @@ async def handle_planning_initiated(
                     is_estimate=provider_res.is_estimate,
                 ),
             )
-
             if await db_is_workflow_cancelled(
                 tenant_id, correlation_id
             ) or not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
-                if event.id:
-                    await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+                if event_obj.id:
+                    await db_mark_event_processed(
+                        tenant_id, event_obj.id, CONSUMER_GROUP
+                    )
                 return True
-
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,
                 correlation_id=correlation_id,
@@ -222,8 +215,8 @@ async def handle_planning_initiated(
                 status="COMPLETED",
             )
             await event_bus.publish(STREAM_OUT, out_event)
-            if event.id:
-                await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+            if event_obj.id:
+                await db_mark_event_processed(tenant_id, event_obj.id, CONSUMER_GROUP)
             await event_bus.publish_progress(
                 correlation_id,
                 {"stage": "weather_completed", "percentage": 60},
@@ -231,7 +224,7 @@ async def handle_planning_initiated(
             )
             logger.info(f"Published weather results for trip {correlation_id}")
             return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error(f"Weather search failed for trip {correlation_id}: {exc}")
             await db_update_domain_attempt_state(
                 tenant_id=tenant_id,
@@ -241,11 +234,11 @@ async def handle_planning_initiated(
                 error_code="PROVIDER_ERROR",
             )
             out_event = CloudEvent[WeatherResultPayload](
-                id=f"{event.id or correlation_id}:weather",
+                id=f"{event_obj.id or correlation_id}:weather",
                 source="/services/weather-agent",
                 type="com.travelbrain.weather.completed.v1",
                 subject=correlation_id,
-                traceparent=event.traceparent,
+                traceparent=event_obj.traceparent,
                 data=WeatherResultPayload(
                     correlation_id=correlation_id,
                     trip_id=trip_id,
@@ -259,8 +252,8 @@ async def handle_planning_initiated(
                 ),
             )
             await event_bus.publish(STREAM_OUT, out_event)
-            if event.id:
-                await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+            if event_obj.id:
+                await db_mark_event_processed(tenant_id, event_obj.id, CONSUMER_GROUP)
             return False
 
 

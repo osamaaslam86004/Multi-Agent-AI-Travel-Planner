@@ -220,7 +220,7 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
             title="Unclassified Mystery Tour",
             indoor_outdoor=IndoorOutdoorClassification.UNKNOWN,
         )
-        alts_unverified, flags_unverified = match_rain_alternatives([act_unknown])
+        _alts_unverified, flags_unverified = match_rain_alternatives([act_unknown])
         self.assertIn("RAIN_ALTERNATIVE_UNVERIFIED", flags_unverified)
 
     async def test_availability_check_policy(self):
