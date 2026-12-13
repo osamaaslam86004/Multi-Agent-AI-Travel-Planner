@@ -13,12 +13,30 @@ from pydantic import BaseModel, ConfigDict, Field
 from services.common.provider_models import (
     EmergencyContact,
     RequirementRecord,
+    RequirementsSearchRequest,
+    RequirementType,
+    SourceAuthority,
 )
+
+__all__ = [
+    "EmergencyContact",
+    "ProviderResultEnvelope",
+    "RequirementCapability",
+    "RequirementRecord",
+    "RequirementType",
+    "RequirementsContext",
+    "RequirementsResearchPayload",
+    "RequirementsSearchRequest",
+    "ResultStatus",
+    "SourceAuthority",
+]
 
 
 class RequirementCapability(str, Enum):
     ENTRY_RULES = "requirements.entry_rules"
     TRANSIT_VISA = "requirements.transit_visa"
+    PASSPORT_VALIDITY = "requirements.passport_validity"
+    INSURANCE = "requirements.insurance"
     SAFETY_ADVISORY = "safety.advisory"
     HEALTH = "safety.health"
     EMERGENCY_CONTACTS = "safety.emergency_contacts"
@@ -80,7 +98,10 @@ class RequirementsResearchPayload(BaseModel):
     local_laws: list[RequirementRecord] = Field(default_factory=list)
     conflict_warnings: list[str] = Field(default_factory=list)
     disclaimer_required: bool = True
-    disclaimer: str = "Official travel advisories and visa entry requirements change frequently. Verify with official embassy portals before travel."
+    disclaimer: str = (
+        "Official travel advisories and visa entry requirements change"
+        " frequently. Verify with official embassy portals before travel."
+    )
     degraded: bool = False
     cached: bool = False
     provider_id: str = "orizn_visa_mcp"

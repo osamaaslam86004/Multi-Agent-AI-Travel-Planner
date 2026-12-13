@@ -30,8 +30,10 @@ from services.requirements_service.contracts import (
 from services.requirements_service.normalizer import RequirementsNormalizer
 
 logger = logging.getLogger("travelbrain.requirements_provider")
+
 # Register adapters on module load
 register_requirements_adapters()
+
 # Circuit breakers
 orizn_breaker = CircuitBreaker("orizn_visa_mcp", fail_max=3, reset_timeout=30.0)
 advisory_breaker = CircuitBreaker("travel_advisory_mcp", fail_max=3, reset_timeout=30.0)
@@ -61,7 +63,8 @@ class RequirementsProvider:
 
     def __init__(self, redis_url: str | None = None):
         self.redis_url = redis_url or os.getenv(
-            "REDIS_CACHE_URL", os.getenv("REDIS_URL", "redis://localhost:6379/2")
+            "REDIS_CACHE_URL",
+            os.getenv("REDIS_URL", "redis://localhost:6379/2"),
         )
         self._redis: Any = None
         self._orizn_client: Any = None
@@ -88,7 +91,8 @@ class RequirementsProvider:
                 import redis.asyncio as aioredis
 
                 self._redis = aioredis.from_url(
-                    self.redis_url or "redis://localhost:6379", decode_responses=True
+                    self.redis_url or "redis://localhost:6379",
+                    decode_responses=True,
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Redis connection deferred/unavailable: %s", exc)
@@ -102,6 +106,7 @@ class RequirementsProvider:
     ) -> RequirementsResearchPayload:
         context = context or RequirementsContext(tenant_id=tenant_id)
         start_time = datetime.now(UTC)
+
         # Build tenant-isolated cache key
         cache_key = CacheKeyManager.build_cache_key(
             tenant_id=tenant_id,
@@ -115,6 +120,7 @@ class RequirementsProvider:
                 "dates": request.travel_dates,
             },
         )
+
         redis_client = self._get_redis()
         if redis_client:
             try:
@@ -127,6 +133,7 @@ class RequirementsProvider:
                     return payload
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Redis cache read error: %s", exc)
+
         # Cache Stampede Protection with BoundedLockManager
         async with self.lock_manager.lock(cache_key):
             # Double-check cache inside lock
@@ -141,6 +148,7 @@ class RequirementsProvider:
                         return payload
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Redis cache read re-check error: %s", exc)
+
             # Determine Priority Chains
             # Entry Rules Chain: orizn_visa_mcp (or departi_mcp if EU) -> sabre_visa_mcp -> official_gov_web_mcp -> web_research_fallback_mcp
             entry_chain = [
@@ -167,8 +175,15 @@ class RequirementsProvider:
                     "official_gov_web_mcp",
                     "web_research_fallback_mcp",
                 ]
-            # Travel Advisory & Health Chain: travel_advisory_mcp -> official_gov_web_mcp (NEVER web_research_fallback_mcp)
+
+            # Travel Advisory & Health Chain
             advisory_chain = ["travel_advisory_mcp", "official_gov_web_mcp"]
+            # Official Gov Safety Chain (for Emergency Contacts & Local Laws)
+            gov_safety_chain = [
+                "official_gov_web_mcp",
+                "web_research_fallback_mcp",
+            ]
+
             primary_provider = "orizn_visa_mcp"
             merged_raw: dict[str, Any] = {
                 "entry_rules": [],
@@ -179,22 +194,25 @@ class RequirementsProvider:
                 "local_laws": [],
             }
             degraded = False
+
             # Execute Entry Rules Chain
-            entry_res = await self._execute_chain(
-                entry_chain,
-                RequirementCapability.ENTRY_RULES.value,
-                {
-                    "destination": request.destination,
-                    "origin_nationality": request.origin_nationality,
-                    "origin_residency": request.origin_residency,
-                    "transit_country": request.transit_country,
-                },
-                context,
-            )
-            if entry_res:
-                primary_provider = entry_res.source
-                degraded = entry_res.degraded
-                self._update_merged_payload(merged_raw, entry_res.text)
+            if request.include_visa:
+                entry_res = await self._execute_chain(
+                    entry_chain,
+                    RequirementCapability.ENTRY_RULES.value,
+                    {
+                        "destination": request.destination,
+                        "origin_nationality": request.origin_nationality,
+                        "origin_residency": request.origin_residency,
+                        "transit_country": request.transit_country,
+                    },
+                    context,
+                )
+                if entry_res:
+                    primary_provider = entry_res.source
+                    degraded = entry_res.degraded
+                    self._update_merged_payload(merged_raw, entry_res.text)
+
             # Execute Advisory & Health Chain
             if request.include_advisories or request.include_health:
                 adv_res = await self._execute_chain(
@@ -205,6 +223,18 @@ class RequirementsProvider:
                 )
                 if adv_res:
                     self._update_merged_payload(merged_raw, adv_res.text)
+
+            # Execute Official Gov Chain for Emergency Contacts & Local Laws
+            if request.include_emergency or request.include_laws:
+                gov_res = await self._execute_chain(
+                    gov_safety_chain,
+                    RequirementCapability.EMERGENCY_CONTACTS.value,
+                    {"destination": request.destination},
+                    context,
+                )
+                if gov_res:
+                    self._update_merged_payload(merged_raw, gov_res.text)
+
             # Normalize output
             payload = self.normalizer.normalize(
                 raw_data=merged_raw,
@@ -218,6 +248,7 @@ class RequirementsProvider:
             payload.degraded = degraded
             latency = (datetime.now(UTC) - start_time).total_seconds() * 1000.0
             payload.latency_ms = latency
+
             # Cache in Redis with 12h TTL
             if redis_client:
                 try:
@@ -226,6 +257,7 @@ class RequirementsProvider:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Redis cache write error: %s", exc)
+
             return payload
 
     async def _execute_chain(
@@ -245,19 +277,23 @@ class RequirementsProvider:
         for provider_id in chain:
             if not self.is_enabled(provider_id):
                 continue
+
             # Check deadline remaining
             if context.deadline_utc:
                 now_dt = datetime.now(UTC)
                 remaining = (context.deadline_utc - now_dt).total_seconds()
                 if remaining < 1.5:
                     logger.warning(
-                        "Deadline cutoff (<1.5s remaining) aborting requirements chain for %s",
+                        "Deadline cutoff (<1.5s remaining) aborting"
+                        " requirements chain for %s",
                         provider_id,
                     )
                     break
+
             adapter = global_provider_registry.get_adapter("requirements", provider_id)
             if not adapter:
                 continue
+
             # Timeout check (5.0s default, 8.0s for official_gov_web_mcp)
             timeout = 8.0 if provider_id == "official_gov_web_mcp" else 5.0
             try:
