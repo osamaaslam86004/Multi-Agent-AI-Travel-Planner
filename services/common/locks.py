@@ -1,8 +1,9 @@
 """
 Bounded lock manager to prevent process-local lock dict memory leaks (P5-B08).
 """
+
 import asyncio
-from typing import Any
+
 
 class BoundedLockManager:
     def __init__(self, max_locks: int = 1000):
@@ -17,15 +18,14 @@ class BoundedLockManager:
         return BoundedLockManagerContext(self, key)
 
     async def acquire(self, key: str) -> asyncio.Lock:
-        if key not in self._locks:
-            if len(self._locks) >= self.max_locks:
-                unlocked_keys = [k for k, l in self._locks.items() if not l.locked()]
-                if unlocked_keys:
-                    unlocked_keys.sort(key=lambda k: self._ref_counts.get(k, 0))
-                    evict_count = len(self._locks) - self.max_locks + 1
-                    for ek in unlocked_keys[:evict_count]:
-                        del self._locks[ek]
-                        self._ref_counts.pop(ek, None)
+        if key not in self._locks and len(self._locks) >= self.max_locks:
+            unlocked_keys = [k for k, l in self._locks.items() if not l.locked()]
+            if unlocked_keys:
+                unlocked_keys.sort(key=lambda k: self._ref_counts.get(k, 0))
+                evict_count = len(self._locks) - self.max_locks + 1
+                for ek in unlocked_keys[:evict_count]:
+                    del self._locks[ek]
+                    self._ref_counts.pop(ek, None)
         if key not in self._locks:
             self._locks[key] = asyncio.Lock()
             self._ref_counts[key] = 0
@@ -40,10 +40,14 @@ class BoundedLockManager:
             if lock_obj.locked():
                 lock_obj.release()
             self._ref_counts[key] = max(0, self._ref_counts.get(key, 1) - 1)
-            if not lock_obj.locked() and self._ref_counts.get(key, 0) == 0:
-                if len(self._locks) > self.max_locks // 2:
-                    del self._locks[key]
-                    self._ref_counts.pop(key, None)
+            if (
+                not lock_obj.locked()
+                and self._ref_counts.get(key, 0) == 0
+                and len(self._locks) > self.max_locks // 2
+            ):
+                del self._locks[key]
+                self._ref_counts.pop(key, None)
+
 
 class BoundedLockManagerContext:
     def __init__(self, manager: BoundedLockManager, key: str):

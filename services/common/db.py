@@ -3,22 +3,26 @@ Postgres Database connection pool management, tenant RLS context setting,
 and transactional operations for trips, append-only event audit, LLM usage ledger, outbox,
 and Phase 2 identity schema persistence.
 """
+
 import asyncio
-import os
 import contextlib
 import json
 import logging
+import os
 import time
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
 try:
     import psycopg
     from psycopg import sql as psycopg_sql
+
     # import psycopg_pool
     from psycopg_pool import AsyncConnectionPool
     from psycopg_pool.errors import PoolTimeout
+
     _PSYCOPG_ERRORS: tuple[type[BaseException], ...] = (psycopg.Error, PoolTimeout)
 except ImportError:
     psycopg = None  # type: ignore[assignment, no-redef]
@@ -34,13 +38,22 @@ from services.shared.exceptions import (
     ServiceUnavailableError,
     TripStateConflictError,
 )
+
+
 class DatabasePoolExhaustedError(ServiceUnavailableError):
     """Raised when the database connection pool is exhausted or times out."""
+
     def __init__(self, message: str = "Database connection pool exhausted"):
         super().__init__(message=message, code="DB_POOL_EXHAUSTED")
+
+
 logger = logging.getLogger("travelbrain.db")
+
+
 def _get_db_settings():
     return get_settings().db
+
+
 _DB_ERRORS: tuple[type[BaseException], ...] = _PSYCOPG_ERRORS + (
     ImportError,
     OSError,
@@ -96,6 +109,8 @@ _in_memory_db: dict[str, Any] = {
     "user_feedback": [],
     "provider_provenance": [],
 }
+
+
 async def init_db_pool(service_name: str | None = None, replica: bool = False) -> Any:
     global _write_pool, _read_pool, _pool, _active_service_name
     if service_name:
@@ -174,6 +189,7 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
                 )
             try:
                 from services.core.lifecycle.teardown import get_teardown_registry
+
                 get_teardown_registry().register("db_pool", close_db_pool)
             except (RuntimeError, ValueError, AttributeError, TypeError) as exc:
                 logger.debug(f"Failed registering db_pool: {exc}")
@@ -211,6 +227,8 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
                 exc,
             )
             return None
+
+
 async def _init_primary_pool_unlocked(
     effective_svc: str | None,
     db_cfg: Any,
@@ -260,6 +278,8 @@ async def _init_primary_pool_unlocked(
                 f"PostgreSQL unavailable; fail-closed persistence required in environment '{env}'."
             ) from exc
         return None
+
+
 async def init_admin_pool(service_name: str | None = None) -> Any:
     global _admin_pool
     db_cfg = _get_db_settings()
@@ -309,6 +329,8 @@ async def init_admin_pool(service_name: str | None = None) -> Any:
         raise
     _admin_pool = pool_inst
     return _admin_pool
+
+
 async def close_db_pool() -> None:
     global _write_pool, _read_pool, _admin_pool, _pool
     for p in (_write_pool, _read_pool, _admin_pool):
@@ -321,6 +343,8 @@ async def close_db_pool() -> None:
     _read_pool = None
     _admin_pool = None
     _pool = None
+
+
 async def _is_replica_lag_acceptable(service_name: str | None = None) -> bool:
     now = time.time()
     if now - _replica_lag_cache["ts"] < 10.0:
@@ -343,6 +367,8 @@ async def _is_replica_lag_acceptable(service_name: str | None = None) -> bool:
     _replica_lag_cache["ts"] = now
     _replica_lag_cache["healthy"] = healthy
     return healthy
+
+
 @contextlib.asynccontextmanager
 async def get_tenant_conn(
     tenant_id: str,
@@ -417,6 +443,8 @@ async def get_tenant_conn(
             yield conn
     finally:
         await conn_cm.__aexit__(None, None, None)
+
+
 @contextlib.asynccontextmanager
 async def get_db_connection(
     tenant_id: str,
@@ -432,6 +460,8 @@ async def get_db_connection(
         service_name=service_name,
     ) as conn:
         yield conn
+
+
 @contextlib.asynccontextmanager
 async def get_admin_conn(
     service_name: str | None = None, statement_timeout_ms: int | None = None
@@ -465,45 +495,58 @@ async def get_admin_conn(
             yield conn
     finally:
         await conn_cm.__aexit__(None, None, None)
+
+
 async def db_health_check(
     timeout_seconds: float = 2.0, service_name: str | None = None
 ) -> bool:
     """Async database health check executing 'SELECT 1' against primary pool with timeout."""
     import asyncio
+
     try:
         pool = await init_db_pool(service_name=service_name, replica=False)
         if pool is None:
             return False
+
         async def _ping():
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute("SELECT 1;")
                 row = await cur.fetchone()
                 return row is not None and row[0] == 1
+
         return await asyncio.wait_for(_ping(), timeout=timeout_seconds)
     except _DB_ERRORS_WITH_TIMEOUT as exc:
         logger.warning(f"Primary database health check failed: {exc}")
         return False
+
+
 async def db_replica_health_check(
     timeout_seconds: float = 2.0, service_name: str | None = None
 ) -> bool:
     """Async database health check executing 'SELECT 1' against read-replica pool with timeout."""
     import asyncio
+
     try:
         pool = await init_db_pool(service_name=service_name, replica=True)
         if pool is None:
             return False
+
         async def _ping():
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute("SELECT 1;")
                 row = await cur.fetchone()
                 return row is not None and row[0] == 1
+
         return await asyncio.wait_for(_ping(), timeout=timeout_seconds)
     except _DB_ERRORS_WITH_TIMEOUT as exc:
         logger.warning(f"Read-replica database health check failed: {exc}")
         return False
+
+
 async def db_replication_lag_check(service_name: str | None = None) -> dict[str, Any]:
     """Check PostgreSQL replication lag in seconds if connected to replica."""
     import asyncio
+
     db_cfg = _get_db_settings()
     if not db_cfg.read_replica_host or not db_cfg.replica_enabled:
         return {"replica_active": False, "lag_seconds": 0.0, "status": "single_node"}
@@ -515,6 +558,7 @@ async def db_replication_lag_check(service_name: str | None = None) -> dict[str,
                 "lag_seconds": None,
                 "status": "replica_unavailable",
             }
+
         async def _check():
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute(
@@ -536,10 +580,13 @@ async def db_replication_lag_check(service_name: str | None = None) -> dict[str,
                     "lag_seconds": None,
                     "status": "unknown",
                 }
+
         return await asyncio.wait_for(_check(), timeout=3.0)
     except _REPLICATION_LAG_ERRORS as exc:
         logger.warning(f"Replication lag check failed: {exc}")
         return {"replica_active": False, "lag_seconds": None, "status": "check_failed"}
+
+
 def get_db_metrics() -> dict[str, Any]:
     """Return observational database pool and connection metrics without leaking secrets."""
     db_cfg = _get_db_settings()
@@ -601,6 +648,8 @@ def get_db_metrics() -> dict[str, Any]:
             "stats": replica_stats,
         },
     }
+
+
 # --- User Profile & Credential Repository ---
 async def db_get_user_by_email(
     email: str, tenant_id: str | None = None
@@ -656,6 +705,8 @@ async def db_get_user_by_email(
                 continue
             return u
     return None
+
+
 async def db_get_user_by_id(
     user_id: str, tenant_id: str | None = None
 ) -> dict[str, Any] | None:
@@ -696,6 +747,8 @@ async def db_get_user_by_id(
                         }
                     return None
     return _in_memory_db["user_profiles"].get(user_id)
+
+
 async def db_upsert_user_profile(user_dict: dict[str, Any]) -> None:
     user_id = user_dict["user_id"]
     tenant_id = user_dict.get("tenant_id", "default")
@@ -746,6 +799,8 @@ async def db_upsert_user_profile(user_dict: dict[str, Any]) -> None:
                     )
                 return
     _in_memory_db["user_profiles"][user_id] = user_dict
+
+
 async def db_save_user_password(user_id: str, password_hash: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
@@ -759,6 +814,8 @@ async def db_save_user_password(user_id: str, password_hash: str) -> None:
                     )
                 return
     _in_memory_db["user_credentials"][user_id] = password_hash
+
+
 async def db_get_user_password(user_id: str) -> str | None:
     pool = await init_db_pool()
     if pool is not None:
@@ -774,6 +831,8 @@ async def db_get_user_password(user_id: str) -> str | None:
                         return row[0]
                     return None
     return _in_memory_db["user_credentials"].get(user_id)
+
+
 # --- Federated Identities Repository ---
 async def db_link_federated_identity(
     user_id: str,
@@ -808,6 +867,8 @@ async def db_link_federated_identity(
         }
     )
     return fed_id
+
+
 async def db_unlink_federated_identity(user_id: str, provider: str) -> int:
     pool = await init_db_pool()
     if pool is not None:
@@ -826,6 +887,8 @@ async def db_unlink_federated_identity(user_id: str, provider: str) -> int:
         if not (f.get("user_id") == user_id and f.get("provider") == provider)
     ]
     return before - len(_in_memory_db["federated_identities"])
+
+
 async def db_get_federated_identity(
     provider: str, issuer: str, sub: str
 ) -> dict[str, Any] | None:
@@ -855,6 +918,8 @@ async def db_get_federated_identity(
         if fi["provider"] == provider and fi["issuer"] == issuer and fi["sub"] == sub:
             return fi
     return None
+
+
 async def db_get_user_linked_providers(user_id: str) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
@@ -885,6 +950,8 @@ async def db_get_user_linked_providers(user_id: str) -> list[dict[str, Any]]:
         for f in _in_memory_db["federated_identities"]
         if f.get("user_id") == user_id
     ]
+
+
 # --- Multi-Org & Role Assignments Repository ---
 async def db_assign_role(
     user_id: str, role: str, scope_type: str, scope_id: str | None, assigned_by: str
@@ -918,6 +985,8 @@ async def db_assign_role(
         }
     )
     return assignment_id
+
+
 async def db_revoke_role(
     user_id: str, role: str, scope_type: str, scope_id: str | None
 ) -> int:
@@ -943,6 +1012,8 @@ async def db_revoke_role(
         )
     ]
     return before - len(_in_memory_db["role_assignments"])
+
+
 async def db_get_user_org_memberships(user_id: str) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
@@ -959,6 +1030,8 @@ async def db_get_user_org_memberships(user_id: str) -> list[dict[str, Any]]:
                         for r in rows
                     ]
     return [m for m in _in_memory_db["org_memberships"] if m.get("user_id") == user_id]
+
+
 async def db_add_org_membership(
     user_id: str, org_id: str, role: str = "member"
 ) -> None:
@@ -985,6 +1058,8 @@ async def db_add_org_membership(
             "created_at": datetime.now(UTC).isoformat(),
         }
     )
+
+
 async def db_remove_org_membership(user_id: str, org_id: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
@@ -1001,6 +1076,8 @@ async def db_remove_org_membership(user_id: str, org_id: str) -> None:
         for m in _in_memory_db["org_memberships"]
         if not (m.get("user_id") == user_id and m.get("org_id") == org_id)
     ]
+
+
 # --- Invitations Repository ---
 async def db_save_invitation(
     token: str, email: str, org_id: str, role: str, created_by: str, expires_at: str
@@ -1032,6 +1109,8 @@ async def db_save_invitation(
         "expires_at": expires_at,
         "accepted": False,
     }
+
+
 async def db_get_invitation(token: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
@@ -1056,6 +1135,8 @@ async def db_get_invitation(token: str) -> dict[str, Any] | None:
                         }
                     return None
     return _in_memory_db["org_invitations"].get(token)
+
+
 async def db_accept_invitation(token: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
@@ -1069,6 +1150,8 @@ async def db_accept_invitation(token: str) -> None:
                 return
     if token in _in_memory_db["org_invitations"]:
         _in_memory_db["org_invitations"][token]["accepted"] = True
+
+
 # --- SCIM Tokens Repository ---
 async def db_save_scim_token(org_id: str, token_hash: str) -> str:
     token_id = f"scim_tok_{uuid.uuid4().hex[:12]}"
@@ -1088,6 +1171,8 @@ async def db_save_scim_token(org_id: str, token_hash: str) -> str:
         "token_hash": token_hash,
     }
     return token_id
+
+
 async def db_get_scim_token_by_hash(token_hash: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
@@ -1110,6 +1195,8 @@ async def db_get_scim_token_by_hash(token_hash: str) -> dict[str, Any] | None:
         if tok["token_hash"] == token_hash:
             return tok
     return None
+
+
 # --- IdP Config Repository ---
 async def db_get_idp_config(org_id: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
@@ -1142,6 +1229,8 @@ async def db_get_idp_config(org_id: str) -> dict[str, Any] | None:
                         }
                     return None
     return _in_memory_db["idp_configs"].get(org_id)
+
+
 async def db_save_idp_config(cfg_dict: dict[str, Any]) -> None:
     org_id = cfg_dict["org_id"]
     pool = await init_db_pool()
@@ -1181,6 +1270,8 @@ async def db_save_idp_config(cfg_dict: dict[str, Any]) -> None:
                     )
                 return
     _in_memory_db["idp_configs"][org_id] = cfg_dict
+
+
 async def db_list_all_idp_configs() -> list[dict[str, Any]]:
     configs = []
     pool = await init_db_pool()
@@ -1213,6 +1304,8 @@ async def db_list_all_idp_configs() -> list[dict[str, Any]]:
                         )
                     return configs
     return list(_in_memory_db["idp_configs"].values())
+
+
 # --- SCIM Users & Groups Repository ---
 async def db_save_scim_user(
     user_data: dict[str, Any], org_id: str | None = None
@@ -1246,6 +1339,8 @@ async def db_save_scim_user(
                     )
                 return
     _in_memory_db["scim_users"][scim_id] = user_data
+
+
 async def db_get_scim_user(
     scim_id: str, org_id: str | None = None
 ) -> dict[str, Any] | None:
@@ -1269,6 +1364,8 @@ async def db_get_scim_user(
                         return json.loads(row[0]) if isinstance(row[0], str) else row[0]
                     return None
     return _in_memory_db["scim_users"].get(scim_id)
+
+
 async def db_delete_scim_user(scim_id: str, org_id: str | None = None) -> bool:
     pool = await init_db_pool()
     if pool is not None:
@@ -1289,6 +1386,8 @@ async def db_delete_scim_user(scim_id: str, org_id: str | None = None) -> bool:
         del _in_memory_db["scim_users"][scim_id]
         return True
     return False
+
+
 async def db_list_scim_users(org_id: str | None = None) -> list[dict[str, Any]]:
     users = []
     pool = await init_db_pool()
@@ -1310,6 +1409,8 @@ async def db_list_scim_users(org_id: str | None = None) -> list[dict[str, Any]]:
                         )
                     return users
     return list(_in_memory_db["scim_users"].values())
+
+
 async def db_save_scim_group(
     group_data: dict[str, Any], org_id: str | None = None
 ) -> None:
@@ -1328,6 +1429,8 @@ async def db_save_scim_group(
                     )
                 return
     _in_memory_db["scim_groups"][grp_id] = group_data
+
+
 async def db_get_scim_group(
     group_id: str, org_id: str | None = None
 ) -> dict[str, Any] | None:
@@ -1357,6 +1460,8 @@ async def db_get_scim_group(
                         }
                     return None
     return _in_memory_db["scim_groups"].get(group_id)
+
+
 async def db_delete_scim_group(group_id: str, org_id: str | None = None) -> bool:
     pool = await init_db_pool()
     if pool is not None:
@@ -1377,6 +1482,8 @@ async def db_delete_scim_group(group_id: str, org_id: str | None = None) -> bool
         del _in_memory_db["scim_groups"][group_id]
         return True
     return False
+
+
 async def db_list_scim_groups(org_id: str | None = None) -> list[dict[str, Any]]:
     groups = []
     pool = await init_db_pool()
@@ -1406,6 +1513,8 @@ async def db_list_scim_groups(org_id: str | None = None) -> list[dict[str, Any]]
                         )
                     return groups
     return list(_in_memory_db["scim_groups"].values())
+
+
 # --- Delegated Permissions & Trip Sharing Repository ---
 async def db_save_delegated_permission(delegation_dict: dict[str, Any]) -> str:
     del_id = delegation_dict.get("id") or f"del_{uuid.uuid4().hex[:12]}"
@@ -1431,6 +1540,8 @@ async def db_save_delegated_permission(delegation_dict: dict[str, Any]) -> str:
                 return del_id
     _in_memory_db["delegated_permissions"][del_id] = delegation_dict
     return del_id
+
+
 async def db_save_trip_share(share_dict: dict[str, Any]) -> str:
     share_id = share_dict.get("id") or f"share_{uuid.uuid4().hex[:12]}"
     share_dict["id"] = share_id
@@ -1464,6 +1575,8 @@ async def db_save_trip_share(share_dict: dict[str, Any]) -> str:
                 return share_id
     _in_memory_db["trip_shares"][share_id] = share_dict
     return share_id
+
+
 # --- Trips & Usage Repository ---
 async def upsert_trip_result(
     tenant_id: str,
@@ -1610,6 +1723,7 @@ async def upsert_trip_result(
                         from services.synthesis_service.synthesizer import (
                             normalize_synthesis_output,
                         )
+
                         norm_items, norm_budgets = normalize_synthesis_output(
                             itinerary,
                             final_response,
@@ -1964,6 +2078,8 @@ async def upsert_trip_result(
         "status": final_status,
         "lock_version": t_entry["lock_version"],
     }
+
+
 async def db_can_access_trip(
     user_id: str, trip_id: str, tenant_id: str, action: str = "read"
 ) -> bool:
@@ -2066,6 +2182,8 @@ async def db_can_access_trip(
                 ):
                     return True
     return False
+
+
 async def get_trip_by_id(
     correlation_id: str,
     tenant_id: str,
@@ -2161,6 +2279,8 @@ async def get_trip_by_id(
         ):
             return t
     return None
+
+
 async def db_list_user_trips(
     user_id: str,
     tenant_id: str,
@@ -2235,11 +2355,15 @@ async def db_list_user_trips(
     if limit is not None or cursor is not None or status is not None:
         return {"trips": trips, "items": trips, "next_cursor": None}
     return {"trips": trips}
+
+
 def db_can_access_trip_sync_memory(user_id: str, trip_id: str) -> bool:
     for s in _in_memory_db["trip_shares"].values():
         if s.get("trip_id") == trip_id and s.get("grantee_id") == user_id:
             return True
     return False
+
+
 async def record_trip_event(
     tenant_id: str,
     correlation_id: str,
@@ -2274,6 +2398,8 @@ async def record_trip_event(
         }
     )
     return evt_id
+
+
 def calculate_cost(
     provider_name: str, model_name: str, prompt_tokens: int, completion_tokens: int
 ) -> float:
@@ -2287,6 +2413,8 @@ def calculate_cost(
             completion_tokens * 0.60 / 1_000_000.0
         )
     return 0.0
+
+
 async def record_llm_usage(
     tenant_id: str,
     user_id: str,
@@ -2344,6 +2472,8 @@ async def record_llm_usage(
         }
     )
     return usage_id
+
+
 # --- Outbox Relay Functions ---
 async def write_outbox(
     tenant_id: str,
@@ -2385,6 +2515,8 @@ async def write_outbox(
         }
     )
     return memory_outbox_id
+
+
 async def relay_outbox(event_bus: Any) -> int:
     relayed_count = 0
     pool = await init_db_pool()
@@ -2402,6 +2534,7 @@ async def relay_outbox(event_bus: Any) -> int:
                         if isinstance(payload, str):
                             payload = json.loads(payload)
                         from services.common.schemas import CloudEvent
+
                         if isinstance(payload, dict) and all(
                             key in payload
                             for key in ("specversion", "id", "source", "type", "data")
@@ -2427,6 +2560,7 @@ async def relay_outbox(event_bus: Any) -> int:
     for item in _in_memory_db["outbox"]:
         if not item["processed"]:
             from services.common.schemas import CloudEvent
+
             payload = item["payload"]
             if isinstance(payload, dict) and all(
                 key in payload
@@ -2449,6 +2583,8 @@ async def relay_outbox(event_bus: Any) -> int:
             item["processed"] = True
             relayed_count += 1
     return relayed_count
+
+
 async def db_record_login_history(entry_dict: dict[str, Any]) -> str:
     log_id = entry_dict.get("id") or f"log_{uuid.uuid4().hex[:12]}"
     entry_dict["id"] = log_id
@@ -2474,6 +2610,8 @@ async def db_record_login_history(entry_dict: dict[str, Any]) -> str:
                 return log_id
     _in_memory_db["login_history"].append(entry_dict)
     return log_id
+
+
 async def db_get_login_history(user_id: str, limit: int = 20) -> list[dict[str, Any]]:
     logs = []
     pool = await init_db_pool()
@@ -2507,6 +2645,8 @@ async def db_get_login_history(user_id: str, limit: int = 20) -> list[dict[str, 
         for l in _in_memory_db["login_history"]
         if l and isinstance(l, dict) and l.get("user_id") == user_id
     ][:limit]
+
+
 async def db_save_active_session(session_dict: dict[str, Any]) -> str:
     sid = session_dict["session_id"]
     pool = await init_db_pool()
@@ -2531,6 +2671,8 @@ async def db_save_active_session(session_dict: dict[str, Any]) -> str:
                 return sid
     _in_memory_db["active_sessions"][sid] = session_dict
     return sid
+
+
 async def db_get_active_sessions(user_id: str) -> list[dict[str, Any]]:
     sessions = []
     pool = await init_db_pool()
@@ -2564,6 +2706,8 @@ async def db_get_active_sessions(user_id: str) -> list[dict[str, Any]]:
         for s in _in_memory_db["active_sessions"].values()
         if s.get("user_id") == user_id
     ]
+
+
 async def db_delete_active_session(user_id: str, session_id: str) -> bool:
     pool = await init_db_pool()
     if pool is not None:
@@ -2579,6 +2723,8 @@ async def db_delete_active_session(user_id: str, session_id: str) -> bool:
         del _in_memory_db["active_sessions"][session_id]
         return True
     return False
+
+
 async def db_delete_all_sessions(user_id: str) -> int:
     pool = await init_db_pool()
     if pool is not None:
@@ -2598,6 +2744,8 @@ async def db_delete_all_sessions(user_id: str) -> int:
     for sid in to_del:
         del _in_memory_db["active_sessions"][sid]
     return len(to_del)
+
+
 # --- Added P0 Identity & Session Helpers ---
 async def db_get_user_roles_for_org(
     user_id: str, org_id: str, tenant_id: str = "default"
@@ -2670,7 +2818,11 @@ async def db_get_user_roles_for_org(
     if not roles:
         roles.add("member")
     return list(roles)
+
+
 import secrets
+
+
 async def db_create_domain_challenge(domain: str, org_id: str) -> str:
     domain_clean = domain.lower().strip()
     token = f"txt-verify-{secrets.token_hex(16)}"
@@ -2691,6 +2843,8 @@ async def db_create_domain_challenge(domain: str, org_id: str) -> str:
             "verified": False,
         }
     return token
+
+
 async def db_verify_domain(
     domain: str, org_id: str, verification_token: str | None = None, force: bool = False
 ) -> bool:
@@ -2743,6 +2897,8 @@ async def db_verify_domain(
             }
             return True
         return False
+
+
 async def db_is_domain_verified(domain: str, org_id: str) -> bool:
     domain_clean = domain.lower().strip()
     pool = await init_db_pool()
@@ -2756,6 +2912,8 @@ async def db_is_domain_verified(domain: str, org_id: str) -> bool:
             return bool(row and row[0])
     vd = _in_memory_db.get("verified_domains", {}).get(f"{org_id}:{domain_clean}")
     return bool(vd and vd.get("org_id") == org_id and vd.get("verified"))
+
+
 async def db_save_mfa_factor(
     user_id: str,
     secret_enc: str,
@@ -2781,6 +2939,8 @@ async def db_save_mfa_factor(
             "mfa_type": mfa_type,
             "enabled": enabled,
         }
+
+
 async def db_get_mfa_factor(user_id: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
@@ -2801,6 +2961,8 @@ async def db_get_mfa_factor(user_id: str) -> dict[str, Any] | None:
                 }
             return None
     return _in_memory_db.get("mfa_factors", {}).get(user_id)
+
+
 async def db_delete_mfa_factor(user_id: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
@@ -2810,6 +2972,8 @@ async def db_delete_mfa_factor(user_id: str) -> None:
             )
     else:
         _in_memory_db.get("mfa_factors", {}).pop(user_id, None)
+
+
 async def db_save_cancellation_token(
     token_hash: str, user_id: str, expires_at: str
 ) -> None:
@@ -2826,6 +2990,8 @@ async def db_save_cancellation_token(
             "user_id": user_id,
             "expires_at": expires_at,
         }
+
+
 async def db_get_cancellation_token(token_hash: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
@@ -2839,6 +3005,8 @@ async def db_get_cancellation_token(token_hash: str) -> dict[str, Any] | None:
                 return {"token_hash": r[0], "user_id": r[1], "expires_at": r[2]}
             return None
     return _in_memory_db.get("cancellation_tokens", {}).get(token_hash)
+
+
 async def db_delete_cancellation_token(token_hash: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
@@ -2849,6 +3017,8 @@ async def db_delete_cancellation_token(token_hash: str) -> None:
             )
     else:
         _in_memory_db.get("cancellation_tokens", {}).pop(token_hash, None)
+
+
 async def db_list_scim_tokens(org_id: str) -> list[dict[str, Any]]:
     pool = await init_db_pool()
     if pool is not None:
@@ -2867,6 +3037,8 @@ async def db_list_scim_tokens(org_id: str) -> list[dict[str, Any]]:
         for t in _in_memory_db.get("scim_tokens", {}).values()
         if t.get("org_id") == org_id
     ]
+
+
 async def db_delete_scim_token(token_id: str, org_id: str) -> bool:
     pool = await init_db_pool()
     if pool is not None:
@@ -2881,6 +3053,8 @@ async def db_delete_scim_token(token_id: str, org_id: str) -> bool:
         del scim_toks[token_id]
         return True
     return False
+
+
 # ==============================================================================
 # Phase 3.3 — Expanded Domain CRUD Helpers
 # ==============================================================================
@@ -2924,6 +3098,8 @@ async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
                     )
                 return
     _in_memory_db["user_preferences"][user_id] = prefs
+
+
 async def db_get_user_preferences(
     user_id: str, tenant_id: str = "default"
 ) -> dict[str, Any] | None:
@@ -2967,6 +3143,8 @@ async def db_get_user_preferences(
     if pref and pref.get("tenant_id", "default") == tenant_id:
         return pref
     return None
+
+
 # Legacy db_create_trip_version integrated into unified definition below
 async def db_get_trip_versions(
     trip_id: str, tenant_id: str = "default", replica: bool = True
@@ -2998,6 +3176,8 @@ async def db_get_trip_versions(
                         for r in rows
                     ]
     return [v for v in _in_memory_db["trip_versions"] if v.get("trip_id") == trip_id]
+
+
 async def db_add_trip_collaborator(
     trip_id: str,
     user_id: str,
@@ -3026,6 +3206,8 @@ async def db_add_trip_collaborator(
             "invited_by": invited_by,
         }
     )
+
+
 async def db_get_trip_collaborators(
     trip_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
@@ -3054,6 +3236,8 @@ async def db_get_trip_collaborators(
     return [
         c for c in _in_memory_db["trip_collaborators"] if c.get("trip_id") == trip_id
     ]
+
+
 async def db_remove_trip_collaborator(
     trip_id: str, user_id: str, tenant_id: str = "default"
 ) -> None:
@@ -3072,6 +3256,8 @@ async def db_remove_trip_collaborator(
         for c in _in_memory_db["trip_collaborators"]
         if not (c.get("trip_id") == trip_id and c.get("user_id") == user_id)
     ]
+
+
 async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
     item_id = item_dict.get("item_id") or f"item_{uuid.uuid4().hex[:12]}"
     trip_id = item_dict["trip_id"]
@@ -3203,6 +3389,8 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
     item_dict["sort_order"] = sort_order if sort_order > 0 else 1
     _in_memory_db["itinerary_items"].append(item_dict)
     return item_id
+
+
 async def db_get_itinerary_items(
     trip_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
@@ -3247,6 +3435,8 @@ async def db_get_itinerary_items(
                         for r in rows
                     ]
     return [i for i in _in_memory_db["itinerary_items"] if i.get("trip_id") == trip_id]
+
+
 async def db_add_budget_entry(entry_dict: dict[str, Any]) -> str:
     entry_id = entry_dict.get("entry_id") or f"bud_{uuid.uuid4().hex[:12]}"
     trip_id = entry_dict["trip_id"]
@@ -3301,6 +3491,8 @@ async def db_add_budget_entry(entry_dict: dict[str, Any]) -> str:
     entry_dict["entry_id"] = entry_id
     _in_memory_db["budget_entries"].append(entry_dict)
     return entry_id
+
+
 async def db_get_budget_entries(
     trip_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
@@ -3333,6 +3525,8 @@ async def db_get_budget_entries(
                         for r in rows
                     ]
     return [b for b in _in_memory_db["budget_entries"] if b.get("trip_id") == trip_id]
+
+
 async def db_create_saved_item(item_dict: dict[str, Any]) -> str:
     saved_id = item_dict.get("saved_id") or f"saved_{uuid.uuid4().hex[:12]}"
     user_id = item_dict["user_id"]
@@ -3355,6 +3549,8 @@ async def db_create_saved_item(item_dict: dict[str, Any]) -> str:
     item_dict["saved_id"] = saved_id
     _in_memory_db["saved_items"].append(item_dict)
     return saved_id
+
+
 async def db_get_saved_items(
     user_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
@@ -3385,6 +3581,8 @@ async def db_get_saved_items(
                         for r in rows
                     ]
     return [s for s in _in_memory_db["saved_items"] if s.get("user_id") == user_id]
+
+
 async def db_create_travel_document(doc_dict: dict[str, Any]) -> str:
     doc_id = doc_dict.get("doc_id") or f"doc_{uuid.uuid4().hex[:12]}"
     user_id = doc_dict["user_id"]
@@ -3419,6 +3617,8 @@ async def db_create_travel_document(doc_dict: dict[str, Any]) -> str:
     doc_dict["doc_id"] = doc_id
     _in_memory_db["travel_documents"].append(doc_dict)
     return doc_id
+
+
 async def db_create_notification(notif_dict: dict[str, Any]) -> str:
     nid = notif_dict.get("notification_id") or f"notif_{uuid.uuid4().hex[:12]}"
     user_id = notif_dict["user_id"]
@@ -3442,6 +3642,8 @@ async def db_create_notification(notif_dict: dict[str, Any]) -> str:
     notif_dict["notification_id"] = nid
     _in_memory_db["notifications"].append(notif_dict)
     return nid
+
+
 async def db_create_user_feedback(fb_dict: dict[str, Any]) -> str:
     fid = fb_dict.get("feedback_id") or f"fb_{uuid.uuid4().hex[:12]}"
     user_id = fb_dict["user_id"]
@@ -3464,6 +3666,8 @@ async def db_create_user_feedback(fb_dict: dict[str, Any]) -> str:
     fb_dict["feedback_id"] = fid
     _in_memory_db["user_feedback"].append(fb_dict)
     return fid
+
+
 async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
     pid = prov_dict.get("provenance_id") or f"prov_{uuid.uuid4().hex[:12]}"
     trip_id = prov_dict["trip_id"]
@@ -3503,6 +3707,8 @@ async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
     prov_dict["provenance_id"] = pid
     _in_memory_db["provider_provenance"].append(prov_dict)
     return pid
+
+
 # --- Phase 3.3 Domain Model Extended CRUD & Query Helpers ---
 async def db_get_trip_version(
     trip_id: str, version_number: int, tenant_id: str = "default", replica: bool = True
@@ -3536,6 +3742,8 @@ async def db_get_trip_version(
         if v.get("trip_id") == trip_id and v.get("version_number") == version_number:
             return v
     return None
+
+
 _ITINERARY_UPDATABLE_COLS = frozenset(
     {
         "title",
@@ -3552,6 +3760,8 @@ _ITINERARY_UPDATABLE_COLS = frozenset(
         "metadata",
     }
 )
+
+
 async def db_update_itinerary_item(
     item_id: str,
     tenant_id: str,
@@ -3673,6 +3883,8 @@ async def db_update_itinerary_item(
             item["updated_at"] = datetime.now(UTC).isoformat()
             return True
     return False
+
+
 async def db_delete_itinerary_item(
     item_id: str,
     tenant_id: str,
@@ -3764,6 +3976,8 @@ async def db_delete_itinerary_item(
         i for i in _in_memory_db["itinerary_items"] if i.get("item_id") != item_id
     ]
     return len(_in_memory_db["itinerary_items"]) < before
+
+
 _BUDGET_UPDATABLE_COLS = frozenset(
     {
         "category",
@@ -3773,6 +3987,8 @@ _BUDGET_UPDATABLE_COLS = frozenset(
         "notes",
     }
 )
+
+
 async def db_update_budget_entry(
     entry_id: str,
     updates: dict[str, Any] | None = None,
@@ -3858,6 +4074,8 @@ async def db_update_budget_entry(
             entry["updated_at"] = datetime.now(UTC).isoformat()
             return True
     return False
+
+
 async def db_delete_budget_entry(entry_id: str, tenant_id: str = "default") -> bool:
     pool = await init_db_pool()
     if pool is not None:
@@ -3910,6 +4128,8 @@ async def db_delete_budget_entry(entry_id: str, tenant_id: str = "default") -> b
         )
     ]
     return len(_in_memory_db["budget_entries"]) < before
+
+
 async def db_delete_saved_item(
     saved_id: str, user_id: str, tenant_id: str = "default"
 ) -> bool:
@@ -3930,6 +4150,8 @@ async def db_delete_saved_item(
         if not (s.get("saved_id") == saved_id and s.get("user_id") == user_id)
     ]
     return len(_in_memory_db["saved_items"]) < before
+
+
 async def db_list_travel_documents(
     user_id: str,
     trip_id: str | None = None,
@@ -3977,6 +4199,8 @@ async def db_list_travel_documents(
         if d.get("user_id") == user_id
         and (trip_id is None or d.get("trip_id") == trip_id)
     ]
+
+
 async def db_delete_travel_document(
     doc_id: str, user_id: str, tenant_id: str = "default"
 ) -> bool:
@@ -3997,6 +4221,8 @@ async def db_delete_travel_document(
         if not (d.get("doc_id") == doc_id and d.get("user_id") == user_id)
     ]
     return len(_in_memory_db["travel_documents"]) < before
+
+
 async def db_list_user_notifications(
     user_id: str,
     unread_only: bool = False,
@@ -4043,6 +4269,8 @@ async def db_list_user_notifications(
         if n.get("user_id") == user_id
         and (not unread_only or not n.get("is_read", False))
     ]
+
+
 async def db_mark_notification_read(
     notification_id: str, user_id: str, tenant_id: str = "default"
 ) -> bool:
@@ -4061,6 +4289,8 @@ async def db_mark_notification_read(
             n["is_read"] = True
             return True
     return False
+
+
 async def db_list_trip_feedback(
     trip_id: str | None = None, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
@@ -4099,6 +4329,8 @@ async def db_list_trip_feedback(
         for f in _in_memory_db["user_feedback"]
         if trip_id is None or f.get("trip_id") == trip_id
     ]
+
+
 async def db_list_trip_provenance(
     trip_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
@@ -4130,6 +4362,8 @@ async def db_list_trip_provenance(
     return [
         p for p in _in_memory_db["provider_provenance"] if p.get("trip_id") == trip_id
     ]
+
+
 # --- Retention, Archival & Data Lifecycle Repositories ---
 async def db_purge_expired_outbox(
     days: int = 7, dry_run: bool = False, batch_size: int = 1000
@@ -4187,6 +4421,8 @@ async def db_purge_expired_outbox(
             o for o in _in_memory_db["outbox"] if o not in matched
         ]
     return len(matched)
+
+
 async def db_purge_expired_trip_events(
     days: int = 90, dry_run: bool = False, batch_size: int = 1000
 ) -> int:
@@ -4241,6 +4477,8 @@ async def db_purge_expired_trip_events(
             e for e in _in_memory_db["trip_events"] if e not in matched
         ]
     return len(matched)
+
+
 async def db_archive_expired_trips(
     active_years: int = 2, dry_run: bool = False, batch_size: int = 1000
 ) -> int:
@@ -4344,6 +4582,8 @@ async def db_archive_expired_trips(
                     trip["lock_version"] = trip.get("lock_version", 0) + 1
                 archived_count += 1
     return archived_count
+
+
 async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
     """Hard deletes credentials/tokens, scrubs trip PII, and anonymizes user profiles past their grace period."""
     from services.common.pii_redactor import (
@@ -4351,6 +4591,7 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
         redact_pii,
         scrub_trip_pii,
     )
+
     pool = await init_db_pool()
     cleaned_count = 0
     if pool is not None:
@@ -4493,6 +4734,8 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
                 _in_memory_db["user_preferences"].pop(uid, None)
             cleaned_count += 1
     return cleaned_count
+
+
 # ================================================================================
 # PHASE 4 PERSISTENT TRIP LIFECYCLE & WORKFLOW ENGINE DB HELPERS (GAPS A-H)
 # ================================================================================
@@ -4548,6 +4791,7 @@ async def transition_trip(
     payload = event_payload or {}
     pool = await init_db_pool()
     if pool is not None:
+
         async def _exec_transition(c: Any) -> dict[str, Any]:
             async with c.cursor() as cur:
                 await cur.execute(
@@ -4688,6 +4932,7 @@ async def transition_trip(
                         source_kind=version_source_kind or "status_change",
                     )
                 return t_dict
+
         if conn is not None:
             return await _exec_transition(conn)
         else:
@@ -4727,6 +4972,8 @@ async def transition_trip(
         f"Trip '{trip_id}' state changed or transition precondition failed "
         f"(expected state in {source_states}, target '{target_new_status}')"
     )
+
+
 async def db_create_draft_trip(
     tenant_id: str,
     user_id: str,
@@ -4887,6 +5134,8 @@ async def db_create_draft_trip(
     }
     _in_memory_db["trips"][trip_id] = t_dict
     return t_dict
+
+
 async def db_start_trip_planning(
     tenant_id: str,
     user_id: str,
@@ -5130,6 +5379,8 @@ async def db_start_trip_planning(
                 "lock_version": t["lock_version"],
             }
     raise TripStateConflictError(f"Trip '{trip_id}' not found")
+
+
 async def db_cancel_trip_planning(
     tenant_id: str,
     trip_id: str,
@@ -5226,6 +5477,8 @@ async def db_cancel_trip_planning(
                 "status": "CANCELLED",
             }
     raise TripStateConflictError(f"Trip '{trip_id}' not found")
+
+
 async def require_trip_permission(
     user_id: str, trip_id: str, tenant_id: str, action: str = "read"
 ) -> dict[str, Any]:
@@ -5314,6 +5567,8 @@ async def require_trip_permission(
             f"User '{user_id}' with role '{role}' is not authorized to perform '{action}' on trip '{trip_id}'"
         )
     return trip
+
+
 async def db_create_trip_version(
     tenant_id: str,
     trip_id: str,
@@ -5336,6 +5591,7 @@ async def db_create_trip_version(
     version_id = f"ver_{uuid.uuid4().hex[:12]}"
     pool = await init_db_pool()
     if pool is not None:
+
         async def _exec(c):
             async with c.cursor() as cur:
                 # 1. Lock trip row and get metadata
@@ -5595,6 +5851,7 @@ async def db_create_trip_version(
                     "created_by": created_by,
                     "created_at": str(v_row[2]),
                 }
+
         if conn is not None:
             return await _exec(conn)
         else:
@@ -5611,6 +5868,8 @@ async def db_create_trip_version(
         "created_by": created_by,
         "created_at": datetime.now(UTC).isoformat(),
     }
+
+
 async def db_reorder_itinerary_items(
     tenant_id: str,
     trip_id: str,
@@ -5716,6 +5975,8 @@ async def db_reorder_itinerary_items(
                     )
                     return updated
     return []
+
+
 async def db_is_event_processed(
     tenant_id: str, event_id: str, consumer_group: str
 ) -> bool:
@@ -5733,6 +5994,8 @@ async def db_is_event_processed(
                     )
                     return (await cur.fetchone()) is not None
     return False
+
+
 async def db_mark_event_processed(
     tenant_id: str, event_id: str, consumer_group: str
 ) -> bool:
@@ -5750,6 +6013,8 @@ async def db_mark_event_processed(
                     )
                     return True
     return True
+
+
 async def db_get_planning_status(tenant_id: str, trip_id: str) -> dict[str, Any]:
     """
     Returns long-running planning workflow status directly from PostgreSQL (Gap G / Section 3.5 & 6.10).
@@ -5814,6 +6079,8 @@ async def db_get_planning_status(tenant_id: str, trip_id: str) -> dict[str, Any]
         "current_version_number": trip.get("lock_version", 1),
         "events_url": f"/api/v1/trips/{trip.get('correlation_id', canonical_trip_id)}/stream",
     }
+
+
 async def db_archive_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[str, Any]:
     """
     Archives a trip, recording its pre-archive status (Section 3.5).
@@ -5897,6 +6164,8 @@ async def db_archive_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[st
                 "lock_version": res["lock_version"],
             }
     raise KeyError(f"Trip '{trip_id}' not found")
+
+
 async def db_restore_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[str, Any]:
     """
     Restores an archived trip to its prior status or DRAFT (Section 3.5).
@@ -5972,6 +6241,8 @@ async def db_restore_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[st
                 "lock_version": res["lock_version"],
             }
     raise KeyError(f"Trip '{trip_id}' not found")
+
+
 async def db_duplicate_trip(
     tenant_id: str, trip_id: str, user_id: str
 ) -> dict[str, Any]:
@@ -6140,6 +6411,8 @@ async def db_duplicate_trip(
     }
     _in_memory_db["trips"][new_trip_id] = t_dict
     return t_dict
+
+
 async def db_update_trip_metadata(
     tenant_id: str,
     trip_id: str,
@@ -6264,6 +6537,8 @@ async def db_update_trip_metadata(
                         raise KeyError(f"Trip '{trip_id}' not found")
                     return res_trip
     raise KeyError(f"Trip '{trip_id}' not found")
+
+
 async def db_soft_delete_trip(tenant_id: str, trip_id: str, user_id: str) -> bool:
     """Soft-delete a trip with an atomic lifecycle audit and outbox record."""
     pool = await init_db_pool()
@@ -6340,6 +6615,8 @@ async def db_soft_delete_trip(tenant_id: str, trip_id: str, user_id: str) -> boo
             trip["lock_version"] = trip.get("lock_version", 0) + 1
             return True
     return False
+
+
 async def db_restore_trip_version(
     tenant_id: str,
     trip_id: str,
@@ -6597,6 +6874,8 @@ async def db_restore_trip_version(
                         "status": target_status,
                     }
     raise KeyError(f"Trip '{trip_id}' not found")
+
+
 async def db_move_itinerary_item(
     tenant_id: str,
     trip_id: str,
@@ -6761,6 +7040,8 @@ async def db_move_itinerary_item(
                         "metadata": row[5],
                     }
     raise KeyError(f"Trip '{trip_id}' not found")
+
+
 async def db_is_workflow_cancelled(
     tenant_id: str, correlation_id: str, replica: bool = False
 ) -> bool:
@@ -6796,7 +7077,11 @@ async def db_is_workflow_cancelled(
         ):
             return True
     return False
+
+
 workflow_is_cancelled = db_is_workflow_cancelled
+
+
 async def db_is_workflow_current(
     tenant_id: str, trip_id: str, correlation_id: str, replica: bool = False
 ) -> bool:
@@ -6835,7 +7120,11 @@ async def db_is_workflow_current(
                 and trip.get("active_correlation_id") == correlation_id
             )
     return False
+
+
 workflow_is_current = db_is_workflow_current
+
+
 async def db_get_workflow_attempt(
     tenant_id: str,
     correlation_id: str,
@@ -6903,6 +7192,8 @@ async def db_get_workflow_attempt(
         ) and att.get("tenant_id") == tenant_id:
             return att
     return None
+
+
 async def db_update_domain_attempt_state(
     tenant_id: str,
     correlation_id: str,
@@ -7031,6 +7322,8 @@ async def db_update_domain_attempt_state(
             att["last_heartbeat_at"] = now_iso
             return True
     return False
+
+
 ALLOWED_TRIP_TRANSITIONS: dict[str, set[str]] = {
     "DRAFT": {"PLANNING", "CANCELLED", "ARCHIVED"},
     "PLANNING": {"PARTIAL", "COMPLETED", "FAILED", "CANCELLED"},
@@ -7041,6 +7334,8 @@ ALLOWED_TRIP_TRANSITIONS: dict[str, set[str]] = {
     "CANCELLED": {"PLANNING", "ARCHIVED"},
     "ARCHIVED": {"DRAFT", "PARTIAL", "COMPLETED", "FAILED", "CANCELLED"},
 }
+
+
 async def db_get_trip_detail(
     trip_id: str, tenant_id: str, replica: bool = False
 ) -> dict[str, Any]:
@@ -7172,6 +7467,8 @@ async def db_get_trip_detail(
         "current_version_number": current_version,
     }
     return detail
+
+
 async def db_retry_trip_planning(
     tenant_id: str,
     user_id: str,
@@ -7212,6 +7509,8 @@ async def db_retry_trip_planning(
         requested_domains=target_domains,
     )
     return res
+
+
 async def db_get_version_diff(
     tenant_id: str,
     trip_id: str,
@@ -7385,6 +7684,8 @@ async def db_get_version_diff(
         "modified_items": modified_items,
         "metadata_changes": meta_diff_dict,
     }
+
+
 async def db_create_and_start_trip_plan(
     tenant_id: str,
     user_id: str,

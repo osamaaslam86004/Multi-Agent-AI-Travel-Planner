@@ -2,7 +2,9 @@
 Unit testing specific fixtures and isolation setup.
 Ensures zero external dependency leaks (PostgreSQL, Redis, Network).
 """
+
 from typing import Any
+
 import pytest
 
 from services.common.providers.base import BaseProviderAdapter
@@ -11,7 +13,6 @@ from services.common.providers.contracts import (
     CapabilityStatus,
     CredentialStatus,
     CredentialValidationResult,
-    HealthState,
     ProviderCapability,
     ProviderContext,
     ProviderHealthState,
@@ -41,7 +42,7 @@ class FakeProviderAdapter(BaseProviderAdapter):
         self._tier = tier
         self._health_state = health_state
         self._capabilities_list = capabilities or [f"{domain}.search"]
-        
+
         caps = [
             ProviderCapability(capability_id=c, domain=domain, description=f"Cap {c}")
             for c in self._capabilities_list
