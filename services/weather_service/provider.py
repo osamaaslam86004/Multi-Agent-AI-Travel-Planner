@@ -237,11 +237,13 @@ class WeatherProvider:
             if not tools:
                 raise RuntimeError("No tools discovered from OpenWeather MCP")
             matching = [
-                t
-                for t in tools
-                if getattr(t, "name", "").lower() in APPROVED_WEATHER_TOOLS
+                tool
+                for tool in tools
+                if getattr(tool, "name", "").lower() in APPROVED_WEATHER_TOOLS
             ]
-            tool = matching[0] if matching else tools[0]
+            if not matching:
+                raise RuntimeError("No approved weather tool found in allowlist")
+            tool = matching[0]
             output = await tool.ainvoke({"location": city, "dates": dates or ""})
             date_note = f" (Dates: {dates})" if dates else ""
             lines = [f"Weather Forecast for '{city}'{date_note}:", str(output).strip()]

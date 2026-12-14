@@ -17,4 +17,4 @@ class TestCostAccounting(unittest.IsolatedAsyncioTestCase):
             provider_id="amadeus",
             request_units=1,
         )
-        self.assertGreaterEqual(est.estimated_cost_usd, 0.0)
+        self.assertIsNone(est.estimated_cost_usd)

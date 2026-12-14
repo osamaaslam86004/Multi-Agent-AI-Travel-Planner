@@ -41,3 +41,30 @@ class TestWeatherProvider(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res.degraded)
         self.assertEqual(res.source, "openweather_mcp")
         self.assertIn("Tokyo", res.text)
+
+    async def test_unapproved_weather_tool_is_never_invoked(self):
+        class UnapprovedTool(FakeMCPTool):
+            def __init__(self):
+                super().__init__("arbitrary_tool", "must not be used")
+                self.called = False
+
+            async def ainvoke(self, args: dict):
+                self.called = True
+                return await super().ainvoke(args)
+
+        class UnapprovedClient:
+            def __init__(self):
+                self.tool = UnapprovedTool()
+
+            async def get_tools(self):
+                return [self.tool]
+
+        provider = WeatherProvider()
+        client = UnapprovedClient()
+        provider._mcp_client = client
+        with patch.object(provider, "_resolve_api_key", return_value="test-key"):
+            result = await provider._fallback_weather("Tokyo")
+            with self.assertRaisesRegex(RuntimeError, "approved weather tool"):
+                await provider._fetch_live_weather("Tokyo")
+        self.assertTrue(result.degraded)
+        self.assertFalse(client.tool.called)

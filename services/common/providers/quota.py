@@ -1,8 +1,15 @@
-"""
-Durable Quota Reservation, Usage Accounting, and Spend Ceiling Management (Step 6).
+"""Tenant-isolated, idempotent provider quota reservations.
+
+This process-local manager is an enforcement aid for tests and short-lived
+workers. Production deployments should pair it with the durable usage ledger;
+Redis counters are never treated as the monthly billing authority.
 """
 
+from __future__ import annotations
+
+import asyncio
 import logging
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -14,7 +21,7 @@ logger = logging.getLogger("travelbrain.providers.quota")
 
 
 class QuotaReservationResult(BaseModel):
-    """Result of a quota reservation attempt (Step 6)."""
+    """Result of a quota reservation attempt."""
 
     allowed: bool
     request_id: str
@@ -26,23 +33,23 @@ class QuotaReservationResult(BaseModel):
 
 
 class QuotaManager:
-    """
-    Manages durable daily/monthly quota accounting, concurrent request caps,
-    and idempotent reservations by stable request/event ID (Step 6).
-    """
+    """Idempotent daily reservations with atomic in-process concurrency control."""
 
     def __init__(self, max_concurrent_per_tenant: int = 10) -> None:
+        if max_concurrent_per_tenant < 1:
+            raise ValueError("max_concurrent_per_tenant must be positive")
         self.max_concurrent_per_tenant = max_concurrent_per_tenant
-        self._active_reservations: dict[
-            str, set[str]
-        ] = {}  # tenant_id -> set of active request_ids
-        self._daily_usage: dict[str, int] = {}  # tenant_id:date:provider_id -> count
-        self._processed_reservations: dict[
-            str, dict[str, Any]
-        ] = {}  # request_id -> reservation record
+        self._active_reservations: dict[str, set[tuple[str, str]]] = {}
+        self._daily_usage: dict[str, int] = {}
+        self._processed_reservations: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._guard = asyncio.Lock()
 
     def _get_usage_key(self, tenant_id: str, provider_id: str, date_str: str) -> str:
         return f"{tenant_id}:{date_str}:{provider_id}"
+
+    @staticmethod
+    def _today(date_str: str | None) -> str:
+        return date_str or datetime.now(UTC).date().isoformat()
 
     async def reserve_quota(
         self,
@@ -51,83 +58,65 @@ class QuotaManager:
         domain: str,
         request_id: str,
         estimated_cost: Decimal = Decimal("1.0"),
-        date_str: str = "2026-12-11",
+        date_str: str | None = None,
     ) -> QuotaReservationResult:
-        """
-        Idempotently reserves quota before provider execution (Step 6).
-        Rejects request if daily quota or concurrent request caps are exceeded.
-        """
-        # Idempotency check: if request_id already reserved, return previous decision
-        if request_id in self._processed_reservations:
-            rec = self._processed_reservations[request_id]
-            return QuotaReservationResult(
-                allowed=rec["allowed"],
+        """Reserve one daily request slot; duplicate IDs return the original result."""
+        if not tenant_id or not provider_id or not request_id:
+            raise ValueError("tenant_id, provider_id and request_id are required")
+        del domain, estimated_cost  # reserved for future spend-based quota policies
+        day = self._today(date_str)
+        reservation_key = (tenant_id, provider_id, request_id)
+        usage_key = self._get_usage_key(tenant_id, provider_id, day)
+        async with self._guard:
+            previous = self._processed_reservations.get(reservation_key)
+            if previous is not None:
+                return QuotaReservationResult(
+                    allowed=previous["allowed"],
+                    request_id=request_id,
+                    tenant_id=tenant_id,
+                    provider_id=provider_id,
+                    reason=previous["reason"],
+                    current_daily_usage=previous["usage"],
+                    daily_quota_limit=previous["limit"],
+                )
+
+            daily_limit = get_settings().rate_limits.provider_tenant_quota_daily
+            current_usage = self._daily_usage.get(usage_key, 0)
+            active_set = self._active_reservations.setdefault(tenant_id, set())
+            if current_usage >= daily_limit:
+                allowed = False
+                reason = f"Daily tenant quota exceeded ({current_usage}/{daily_limit})"
+            elif len(active_set) >= self.max_concurrent_per_tenant:
+                allowed = False
+                reason = (
+                    "Concurrent request cap exceeded for tenant "
+                    f"({len(active_set)}/{self.max_concurrent_per_tenant})"
+                )
+            else:
+                allowed = True
+                reason = "OK"
+                active_set.add((provider_id, request_id))
+                current_usage += 1
+                self._daily_usage[usage_key] = current_usage
+
+            result = QuotaReservationResult(
+                allowed=allowed,
                 request_id=request_id,
                 tenant_id=tenant_id,
                 provider_id=provider_id,
-                reason=rec["reason"],
-                current_daily_usage=rec["usage"],
-                daily_quota_limit=rec["limit"],
-            )
-        daily_limit = get_settings().rate_limits.provider_tenant_quota_daily
-        usage_key = self._get_usage_key(tenant_id, provider_id, date_str)
-        current_usage = self._daily_usage.get(usage_key, 0)
-        # 1. Check daily quota ceiling
-        if current_usage >= daily_limit:
-            res = QuotaReservationResult(
-                allowed=False,
-                request_id=request_id,
-                tenant_id=tenant_id,
-                provider_id=provider_id,
-                reason=f"Daily tenant quota exceeded ({current_usage}/{daily_limit})",
+                reason=reason,
                 current_daily_usage=current_usage,
                 daily_quota_limit=daily_limit,
             )
-            self._processed_reservations[request_id] = {
-                "allowed": False,
-                "reason": res.reason,
+            self._processed_reservations[reservation_key] = {
+                "allowed": allowed,
+                "reason": reason,
                 "usage": current_usage,
                 "limit": daily_limit,
+                "usage_key": usage_key,
+                "date_str": day,
             }
-            return res
-        # 2. Check concurrent request cap
-        active_set = self._active_reservations.setdefault(tenant_id, set())
-        if len(active_set) >= self.max_concurrent_per_tenant:
-            res = QuotaReservationResult(
-                allowed=False,
-                request_id=request_id,
-                tenant_id=tenant_id,
-                provider_id=provider_id,
-                reason=f"Concurrent request cap exceeded for tenant ({len(active_set)}/{self.max_concurrent_per_tenant})",
-                current_daily_usage=current_usage,
-                daily_quota_limit=daily_limit,
-            )
-            self._processed_reservations[request_id] = {
-                "allowed": False,
-                "reason": res.reason,
-                "usage": current_usage,
-                "limit": daily_limit,
-            }
-            return res
-        # Reserve slot
-        active_set.add(request_id)
-        self._daily_usage[usage_key] = current_usage + 1
-        res = QuotaReservationResult(
-            allowed=True,
-            request_id=request_id,
-            tenant_id=tenant_id,
-            provider_id=provider_id,
-            reason="OK",
-            current_daily_usage=current_usage + 1,
-            daily_quota_limit=daily_limit,
-        )
-        self._processed_reservations[request_id] = {
-            "allowed": True,
-            "reason": "OK",
-            "usage": current_usage + 1,
-            "limit": daily_limit,
-        }
-        return res
+            return result
 
     async def reconcile_quota(
         self,
@@ -137,20 +126,33 @@ class QuotaManager:
         request_id: str,
         actual_cost: Decimal = Decimal("1.0"),
         success: bool = True,
-        date_str: str = "2026-12-11",
+        date_str: str | None = None,
     ) -> None:
-        """
-        Reconciles actual quota usage after execution or releases reservation on failure (Step 6).
-        """
-        # Release concurrent slot
-        active_set = self._active_reservations.get(tenant_id)
-        if active_set and request_id in active_set:
-            active_set.remove(request_id)
-        # On pre-call or execution failure, decrement daily reservation
-        if not success:
-            usage_key = self._get_usage_key(tenant_id, provider_id, date_str)
-            if usage_key in self._daily_usage and self._daily_usage[usage_key] > 0:
-                self._daily_usage[usage_key] -= 1
+        """Release concurrency reservation and refund daily usage on failed calls."""
+        del domain, actual_cost
+        reservation_key = (tenant_id, provider_id, request_id)
+        async with self._guard:
+            active_set = self._active_reservations.get(tenant_id)
+            if active_set:
+                active_set.discard((provider_id, request_id))
+                if not active_set:
+                    self._active_reservations.pop(tenant_id, None)
+            record = self._processed_reservations.get(reservation_key)
+            if (
+                not success
+                and record
+                and record["allowed"]
+                and not record.get("refunded")
+            ):
+                usage_key = record.get("usage_key") or self._get_usage_key(
+                    tenant_id, provider_id, self._today(date_str)
+                )
+                self._daily_usage[usage_key] = max(
+                    0, self._daily_usage.get(usage_key, 0) - 1
+                )
+                record["refunded"] = True
+                record["allowed"] = False
+                record["reason"] = "Reservation released after failed provider call"
 
 
 global_quota_manager = QuotaManager()

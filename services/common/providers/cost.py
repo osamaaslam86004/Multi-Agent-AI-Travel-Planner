@@ -42,7 +42,7 @@ class ProviderCostEstimate(BaseModel):
     operation: str
     pricing_model: PricingModel = PricingModel.UNKNOWN
     estimated_cost: Decimal | None = Field(default=None)
-    estimated_cost_usd: float = Field(default=0.0)
+    estimated_cost_usd: float | None = Field(default=None)
     actual_cost: Decimal | None = Field(default=None)
     currency: str = Field(default="USD")
     pricing_version: str = Field(default="1.0.0")
@@ -139,7 +139,7 @@ class CostCatalog:
                 operation=operation,
                 pricing_model=PricingModel.UNKNOWN,
                 estimated_cost=None,
-                estimated_cost_usd=0.0,
+                estimated_cost_usd=None,
                 actual_cost=None,
                 currency=pricing.currency,
                 pricing_version=pricing.pricing_version,

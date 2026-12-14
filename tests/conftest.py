@@ -3,16 +3,18 @@ Root pytest configuration and non-HA test fixtures for TravelBrain AI (Phase 5 S
 Provides isolated fixtures, fake providers, mock transports, fake clocks, and test data factories.
 """
 
+import os
 import time
 from typing import Any
 
 import pytest
 
+os.environ.setdefault("APP_ENVIRONMENT", "testing")
+os.environ.setdefault("APP_ENV", "testing")
 
-@pytest.fixture(scope="session")
+
+@pytest.fixture(scope="session", autouse=True)
 def is_test_environment():
-    import os
-
     os.environ["APP_ENVIRONMENT"] = "testing"
     os.environ["APP_ENV"] = "testing"
     return True

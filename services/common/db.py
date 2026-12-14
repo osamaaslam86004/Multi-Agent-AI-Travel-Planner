@@ -120,7 +120,9 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
     app_cfg = get_settings().app
     env = os.getenv("APP_ENV", app_cfg.environment).lower()
     pool_cfg = db_cfg.get_service_pool_config(effective_svc)
-    allow_fallback = (env in ("development", "testing")) or db_cfg.allow_dev_fallback
+    allow_fallback = env == "testing" or (
+        env == "development" and db_cfg.allow_dev_fallback
+    )
     async with _pool_lock:
         if replica:
             if _read_pool is not None:

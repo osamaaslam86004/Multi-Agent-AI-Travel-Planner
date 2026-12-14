@@ -5,6 +5,7 @@ Centralized Provider Execution Engine, Resilience Orchestrator, Deadline Budgeti
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
@@ -84,6 +85,19 @@ def classify_error(exc: Exception) -> tuple[ErrorClassification, bool, float | N
     if isinstance(exc, (ConnectionError, OSError, httpx.HTTPError)):
         return ErrorClassification.UNAVAILABLE, True, None
     return ErrorClassification.INTERNAL_ERROR, False, None
+
+
+def _safe_provider_error(exc: BaseException) -> str:
+    """Return bounded diagnostics without credential-like values or request data."""
+    message = str(exc)[:240]
+    message = re.sub(
+        r"(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)"
+        r"(\s*[:=]\s*)([^\s,;]+)",
+        r"\1\2[REDACTED]",
+        message,
+    )
+    message = re.sub(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", message)
+    return message
 
 
 class ProviderDeadlineConfig(BaseModel):
@@ -272,7 +286,7 @@ class ProviderExecutionEngine:
                     attempt_rec.latency_ms = round(call_latency, 2)
                     attempt_rec.success = False
                     attempt_rec.error_classification = classification
-                    attempt_rec.error_message = str(exc)
+                    attempt_rec.error_message = _safe_provider_error(exc)
                     attempts_history.append(attempt_rec)
                     logger.warning(
                         "Provider '%s' attempt %d failed (%s, transient=%s): %s",
@@ -280,7 +294,7 @@ class ProviderExecutionEngine:
                         retry_count + 1,
                         classification.value,
                         is_transient,
-                        exc,
+                        _safe_provider_error(exc),
                     )
                     if is_transient and retry_count < max_retries:
                         retry_count += 1
@@ -313,25 +327,34 @@ class ProviderExecutionEngine:
             diagnostics=final_diagnostics,
         )
         if fallback_func:
-            logger.info("Executing fallback function for domain '%s'", domain)
-            try:
-                fb_res: ProviderResult = await fallback_func(
-                    query=kwargs.get("query", ""),
-                    destination=kwargs.get("destination"),
-                    dates=kwargs.get("dates"),
-                    tenant_id=ctx.tenant_id,
-                    **kwargs,
-                )
-                fb_res.degraded = True
-                fb_res.is_estimate = True
-                if fb_res.structured_data is None:
-                    fb_res.structured_data = {}
-                fb_res.structured_data["execution_report"] = report.model_dump()
-                return fb_res
-            except Exception as fb_exc:  # noqa: BLE001
-                logger.error(
-                    "Fallback function failed for domain '%s': %s", domain, fb_exc
-                )
+            remaining_deadline = agent_deadline - (time.perf_counter() - start_time)
+            if remaining_deadline > 0.05:
+                logger.info("Executing fallback function for domain '%s'", domain)
+                fallback_kwargs = dict(kwargs)
+                fallback_kwargs.pop("tenant_id", None)
+                try:
+                    async with asyncio.timeout(remaining_deadline):
+                        fb_res: ProviderResult = await fallback_func(
+                            query=kwargs.get("query", ""),
+                            destination=kwargs.get("destination"),
+                            dates=kwargs.get("dates"),
+                            tenant_id=ctx.tenant_id,
+                            **fallback_kwargs,
+                        )
+                    fb_res.degraded = True
+                    fb_res.is_estimate = True
+                    if fb_res.structured_data is None:
+                        fb_res.structured_data = {}
+                    fb_res.structured_data["execution_report"] = report.model_dump()
+                    return fb_res
+                except asyncio.CancelledError:
+                    raise
+                except Exception as fb_exc:  # noqa: BLE001
+                    logger.error(
+                        "Fallback function failed for domain '%s' (%s)",
+                        domain,
+                        type(fb_exc).__name__,
+                    )
         raise ProviderExecutionError(
             message=f"All provider adapters and fallbacks exhausted for domain '{domain}'",
             domain=domain,
