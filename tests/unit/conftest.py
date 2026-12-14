@@ -2,18 +2,23 @@
 Unit testing specific fixtures and isolation setup.
 Ensures zero external dependency leaks (PostgreSQL, Redis, Network).
 """
-
 from typing import Any
-
 import pytest
 
 from services.common.providers.base import BaseProviderAdapter
 from services.common.providers.contracts import (
+    CapabilityMetadata,
+    CapabilityStatus,
+    CredentialStatus,
+    CredentialValidationResult,
+    HealthState,
     ProviderCapability,
+    ProviderContext,
     ProviderHealthState,
     ProviderMetadata,
     ProviderTier,
 )
+from services.common.schemas import ProviderResult
 
 
 class FakeProviderAdapter(BaseProviderAdapter):
@@ -31,11 +36,17 @@ class FakeProviderAdapter(BaseProviderAdapter):
         latency_ms: float = 10.0,
         cost_per_req: float = 0.01,
     ):
+        self._provider_id = provider_id
+        self._domain = domain
+        self._tier = tier
+        self._health_state = health_state
+        self._capabilities_list = capabilities or [f"{domain}.search"]
+        
         caps = [
             ProviderCapability(capability_id=c, domain=domain, description=f"Cap {c}")
-            for c in (capabilities or [f"{domain}.search"])
+            for c in self._capabilities_list
         ]
-        meta = ProviderMetadata(
+        self.metadata = ProviderMetadata(
             provider_id=provider_id,
             display_name=f"Fake {provider_id}",
             domain=domain,
@@ -43,7 +54,6 @@ class FakeProviderAdapter(BaseProviderAdapter):
             capabilities=caps,
             health_state=health_state,
         )
-        super().__init__(metadata=meta)
         self.response_payload = response_payload or {
             "results": [f"{domain}_sample_item"]
         }
@@ -53,11 +63,55 @@ class FakeProviderAdapter(BaseProviderAdapter):
         self.call_count = 0
         self.closed = False
 
-    async def execute(self, capability: str, request_data: dict[str, Any]) -> Any:
+    @property
+    def provider_id(self) -> str:
+        return self._provider_id
+
+    @property
+    def provider_name(self) -> str:
+        return f"Fake {self._provider_id}"
+
+    @property
+    def domain(self) -> str:
+        return self._domain
+
+    def get_capabilities(self) -> dict[str, CapabilityMetadata]:
+        res = {}
+        for cap in self._capabilities_list:
+            res[cap] = CapabilityMetadata(
+                capability_id=cap,
+                domain=self._domain,
+                description=f"Mock capability {cap}",
+                status=CapabilityStatus.SUPPORTED,
+            )
+        return res
+
+    async def validate_credentials(self) -> CredentialValidationResult:
+        return CredentialValidationResult(
+            status=CredentialStatus.VALID,
+            provider_id=self._provider_id,
+            is_valid=True,
+            message="Fake credentials valid",
+        )
+
+    async def execute(
+        self,
+        operation: str = "search",
+        request: Any = None,
+        context: ProviderContext | None = None,
+        **kwargs: Any,
+    ) -> Any:
         self.call_count += 1
         if self.raise_exception:
             raise self.raise_exception
-        return self.response_payload
+        return ProviderResult(
+            text=str(self.response_payload),
+            source=self._provider_id,
+            degraded=False,
+            domain=self._domain,
+            provider_id=self._provider_id,
+            provider_name=f"Fake {self._provider_id}",
+        )
 
     async def check_health(self) -> ProviderHealthState:
         return self.metadata.health_state
