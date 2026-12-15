@@ -225,3 +225,10 @@ repomix-output.txt
 roadmap.md
 GEMINI.md
 local/
+
+### Ruff report
+ruff_report_context.txt
+
+### ZIP/RAR file
+*.ZIP
+*.RAR
