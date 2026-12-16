@@ -4,6 +4,7 @@ Ensures zero external dependency leaks (PostgreSQL, Redis, Network).
 """
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -42,7 +43,6 @@ class FakeProviderAdapter(BaseProviderAdapter):
         self._tier = tier
         self._health_state = health_state
         self._capabilities_list = capabilities or [f"{domain}.search"]
-
         caps = [
             ProviderCapability(capability_id=c, domain=domain, description=f"Cap {c}")
             for c in self._capabilities_list
@@ -129,6 +129,18 @@ def reset_environment_overrides(monkeypatch):
         "DATABASE_URL", "postgresql+asyncpg://user:pass@localhost:5432/travelbrain_test"
     )
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+    yield
+
+
+@pytest.fixture(autouse=True)
+def mock_db_pool_for_unit_tests(monkeypatch):
+    """Ensure unit tests run with in-memory persistence fallback without real PostgreSQL connection attempts."""
+    import services.common.db as db_module
+
+    monkeypatch.setattr(db_module, "init_db_pool", AsyncMock(return_value=None))
+    monkeypatch.setattr(db_module, "_write_pool", None)
+    monkeypatch.setattr(db_module, "_read_pool", None)
+    monkeypatch.setattr(db_module, "_pool", None)
     yield
 
 

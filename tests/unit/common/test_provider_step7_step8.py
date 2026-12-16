@@ -5,7 +5,9 @@ Unit tests for Provider Platform Foundation Step 7 & Step 8
 
 import unittest
 from decimal import Decimal
+from unittest.mock import AsyncMock, patch
 
+from services.common import db
 from services.common.providers import (
     CacheInvalidator,
     CacheKeyManager,
@@ -24,12 +26,19 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
     """Test suite asserting acceptance criteria for Step 7 and Step 8 of Phase 5.0."""
 
     def setUp(self) -> None:
+        self._db_patcher = patch.object(
+            db, "init_db_pool", AsyncMock(return_value=None)
+        )
+        self._db_patcher.start()
         self.quality_evaluator = ProviderQualityEvaluator()
         self.cost_catalog = CostCatalog()
         self.usage_tracker = ProviderUsageTracker()
         self.cache_key_manager = CacheKeyManager()
         self.cache_invalidator = CacheInvalidator()
         self.provenance_tracker = ProvenanceTracker()
+
+    def tearDown(self) -> None:
+        self._db_patcher.stop()
 
     def test_explainable_reproducible_quality_scoring(self) -> None:
         """Step 7 Acceptance: Quality score is reproducible from stored components and explainable."""
