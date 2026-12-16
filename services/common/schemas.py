@@ -34,6 +34,7 @@ class ProviderResult(BaseModel):
     text: str
     source: str = "unknown"
     degraded: bool = False
+    cached: bool = False
     schema_version: str = "1.0"
     domain: str | None = None
     provider_id: str | None = None
@@ -191,6 +192,7 @@ class SynthesisCompletedPayload(BaseModel):
     target_section: str | None = None
     preserve_user_edits: bool = True
     llm_calls: int = 1
+    provider_results_metadata: dict[str, dict[str, Any]] = Field(default_factory=dict)
     completed_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 

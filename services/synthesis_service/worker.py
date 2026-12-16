@@ -5,6 +5,8 @@ Traceparent Context Propagation, Structured Logging, Conflict Detection, and Hea
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import signal
@@ -25,14 +27,20 @@ from services.common.db import (
     db_is_workflow_cancelled,
     db_is_workflow_current,
     db_mark_event_processed,
+    db_record_ai_generation,
+    db_record_provider_provenance,
+    db_record_provider_quality_observation,
+    db_record_provider_usage,
     db_update_domain_attempt_state,
     init_db_pool,
     record_llm_usage,
 )
 from services.common.event_bus import EventBus
 from services.common.pii_redactor import redact_pii, sanitize_tool_output
+from services.common.providers.quality import ProviderQualityEvaluator
 from services.common.schemas import (
     CloudEvent,
+    ProviderResult,
     SynthesisCompletedPayload,
 )
 from services.common.telemetry import (
@@ -173,6 +181,28 @@ async def execute_synthesis(
         raw_act = data.get("activities_results", "")
         raw_trans = data.get("transport_results", "")
         raw_req = data.get("requirements_results", "")
+        attempt_id = data.get("attempt_id")
+        provider_results_metadata: dict[str, dict[str, Any]] = {}
+        for domain_name in (
+            "flight",
+            "hotel",
+            "weather",
+            "destination",
+            "activities",
+            "transport",
+            "requirements",
+        ):
+            raw_metadata = data.get(f"{domain_name}_metadata")
+            if raw_metadata:
+                try:
+                    parsed_metadata = json.loads(raw_metadata)
+                    if isinstance(parsed_metadata, dict):
+                        provider_results_metadata[domain_name] = parsed_metadata
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    logger.warning(
+                        "Ignoring malformed provider metadata for domain %s",
+                        domain_name,
+                    )
         flight_degraded = data.get("flight_degraded", "false").lower() == "true"
         hotel_degraded = data.get("hotel_degraded", "false").lower() == "true"
         weather_degraded = data.get("weather_degraded", "false").lower() == "true"
@@ -270,6 +300,7 @@ async def execute_synthesis(
             itinerary_items=gen_items,
             budget_entries=gen_budgets,
             llm_calls=1,
+            provider_results_metadata=provider_results_metadata,
         )
         out_event = CloudEvent[SynthesisCompletedPayload](
             id=f"{correlation_id}:synthesis:{expected_version if expected_version is not None else 'base'}",
@@ -279,16 +310,6 @@ async def execute_synthesis(
             traceparent=traceparent,
             data=out_payload,
         )
-        if await db_is_workflow_cancelled(tenant_id, correlation_id):
-            logger.warning(
-                f"Workflow {correlation_id} cancelled before publishing synthesis; dropping."
-            )
-            return
-        if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
-            logger.warning(
-                f"Workflow {correlation_id} no longer current before publishing synthesis; dropping."
-            )
-            return
         last_llm = engine.last_result
         if last_llm:
             await record_llm_usage(
@@ -301,7 +322,72 @@ async def execute_synthesis(
                 completion_tokens=last_llm.token_usage.get("completion_tokens", 0),
                 total_tokens=last_llm.token_usage.get("total_tokens", 0),
                 latency_ms=last_llm.latency_ms,
+                trip_id=trip_id,
+                attempt_id=attempt_id,
+                event_id=out_event.id,
+                agent_name="synthesis",
+                task_name="trip_plan_synthesis",
+                prompt_version=engine.PROMPT_VERSION,
+                idempotency_key=f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_llm",
             )
+        input_digest = hashlib.sha256(
+            f"{clean_query}\n{clean_flights}\n{clean_hotels}\n{clean_weather}\n{clean_dest}\n{clean_act}\n{clean_trans}\n{clean_req}".encode()
+        ).hexdigest()
+        output_digest = hashlib.sha256(
+            (itinerary + "\n" + final_response).encode("utf-8")
+        ).hexdigest()
+        workflow_cancelled = await db_is_workflow_cancelled(tenant_id, correlation_id)
+        workflow_current = await db_is_workflow_current(
+            tenant_id, trip_id, correlation_id
+        )
+        generation_status = (
+            "CANCELLED"
+            if workflow_cancelled
+            else ("COMPLETED" if workflow_current else "SUPERSEDED")
+        )
+        await db_record_ai_generation(
+            {
+                "tenant_id": tenant_id,
+                "trip_id": trip_id,
+                "correlation_id": correlation_id,
+                "attempt_id": attempt_id,
+                "event_id": out_event.id,
+                "agent_name": "synthesis",
+                "task_name": "trip_plan_synthesis",
+                "prompt_version": engine.PROMPT_VERSION,
+                "provider": last_llm.provider_name if last_llm else None,
+                "model": last_llm.model_name if last_llm else None,
+                "status": generation_status,
+                "input_hash": input_digest,
+                "output_hash": output_digest,
+                "structured_output": {
+                    "itinerary_items": gen_items,
+                    "budget_entries": gen_budgets,
+                },
+                "prompt_tokens": (
+                    last_llm.token_usage.get("prompt_tokens", 0) if last_llm else 0
+                ),
+                "completion_tokens": (
+                    last_llm.token_usage.get("completion_tokens", 0) if last_llm else 0
+                ),
+                "total_tokens": (
+                    last_llm.token_usage.get("total_tokens", 0) if last_llm else 0
+                ),
+                "latency_ms": last_llm.latency_ms if last_llm else None,
+                "idempotency_key": f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_generation",
+                "completed_at": out_payload.completed_at,
+            }
+        )
+        if workflow_cancelled:
+            logger.warning(
+                f"Workflow {correlation_id} cancelled before publishing synthesis; dropping."
+            )
+            return
+        if not workflow_current:
+            logger.warning(
+                f"Workflow {correlation_id} no longer current before publishing synthesis; dropping."
+            )
+            return
         await event_bus.publish(STREAM_OUT, out_event)
         await db_update_domain_attempt_state(
             tenant_id=tenant_id,
@@ -388,6 +474,7 @@ async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
             preserve_user_edits=data.get("preserve_user_edits"),
             expected_version_number=data.get("expected_version_number"),
             requested_domains=req_domains,
+            attempt_id=data.get("attempt_id"),
         )
         claimed = await barrier_sm.try_claim_synthesis(cid, tenant_id=tenant_id)
         if claimed:
@@ -418,13 +505,163 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
     if barrier_sm:
+        provider_meta = data.get("provider_metadata")
+        if not isinstance(provider_meta, dict):
+            provider_meta = {}
+        provider_failed = data.get("success") is False or bool(data.get("error"))
+        provider_result = ProviderResult(
+            text=str(data.get("results") or ""),
+            source=str(data.get("source") or "unknown"),
+            degraded=bool(data.get("degraded", False)) or provider_failed,
+            provider_id=data.get("provider_id") or provider_meta.get("provider_id"),
+            provider_name=provider_meta.get("provider_name"),
+            fetched_at=data.get("fetched_at") or provider_meta.get("fetched_at"),
+            expires_at=data.get("expires_at") or provider_meta.get("expires_at"),
+            is_stale=bool(data.get("is_stale", False)),
+            is_estimate=bool(data.get("is_estimate", False)),
+            latency_ms=float(
+                data.get("latency_ms") or provider_meta.get("latency_ms") or 0.0
+            ),
+            quality_score=float(
+                data.get("quality_score") or provider_meta.get("quality_score") or 1.0
+            ),
+            structured_data=data.get("structured_data")
+            if isinstance(data.get("structured_data"), dict)
+            else None,
+        )
+        quality_evaluation = ProviderQualityEvaluator.evaluate(provider_result, domain)
+        domain_degraded = (
+            bool(data.get("degraded", False))
+            or provider_failed
+            or provider_result.is_stale
+            or provider_result.is_estimate
+        )
+        provider_metadata = {
+            **provider_meta,
+            "provider_id": data.get("provider_id") or provider_meta.get("provider_id"),
+            "provider_name": provider_meta.get("provider_name") or data.get("source"),
+            "source": data.get("source"),
+            "status": (
+                "ERROR"
+                if provider_failed
+                else "STALE"
+                if provider_result.is_stale
+                else "ESTIMATED"
+                if provider_result.is_estimate
+                else "FALLBACK"
+                if bool(data.get("degraded", False))
+                else provider_meta.get("status")
+                or ("CACHED" if data.get("cached") else "LIVE")
+            ),
+            "degraded": domain_degraded,
+            "fetched_at": data.get("fetched_at") or provider_meta.get("fetched_at"),
+            "expires_at": data.get("expires_at") or provider_meta.get("expires_at"),
+            "is_stale": bool(data.get("is_stale", False)),
+            "is_estimate": bool(data.get("is_estimate", False)),
+            "latency_ms": data.get("latency_ms")
+            if data.get("latency_ms") is not None
+            else provider_meta.get("latency_ms"),
+            "quality_score": quality_evaluation.overall_score,
+            "quality_components": {
+                key: component.model_dump(mode="json")
+                for key, component in quality_evaluation.component_scores.items()
+            },
+            "quality_reason_codes": [
+                component.reason_code
+                for component in quality_evaluation.component_scores.values()
+            ],
+            "raw_payload_hash": data.get("payload_hash")
+            or provider_meta.get("raw_payload_hash"),
+            "source_url": provider_meta.get("source_url"),
+            "retry_count": provider_meta.get("retry_count", 0),
+            "operation": provider_meta.get("operation", "search"),
+            "attempt_id": data.get("attempt_id"),
+            "event_id": event.id,
+            "schema_version": provider_meta.get("schema_version", "1.0"),
+            "idempotency_key": hashlib.sha256(
+                f"{tenant_id}:{event.id or cid}:{domain}".encode()
+            ).hexdigest(),
+        }
+        has_provider_identity = bool(
+            provider_metadata.get("provider_id")
+            or provider_metadata.get("provider_name")
+            or (provider_metadata.get("source") not in (None, "error", "unknown"))
+        )
+        if has_provider_identity:
+            stable_key = provider_metadata["idempotency_key"]
+            await db_record_provider_provenance(
+                {
+                    "trip_id": trip_id,
+                    "tenant_id": tenant_id,
+                    "correlation_id": cid,
+                    "attempt_id": provider_metadata.get("attempt_id"),
+                    "event_id": event.id,
+                    "provider_id": provider_metadata.get("provider_id"),
+                    "provider_name": provider_metadata.get("provider_name")
+                    or provider_metadata.get("source")
+                    or "unknown",
+                    "domain": domain,
+                    "fetch_status": provider_metadata.get("status", "unknown"),
+                    "latency_ms": provider_metadata.get("latency_ms"),
+                    "raw_payload_hash": provider_metadata.get("raw_payload_hash"),
+                    "fetched_at": provider_metadata.get("fetched_at"),
+                    "expires_at": provider_metadata.get("expires_at"),
+                    "source_url": provider_metadata.get("source_url"),
+                    "metadata": provider_metadata,
+                    "idempotency_key": stable_key,
+                }
+            )
+            usage_id = await db_record_provider_usage(
+                {
+                    "tenant_id": tenant_id,
+                    "trip_id": trip_id,
+                    "correlation_id": cid,
+                    "attempt_id": provider_metadata.get("attempt_id"),
+                    "event_id": event.id,
+                    "provider_id": provider_metadata.get("provider_id") or "unknown",
+                    "provider_name": provider_metadata.get("provider_name")
+                    or provider_metadata.get("source"),
+                    "domain": domain,
+                    "operation": provider_metadata.get("operation", "search"),
+                    "outcome": provider_metadata.get("status", "unknown"),
+                    "latency_ms": provider_metadata.get("latency_ms"),
+                    "retry_count": provider_metadata.get("retry_count", 0),
+                    "pricing_model": provider_metadata.get("pricing_model", "unknown"),
+                    "estimated_cost": provider_metadata.get("estimated_cost"),
+                    "actual_cost": provider_metadata.get("actual_cost"),
+                    "currency": provider_metadata.get("currency"),
+                    "quality_score": provider_metadata.get("quality_score"),
+                    "fetched_at": provider_metadata.get("fetched_at"),
+                    "expires_at": provider_metadata.get("expires_at"),
+                    "idempotency_key": stable_key,
+                }
+            )
+            await db_record_provider_quality_observation(
+                {
+                    "tenant_id": tenant_id,
+                    "trip_id": trip_id,
+                    "usage_id": usage_id,
+                    "provider_id": provider_metadata.get("provider_id") or "unknown",
+                    "domain": domain,
+                    "operation": provider_metadata.get("operation", "search"),
+                    "total_score": provider_metadata.get("quality_score", 0.0),
+                    "component_scores": provider_metadata.get("quality_components", {}),
+                    "reason_codes": provider_metadata.get("quality_reason_codes", []),
+                    "evidence_refs": [provider_metadata.get("source_url")]
+                    if provider_metadata.get("source_url")
+                    else [],
+                    "schema_version": provider_metadata.get("schema_version", "1.0"),
+                    "idempotency_key": f"{stable_key}:quality",
+                }
+            )
         await barrier_sm.record_agent_result(
             correlation_id=cid,
             domain=domain,
             results=data.get("results", ""),
             source=data.get("source", "unknown"),
-            degraded=data.get("degraded", False),
+            degraded=domain_degraded,
             tenant_id=tenant_id,
+            provider_metadata=provider_metadata,
         )
         claimed = await barrier_sm.try_claim_synthesis(cid, tenant_id=tenant_id)
         if claimed:

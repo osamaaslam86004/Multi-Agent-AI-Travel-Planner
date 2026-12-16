@@ -3,6 +3,7 @@ Hotel Agent background worker subscribing to Redis Streams with OpenTelemetry tr
 """
 
 import asyncio
+import hashlib
 import logging
 import os
 import signal
@@ -184,6 +185,11 @@ async def handle_planning_initiated(
                 data=HotelResultPayload(
                     correlation_id=correlation_id,
                     trip_id=trip_id,
+                    attempt_id=(
+                        data.get("attempt_id")
+                        if isinstance(data, dict)
+                        else getattr(data, "attempt_id", None)
+                    ),
                     user_id=user_id,
                     tenant_id=tenant_id,
                     user_query=query or "",
@@ -191,8 +197,16 @@ async def handle_planning_initiated(
                     results=provider_res.text,
                     source=provider_res.source,
                     degraded=provider_res.degraded,
-                    cached=False,
+                    cached=provider_res.cached,
                     provider_id=provider_res.provider_id,
+                    provider_metadata=provider_res.model_dump(
+                        mode="json", exclude={"raw_payload"}
+                    ),
+                    structured_data=provider_res.structured_data,
+                    quality_score=provider_res.quality_score,
+                    payload_hash=hashlib.sha256(
+                        provider_res.text.encode("utf-8")
+                    ).hexdigest(),
                     domain="hotel",
                     fetched_at=provider_res.fetched_at,
                     expires_at=provider_res.expires_at,

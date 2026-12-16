@@ -19,7 +19,6 @@ from services.common.db import (
     db_is_workflow_cancelled,
     db_is_workflow_current,
     db_mark_event_processed,
-    db_record_provider_provenance,
     db_update_domain_attempt_state,
     init_db_pool,
 )
@@ -200,23 +199,6 @@ async def handle_planning_initiated(
                     dates=dates,
                     tenant_id=tenant_id,
                 )
-            if trip_id:
-                try:
-                    prov_dict = {
-                        "trip_id": trip_id,
-                        "tenant_id": tenant_id,
-                        "provider_name": provider_res.provider_name
-                        or "AviationStack MCP Provider",
-                        "domain": "flight",
-                        "fetch_status": "degraded" if provider_res.degraded else "live",
-                        "latency_ms": provider_res.latency_ms,
-                        "raw_payload_hash": hashlib.sha256(
-                            provider_res.text.encode()
-                        ).hexdigest()[:16],
-                    }
-                    await db_record_provider_provenance(prov_dict)
-                except Exception as prov_exc:  # noqa: BLE001
-                    logger.debug("Failed recording flight provenance: %s", prov_exc)
             out_event = CloudEvent[FlightResultPayload](
                 id=f"{event.id or correlation_id}:flight",
                 source="/services/flight-agent",
@@ -226,6 +208,11 @@ async def handle_planning_initiated(
                 data=FlightResultPayload(
                     correlation_id=correlation_id,
                     trip_id=trip_id,
+                    attempt_id=(
+                        data.get("attempt_id")
+                        if isinstance(data, dict)
+                        else getattr(data, "attempt_id", None)
+                    ),
                     user_id=user_id,
                     tenant_id=tenant_id,
                     user_query=query or "",
@@ -233,8 +220,16 @@ async def handle_planning_initiated(
                     results=provider_res.text,
                     source=provider_res.source,
                     degraded=provider_res.degraded,
-                    cached=False,
+                    cached=provider_res.cached,
                     provider_id=provider_res.provider_id,
+                    provider_metadata=provider_res.model_dump(
+                        mode="json", exclude={"raw_payload"}
+                    ),
+                    structured_data=provider_res.structured_data,
+                    quality_score=provider_res.quality_score,
+                    payload_hash=hashlib.sha256(
+                        provider_res.text.encode("utf-8")
+                    ).hexdigest(),
                     domain="flight",
                     fetched_at=provider_res.fetched_at,
                     expires_at=provider_res.expires_at,

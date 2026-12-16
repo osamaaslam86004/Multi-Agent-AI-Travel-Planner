@@ -108,6 +108,9 @@ _in_memory_db: dict[str, Any] = {
     "notifications": [],
     "user_feedback": [],
     "provider_provenance": [],
+    "ai_generation_records": [],
+    "provider_usage": [],
+    "provider_quality_observations": [],
 }
 
 
@@ -1609,6 +1612,7 @@ async def upsert_trip_result(
     expected_version_number: int | None = None,
     gen_items: list[dict[str, Any]] | None = None,
     gen_budgets: list[dict[str, Any]] | None = None,
+    provider_results_metadata: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """
     Fenced Trip Store completion and persistence handler (Gaps B, C, D).
@@ -1917,53 +1921,135 @@ async def upsert_trip_result(
                                     ),
                                 ),
                             )
-                    # Record Provider Data Provenance
-                    prov_domains = [
-                        ("flight", flight_results, flight_degraded, "aviationstack"),
-                        ("hotel", hotel_results, hotel_degraded, "tavily"),
-                        ("weather", weather_results, weather_degraded, "openweather"),
-                        (
-                            "destination",
-                            destination_results,
-                            destination_degraded,
-                            "destination_mcp",
-                        ),
-                        (
-                            "activities",
-                            activities_results,
-                            activities_degraded,
-                            "activities_mcp",
-                        ),
-                        (
-                            "transport",
-                            transport_results,
-                            transport_degraded,
-                            "google_routes_mcp",
-                        ),
-                        (
-                            "requirements",
-                            requirements_results,
-                            requirements_degraded,
-                            "orizn_visa_mcp",
-                        ),
-                    ]
-                    for dom, res_text, is_deg, default_prov in prov_domains:
-                        if res_text:
-                            prov_id = f"prov_{uuid.uuid4().hex[:12]}"
-                            status_str = "fallback" if is_deg else "live"
+                    # Persist only provider metadata carried through the synthesis barrier.
+                    # Never invent provider identities, latency, or live status from domain names.
+                    provider_results_metadata = provider_results_metadata or {}
+                    for dom, metadata in provider_results_metadata.items():
+                        if not isinstance(metadata, dict):
+                            continue
+                        provider_id = metadata.get("provider_id") or "unknown"
+                        provider_name = (
+                            metadata.get("provider_name")
+                            or metadata.get("source")
+                            or provider_id
+                        )
+                        fetch_status = (
+                            metadata.get("status")
+                            or metadata.get("fetch_status")
+                            or "unknown"
+                        )
+                        event_id = metadata.get("event_id")
+                        attempt_id = metadata.get("attempt_id")
+                        stable_key = (
+                            metadata.get("idempotency_key")
+                            or f"{event_id or correlation_id}:{dom}"
+                        )
+                        prov_id = f"prov_{uuid.uuid4().hex[:12]}"
+                        await cur.execute(
+                            """INSERT INTO provider_provenance (
+                                provenance_id, trip_id, tenant_id, provider_name, domain,
+                                fetch_status, latency_ms, raw_payload_hash, fetched_at,
+                                correlation_id, attempt_id, event_id, provider_id, expires_at,
+                                source_url, freshness_seconds, metadata, idempotency_key
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s,
+                                      COALESCE(%s::timestamptz, NOW()), %s, %s, %s, %s,
+                                      %s::timestamptz, %s, %s, %s::jsonb, %s)
+                            ON CONFLICT (tenant_id, idempotency_key)
+                            WHERE idempotency_key IS NOT NULL DO NOTHING;""",
+                            (
+                                prov_id,
+                                real_trip_id,
+                                tenant_id,
+                                provider_name,
+                                dom,
+                                fetch_status,
+                                metadata.get("latency_ms"),
+                                metadata.get("raw_payload_hash")
+                                or metadata.get("payload_hash"),
+                                metadata.get("fetched_at"),
+                                correlation_id,
+                                attempt_id,
+                                event_id,
+                                provider_id,
+                                metadata.get("expires_at"),
+                                metadata.get("source_url"),
+                                metadata.get("freshness_seconds"),
+                                json.dumps(metadata),
+                                stable_key,
+                            ),
+                        )
+                        usage_id = f"pusg_{uuid.uuid4().hex[:14]}"
+                        await cur.execute(
+                            """INSERT INTO provider_usage (
+                                usage_id, tenant_id, trip_id, correlation_id, attempt_id, event_id,
+                                provider_id, provider_name, domain, operation, outcome, latency_ms,
+                                retry_count, pricing_model, estimated_cost, actual_cost, currency,
+                                quality_score, fetched_at, expires_at, idempotency_key
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                                      %s, %s, %s, %s, %s::timestamptz, %s::timestamptz, %s)
+                            ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;""",
+                            (
+                                usage_id,
+                                tenant_id,
+                                real_trip_id,
+                                correlation_id,
+                                attempt_id,
+                                event_id,
+                                provider_id,
+                                provider_name,
+                                dom,
+                                metadata.get("operation", "search"),
+                                fetch_status,
+                                metadata.get("latency_ms"),
+                                int(metadata.get("retry_count", 0)),
+                                metadata.get("pricing_model", "unknown"),
+                                metadata.get("estimated_cost"),
+                                metadata.get("actual_cost"),
+                                metadata.get("currency"),
+                                metadata.get("quality_score"),
+                                metadata.get("fetched_at"),
+                                metadata.get("expires_at"),
+                                stable_key,
+                            ),
+                        )
+                        await cur.execute(
+                            "SELECT usage_id FROM provider_usage WHERE tenant_id = %s AND idempotency_key = %s;",
+                            (tenant_id, stable_key),
+                        )
+                        persisted_usage = await cur.fetchone()
+                        if persisted_usage:
+                            usage_id = persisted_usage[0]
+                        quality_score = metadata.get("quality_score")
+                        if quality_score is not None:
+                            components = (
+                                metadata.get("quality_components")
+                                or metadata.get("component_scores")
+                                or {}
+                            )
+                            reason_codes = metadata.get("quality_reason_codes") or []
                             await cur.execute(
-                                """
-                                INSERT INTO provider_provenance (
-                                    provenance_id, trip_id, tenant_id, provider_name, domain, fetch_status, latency_ms, fetched_at
-                                ) VALUES (%s, %s, %s, %s, %s, %s, 0.0, NOW());
-                                """,
+                                """INSERT INTO provider_quality_observations (
+                                    observation_id, tenant_id, trip_id, usage_id, provider_id, domain,
+                                    operation, total_score, component_scores, reason_codes, evidence_refs,
+                                    schema_version, observed_at, idempotency_key
+                                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb,
+                                          %s::jsonb, %s, COALESCE(%s::timestamptz, NOW()), %s)
+                                ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;""",
                                 (
-                                    prov_id,
-                                    real_trip_id,
+                                    f"pq_{uuid.uuid4().hex[:14]}",
                                     tenant_id,
-                                    default_prov,
+                                    real_trip_id,
+                                    usage_id,
+                                    provider_id,
                                     dom,
-                                    status_str,
+                                    metadata.get("operation", "search"),
+                                    max(0.0, min(1.0, float(quality_score))),
+                                    json.dumps(components),
+                                    json.dumps(reason_codes),
+                                    json.dumps(metadata.get("evidence_refs") or []),
+                                    metadata.get("schema_version", "1.0"),
+                                    metadata.get("fetched_at"),
+                                    f"{stable_key}:quality",
                                 ),
                             )
                     # Create Version Snapshot
@@ -2068,6 +2154,66 @@ async def upsert_trip_result(
     t_entry["activities_results"] = activities_results
     t_entry["transport_results"] = transport_results
     t_entry["requirements_results"] = requirements_results
+    for domain_name, metadata in (provider_results_metadata or {}).items():
+        if not isinstance(metadata, dict):
+            continue
+        stable_key = (
+            metadata.get("idempotency_key")
+            or f"{metadata.get('event_id') or correlation_id}:{domain_name}"
+        )
+        if not any(
+            row.get("tenant_id") == tenant_id
+            and row.get("idempotency_key") == stable_key
+            for row in _in_memory_db["provider_provenance"]
+        ):
+            _in_memory_db["provider_provenance"].append(
+                {
+                    "provenance_id": f"prov_{uuid.uuid4().hex[:12]}",
+                    "trip_id": t_entry["trip_id"],
+                    "tenant_id": tenant_id,
+                    "provider_name": metadata.get("provider_name")
+                    or metadata.get("source")
+                    or metadata.get("provider_id")
+                    or "unknown",
+                    "provider_id": metadata.get("provider_id"),
+                    "domain": domain_name,
+                    "fetch_status": metadata.get("status", "unknown"),
+                    "latency_ms": metadata.get("latency_ms"),
+                    "raw_payload_hash": metadata.get("raw_payload_hash")
+                    or metadata.get("payload_hash"),
+                    "fetched_at": metadata.get("fetched_at"),
+                    "expires_at": metadata.get("expires_at"),
+                    "metadata": metadata,
+                    "idempotency_key": stable_key,
+                }
+            )
+        if not any(
+            row.get("tenant_id") == tenant_id
+            and row.get("idempotency_key") == stable_key
+            for row in _in_memory_db["provider_usage"]
+        ):
+            _in_memory_db["provider_usage"].append(
+                {
+                    "usage_id": f"pusg_{uuid.uuid4().hex[:14]}",
+                    "tenant_id": tenant_id,
+                    "trip_id": t_entry["trip_id"],
+                    "correlation_id": correlation_id,
+                    "attempt_id": metadata.get("attempt_id"),
+                    "event_id": metadata.get("event_id"),
+                    "provider_id": metadata.get("provider_id") or "unknown",
+                    "provider_name": metadata.get("provider_name")
+                    or metadata.get("source"),
+                    "domain": domain_name,
+                    "operation": metadata.get("operation", "search"),
+                    "outcome": metadata.get("status", "unknown"),
+                    "latency_ms": metadata.get("latency_ms"),
+                    "estimated_cost": metadata.get("estimated_cost"),
+                    "actual_cost": metadata.get("actual_cost"),
+                    "currency": metadata.get("currency"),
+                    "quality_score": metadata.get("quality_score"),
+                    "idempotency_key": stable_key,
+                }
+            )
     t_entry["itinerary"] = itinerary
     t_entry["final_response"] = final_response
     t_entry["active_correlation_id"] = None
@@ -2428,8 +2574,20 @@ async def record_llm_usage(
     total_tokens: int,
     latency_ms: float,
     cost_estimate: float | None = None,
+    *,
+    trip_id: str | None = None,
+    attempt_id: str | None = None,
+    event_id: str | None = None,
+    agent_name: str | None = None,
+    task_name: str | None = None,
+    prompt_version: str | None = None,
+    idempotency_key: str | None = None,
 ) -> str:
     usage_id = f"usg_{uuid.uuid4().hex[:12]}"
+    idempotency_key = (
+        idempotency_key
+        or f"{correlation_id}:{agent_name or 'llm'}:{task_name or model}"
+    )
     cost = (
         cost_estimate
         if cost_estimate is not None
@@ -2441,8 +2599,9 @@ async def record_llm_usage(
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "INSERT INTO llm_usage (id, tenant_id, user_id, correlation_id, provider, model, prompt_tokens, completion_tokens, total_tokens, latency_ms, cost_estimate) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);",
+                        "INSERT INTO llm_usage (id, tenant_id, user_id, correlation_id, provider, model, prompt_tokens, completion_tokens, total_tokens, latency_ms, cost_estimate, trip_id, attempt_id, event_id, agent_name, task_name, prompt_version, idempotency_key) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                        "ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING;",
                         (
                             usage_id,
                             tenant_id,
@@ -2455,9 +2614,22 @@ async def record_llm_usage(
                             total_tokens,
                             latency_ms,
                             cost,
+                            trip_id,
+                            attempt_id,
+                            event_id,
+                            agent_name,
+                            task_name,
+                            prompt_version,
+                            idempotency_key,
                         ),
                     )
                 return usage_id
+    for existing_usage in _in_memory_db["llm_usage"]:
+        if (
+            existing_usage.get("tenant_id") == tenant_id
+            and existing_usage.get("idempotency_key") == idempotency_key
+        ):
+            return existing_usage["id"]
     _in_memory_db["llm_usage"].append(
         {
             "id": usage_id,
@@ -2471,6 +2643,13 @@ async def record_llm_usage(
             "total_tokens": total_tokens,
             "latency_ms": latency_ms,
             "cost_estimate": cost,
+            "trip_id": trip_id,
+            "attempt_id": attempt_id,
+            "event_id": event_id,
+            "agent_name": agent_name,
+            "task_name": task_name,
+            "prompt_version": prompt_version,
+            "idempotency_key": idempotency_key,
         }
     )
     return usage_id
@@ -3671,44 +3850,233 @@ async def db_create_user_feedback(fb_dict: dict[str, Any]) -> str:
 
 
 async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
+    """Persist bounded, tenant-scoped provider provenance idempotently."""
     pid = prov_dict.get("provenance_id") or f"prov_{uuid.uuid4().hex[:12]}"
     trip_id = prov_dict["trip_id"]
     tenant_id = prov_dict.get("tenant_id", "default")
-    pname = prov_dict["provider_name"]
-    domain = prov_dict["domain"]
-    status = prov_dict.get("fetch_status", "live")
-    latency = prov_dict.get("latency_ms")
-    payload_hash = prov_dict.get("raw_payload_hash")
-    pool = None
-    try:
-        pool = await init_db_pool()
-    except Exception as exc:  # noqa: BLE001
-        logger.debug(
-            "Database pool unavailable for provider provenance (%s); using in-memory fallback",
-            exc,
-        )
+    idempotency_key = prov_dict.get("idempotency_key")
+    pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "INSERT INTO provider_provenance (provenance_id, trip_id, tenant_id, provider_name, domain, fetch_status, latency_ms, raw_payload_hash) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s);",
+                        """INSERT INTO provider_provenance (
+                            provenance_id, trip_id, tenant_id, provider_name, domain,
+                            fetch_status, latency_ms, raw_payload_hash, fetched_at,
+                            correlation_id, attempt_id, event_id, provider_id, expires_at,
+                            source_url, freshness_seconds, metadata, idempotency_key
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s,
+                                  COALESCE(%s::timestamptz, NOW()), %s, %s, %s, %s,
+                                  %s::timestamptz, %s, %s, %s::jsonb, %s)
+                        ON CONFLICT (tenant_id, idempotency_key)
+                        WHERE idempotency_key IS NOT NULL DO NOTHING;""",
                         (
                             pid,
                             trip_id,
                             tenant_id,
-                            pname,
-                            domain,
-                            status,
-                            latency,
-                            payload_hash,
+                            prov_dict.get("provider_name") or "unknown",
+                            prov_dict.get("domain", "unknown"),
+                            prov_dict.get("fetch_status", "unknown"),
+                            prov_dict.get("latency_ms"),
+                            prov_dict.get("raw_payload_hash"),
+                            prov_dict.get("fetched_at"),
+                            prov_dict.get("correlation_id"),
+                            prov_dict.get("attempt_id"),
+                            prov_dict.get("event_id"),
+                            prov_dict.get("provider_id"),
+                            prov_dict.get("expires_at"),
+                            prov_dict.get("source_url"),
+                            prov_dict.get("freshness_seconds"),
+                            json.dumps(prov_dict.get("metadata") or {}),
+                            idempotency_key,
                         ),
                     )
                 return pid
+    for existing in _in_memory_db["provider_provenance"]:
+        if (
+            idempotency_key
+            and existing.get("tenant_id") == tenant_id
+            and existing.get("idempotency_key") == idempotency_key
+        ):
+            return existing.get("provenance_id", pid)
     prov_dict["provenance_id"] = pid
     _in_memory_db["provider_provenance"].append(prov_dict)
     return pid
+
+
+async def db_record_ai_generation(generation: dict[str, Any]) -> str:
+    """Persist one AI generation execution with workflow and task attribution."""
+    tenant_id = generation["tenant_id"]
+    generation_id = generation.get("generation_id") or f"gen_{uuid.uuid4().hex[:16]}"
+    idempotency_key = generation["idempotency_key"]
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, service_name="synthesis_service") as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        """INSERT INTO ai_generation_records (
+                            generation_id, tenant_id, trip_id, correlation_id, attempt_id,
+                            event_id, agent_name, task_name, provider, model, prompt_version,
+                            status, input_hash, output_hash, structured_output, prompt_tokens,
+                            completion_tokens, total_tokens, latency_ms, cost_estimate,
+                            error_code, idempotency_key, started_at, completed_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                                  %s::jsonb, %s, %s, %s, %s, %s, %s, %s,
+                                  COALESCE(%s::timestamptz, NOW()), %s::timestamptz)
+                        ON CONFLICT (tenant_id, idempotency_key) DO UPDATE SET
+                            status = EXCLUDED.status,
+                            output_hash = COALESCE(EXCLUDED.output_hash, ai_generation_records.output_hash),
+                            structured_output = COALESCE(EXCLUDED.structured_output, ai_generation_records.structured_output),
+                            completed_at = COALESCE(EXCLUDED.completed_at, ai_generation_records.completed_at)
+                        RETURNING generation_id;""",
+                        (
+                            generation_id,
+                            tenant_id,
+                            generation.get("trip_id"),
+                            generation["correlation_id"],
+                            generation.get("attempt_id"),
+                            generation.get("event_id"),
+                            generation.get("agent_name", "unknown"),
+                            generation.get("task_name", "unknown"),
+                            generation.get("provider"),
+                            generation.get("model"),
+                            generation.get("prompt_version"),
+                            generation.get("status", "COMPLETED"),
+                            generation.get("input_hash"),
+                            generation.get("output_hash"),
+                            json.dumps(generation.get("structured_output"))
+                            if generation.get("structured_output") is not None
+                            else None,
+                            int(generation.get("prompt_tokens", 0)),
+                            int(generation.get("completion_tokens", 0)),
+                            int(generation.get("total_tokens", 0)),
+                            generation.get("latency_ms"),
+                            generation.get("cost_estimate"),
+                            generation.get("error_code"),
+                            idempotency_key,
+                            generation.get("started_at"),
+                            generation.get("completed_at"),
+                        ),
+                    )
+                    row = await cur.fetchone()
+                    return row[0]
+    for existing in _in_memory_db["ai_generation_records"]:
+        if (
+            existing.get("tenant_id") == tenant_id
+            and existing.get("idempotency_key") == idempotency_key
+        ):
+            existing.update({k: v for k, v in generation.items() if v is not None})
+            return existing["generation_id"]
+    generation["generation_id"] = generation_id
+    _in_memory_db["ai_generation_records"].append(generation)
+    return generation_id
+
+
+async def db_record_provider_usage(usage: dict[str, Any]) -> str:
+    """Persist provider API usage with stable tenant-scoped idempotency."""
+    tenant_id = usage["tenant_id"]
+    usage_id = usage.get("usage_id") or f"pusg_{uuid.uuid4().hex[:14]}"
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        """INSERT INTO provider_usage (
+                            usage_id, tenant_id, trip_id, correlation_id, attempt_id, event_id,
+                            provider_id, provider_name, domain, operation, outcome, latency_ms,
+                            retry_count, pricing_model, estimated_cost, actual_cost, currency,
+                            quality_score, fetched_at, expires_at, idempotency_key
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                                  %s, %s, %s, %s, %s::timestamptz, %s::timestamptz, %s)
+                        ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;""",
+                        (
+                            usage_id,
+                            tenant_id,
+                            usage.get("trip_id"),
+                            usage.get("correlation_id"),
+                            usage.get("attempt_id"),
+                            usage.get("event_id"),
+                            usage.get("provider_id") or "unknown",
+                            usage.get("provider_name"),
+                            usage.get("domain", "unknown"),
+                            usage.get("operation", "search"),
+                            usage.get("outcome", "unknown"),
+                            usage.get("latency_ms"),
+                            int(usage.get("retry_count", 0)),
+                            usage.get("pricing_model", "unknown"),
+                            usage.get("estimated_cost"),
+                            usage.get("actual_cost"),
+                            usage.get("currency"),
+                            usage.get("quality_score"),
+                            usage.get("fetched_at"),
+                            usage.get("expires_at"),
+                            usage["idempotency_key"],
+                        ),
+                    )
+                    await cur.execute(
+                        "SELECT usage_id FROM provider_usage WHERE tenant_id = %s AND idempotency_key = %s;",
+                        (tenant_id, usage["idempotency_key"]),
+                    )
+                    row = await cur.fetchone()
+                    return row[0] if row else usage_id
+    for existing in _in_memory_db["provider_usage"]:
+        if (
+            existing.get("tenant_id") == tenant_id
+            and existing.get("idempotency_key") == usage["idempotency_key"]
+        ):
+            return existing.get("usage_id", usage_id)
+    usage["usage_id"] = usage_id
+    _in_memory_db["provider_usage"].append(usage)
+    return usage_id
+
+
+async def db_record_provider_quality_observation(observation: dict[str, Any]) -> str:
+    """Persist explainable provider quality components, not only an in-memory aggregate."""
+    tenant_id = observation["tenant_id"]
+    observation_id = observation.get("observation_id") or f"pq_{uuid.uuid4().hex[:14]}"
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        """INSERT INTO provider_quality_observations (
+                            observation_id, tenant_id, trip_id, usage_id, provider_id, domain,
+                            operation, total_score, component_scores, reason_codes, evidence_refs,
+                            schema_version, observed_at, idempotency_key
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb,
+                                  %s::jsonb, %s, COALESCE(%s::timestamptz, NOW()), %s)
+                        ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;""",
+                        (
+                            observation_id,
+                            tenant_id,
+                            observation.get("trip_id"),
+                            observation.get("usage_id"),
+                            observation.get("provider_id") or "unknown",
+                            observation.get("domain", "unknown"),
+                            observation.get("operation", "search"),
+                            float(observation["total_score"]),
+                            json.dumps(observation.get("component_scores") or {}),
+                            json.dumps(observation.get("reason_codes") or []),
+                            json.dumps(observation.get("evidence_refs") or []),
+                            observation.get("schema_version", "1.0"),
+                            observation.get("observed_at"),
+                            observation["idempotency_key"],
+                        ),
+                    )
+                return observation_id
+    for existing in _in_memory_db["provider_quality_observations"]:
+        if (
+            existing.get("tenant_id") == tenant_id
+            and existing.get("idempotency_key") == observation["idempotency_key"]
+        ):
+            return existing.get("observation_id", observation_id)
+    observation["observation_id"] = observation_id
+    _in_memory_db["provider_quality_observations"].append(observation)
+    return observation_id
 
 
 # --- Phase 3.3 Domain Model Extended CRUD & Query Helpers ---

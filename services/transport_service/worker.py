@@ -3,6 +3,7 @@ Ground Transportation Agent Background Worker subscribing to Redis Streams with 
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -172,6 +173,11 @@ async def handle_planning_initiated(
         out_payload = TransportResultPayload(
             correlation_id=correlation_id,
             trip_id=trip_id,
+            attempt_id=(
+                data.get("attempt_id")
+                if isinstance(data, dict)
+                else getattr(data, "attempt_id", None)
+            ),
             user_id=user_id,
             tenant_id=tenant_id,
             user_query=query,
@@ -181,6 +187,23 @@ async def handle_planning_initiated(
             degraded=search_res.degraded,
             cached=search_res.status.value == "CACHED",
             provider_id="transport_provider_facade",
+            provider_metadata={
+                "provider_id": "transport_provider_facade",
+                "status": search_res.status.value,
+                "quality_score": search_res.confidence_score,
+                "fetched_at": search_res.retrieved_at,
+                "warnings": search_res.warnings,
+                "operation": "search",
+            },
+            structured_data=search_res.model_dump(mode="json"),
+            quality_score=search_res.confidence_score,
+            payload_hash=hashlib.sha256(
+                json.dumps(search_res.model_dump(mode="json"), sort_keys=True).encode(
+                    "utf-8"
+                )
+            ).hexdigest(),
+            fetched_at=search_res.retrieved_at,
+            is_estimate=search_res.status.value in {"ESTIMATED", "FALLBACK"},
             domain="transport",
             latency_ms=elapsed_ms,
         )
@@ -217,9 +240,9 @@ async def handle_planning_initiated(
             tenant_id=tenant_id,
             user_query=query,
             success=False,
-            results=json.dumps({"error": str(exc), "routes": []}),
-            source="transport_service",
             degraded=True,
+            source="error",
+            results=json.dumps({"error": str(exc), "routes": []}),
             provider_id="transport_provider_facade",
             domain="transport",
             error=str(exc),

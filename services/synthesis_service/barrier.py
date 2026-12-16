@@ -105,6 +105,7 @@ class BarrierStateMachine:
         preserve_user_edits: bool | None = None,
         expected_version_number: int | None = None,
         requested_domains: str | list[str] | None = None,
+        attempt_id: str | None = None,
     ) -> None:
         """Initialize barrier hash idempotently and register deadline score in ZSET."""
         if not self.redis:
@@ -127,6 +128,8 @@ class BarrierStateMachine:
         }
         if trip_id:
             mapping["trip_id"] = trip_id
+        if attempt_id:
+            mapping["attempt_id"] = attempt_id
         if workflow_mode:
             mapping["workflow_mode"] = workflow_mode
         if target_day is not None:
@@ -158,6 +161,7 @@ class BarrierStateMachine:
         degraded: bool = False,
         *,
         tenant_id: str,
+        provider_metadata: dict[str, Any] | None = None,
     ) -> None:
         """Records agent output into barrier hash."""
         if not self.redis:
@@ -168,6 +172,12 @@ class BarrierStateMachine:
             f"{domain}_source": source,
             f"{domain}_degraded": str(degraded).lower(),
         }
+        if provider_metadata:
+            import json
+
+            mapping[f"{domain}_metadata"] = json.dumps(
+                provider_metadata, separators=(",", ":")
+            )
         await self.redis.hset(barrier_key, mapping=mapping)
         await self.redis.expire(barrier_key, 3600)
 

@@ -95,6 +95,9 @@ class SynthResult(BaseModel):
 
 
 class SynthesisEngine:
+    # Bump whenever the synthesis system/user prompt contract changes.
+    PROMPT_VERSION = "travel-plan-synthesis-v1"
+
     def __init__(
         self,
         chain: ResilientLLMChain | None = None,

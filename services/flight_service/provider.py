@@ -187,6 +187,7 @@ class FlightProvider:
                     )
                     res_dict = json.loads(cached_data)
                     res = ProviderResult(**res_dict)
+                    res.cached = True
                     if res.expires_at:
                         try:
                             exp_dt = datetime.fromisoformat(res.expires_at)

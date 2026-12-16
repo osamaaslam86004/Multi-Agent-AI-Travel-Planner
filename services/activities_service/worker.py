@@ -3,6 +3,7 @@ Activities Agent Background Worker subscribing to Redis Streams with OpenTelemet
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -151,6 +152,11 @@ async def handle_planning_initiated(
         out_payload = ActivityResultPayload(
             correlation_id=correlation_id,
             trip_id=trip_id,
+            attempt_id=(
+                data.get("attempt_id")
+                if isinstance(data, dict)
+                else getattr(data, "attempt_id", None)
+            ),
             user_id=user_id,
             tenant_id=tenant_id,
             user_query=query,
@@ -160,6 +166,23 @@ async def handle_planning_initiated(
             degraded=search_res.degraded,
             cached=search_res.status.value == "CACHED",
             provider_id="activities_provider_facade",
+            provider_metadata={
+                "provider_id": "activities_provider_facade",
+                "status": search_res.status.value,
+                "quality_score": search_res.confidence_score,
+                "fetched_at": search_res.retrieved_at,
+                "warnings": search_res.warnings,
+                "operation": "search",
+            },
+            structured_data=search_res.model_dump(mode="json"),
+            quality_score=search_res.confidence_score,
+            payload_hash=hashlib.sha256(
+                json.dumps(search_res.model_dump(mode="json"), sort_keys=True).encode(
+                    "utf-8"
+                )
+            ).hexdigest(),
+            fetched_at=search_res.retrieved_at,
+            is_estimate=search_res.status.value in {"ESTIMATED", "FALLBACK"},
             domain="activities",
             latency_ms=elapsed_ms,
         )
@@ -196,6 +219,8 @@ async def handle_planning_initiated(
             tenant_id=tenant_id,
             user_query=query,
             success=False,
+            degraded=True,
+            source="error",
             results="Activities search failed.",
             error=str(exc),
         )

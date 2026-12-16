@@ -4,6 +4,7 @@ from typing import Any
 Requirements Agent Background Worker subscribing to Redis Streams with OpenTelemetry tracing (Step 21 & 22).
 """
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -150,6 +151,7 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
             result_event = RequirementsResultPayload(
                 correlation_id=correlation_id,
                 trip_id=trip_id,
+                attempt_id=getattr(planning_payload, "attempt_id", None),
                 user_id=planning_payload.user_id,
                 tenant_id=tenant_id,
                 user_query=planning_payload.user_query,
@@ -159,6 +161,22 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
                 degraded=payload.degraded,
                 cached=payload.cached,
                 provider_id=payload.provider_id,
+                provider_metadata={
+                    "provider_id": payload.provider_id,
+                    "status": payload.status.value,
+                    "quality_score": getattr(payload, "confidence_score", None),
+                    "fetched_at": payload.retrieved_at,
+                    "warnings": payload.conflict_warnings,
+                    "operation": "requirements_research",
+                    "official_source_preferred": True,
+                },
+                structured_data=payload.model_dump(mode="json"),
+                quality_score=getattr(payload, "confidence_score", 0.7),
+                payload_hash=hashlib.sha256(
+                    json.dumps(payload.model_dump(mode="json"), sort_keys=True).encode(
+                        "utf-8"
+                    )
+                ).hexdigest(),
                 domain="requirements",
                 fetched_at=payload.retrieved_at,
                 is_stale=False,

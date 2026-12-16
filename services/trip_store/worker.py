@@ -172,6 +172,7 @@ async def handle_synthesis_completed(event: CloudEvent[Any]) -> None:
         expected_version_number=expected_version_number,
         gen_items=itinerary_items,
         gen_budgets=budget_entries,
+        provider_results_metadata=data.get("provider_results_metadata") or {},
     )
     if event.id:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)

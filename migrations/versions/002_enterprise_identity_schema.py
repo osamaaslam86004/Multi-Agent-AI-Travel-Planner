@@ -1,5 +1,5 @@
-"""Phase 2 Identity and Auth Schema Migration
-Revision ID: 001_phase2_identity
+"""Consolidated Phase 2 enterprise identity schema (fresh database baseline).
+Revision ID: 002_enterprise_identity_schema
 Revises: None
 Create Date: 2026-11-24 00:00:00.000000
 """
@@ -8,7 +8,7 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "001_phase2_identity"
+revision: str = "002_enterprise_identity_schema"
 down_revision: str | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

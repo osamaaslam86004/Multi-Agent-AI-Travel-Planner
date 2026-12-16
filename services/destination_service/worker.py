@@ -3,6 +3,7 @@ Destination Agent Background Worker subscribing to Redis Streams with OpenTeleme
 """
 
 import asyncio
+import hashlib
 import logging
 import os
 import signal
@@ -157,6 +158,11 @@ async def handle_planning_initiated(
         out_payload = DestinationResultPayload(
             correlation_id=correlation_id,
             trip_id=trip_id,
+            attempt_id=(
+                data.get("attempt_id")
+                if isinstance(data, dict)
+                else getattr(data, "attempt_id", None)
+            ),
             user_id=user_id,
             tenant_id=tenant_id,
             user_query=query,
@@ -166,6 +172,10 @@ async def handle_planning_initiated(
             degraded=prov_res.degraded,
             cached=getattr(prov_res, "cached", False),
             provider_id=prov_res.provider_id,
+            provider_metadata=prov_res.model_dump(mode="json", exclude={"raw_payload"}),
+            structured_data=prov_res.structured_data,
+            quality_score=prov_res.quality_score,
+            payload_hash=hashlib.sha256(prov_res.text.encode("utf-8")).hexdigest(),
             domain="destination",
             fetched_at=prov_res.fetched_at,
             expires_at=prov_res.expires_at,

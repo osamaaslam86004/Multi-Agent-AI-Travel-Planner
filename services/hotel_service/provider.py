@@ -187,6 +187,7 @@ class HotelProvider:
                         tenant_id,
                     )
                     res = ProviderResult(**json.loads(cached_data))
+                    res.cached = True
                     if res.expires_at:
                         try:
                             if datetime.now(UTC) > datetime.fromisoformat(
