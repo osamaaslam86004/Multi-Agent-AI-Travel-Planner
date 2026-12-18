@@ -5,6 +5,12 @@ implemented outside this persistence package. Existing import paths remain stabl
 
 from __future__ import annotations
 
+from services.shared.exceptions import (
+    AuthorizationError,
+    NotFoundError,
+    TripStateConflictError,
+)
+
 from .db_repositories import connections as _connections
 from .db_repositories.ai_telemetry import (
     db_record_ai_generation,
@@ -190,7 +196,10 @@ def __getattr__(name: str):
 
 __all__ = [
     "ALLOWED_TRIP_TRANSITIONS",
+    "AuthorizationError",
     "DatabasePoolExhaustedError",
+    "NotFoundError",
+    "TripStateConflictError",
     "_get_db_settings",
     "_init_primary_pool_unlocked",
     "_is_replica_lag_acceptable",

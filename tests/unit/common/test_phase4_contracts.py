@@ -1,22 +1,29 @@
 """Non-HA regression tests for Phase 4 trip lifecycle, event idempotency,
 cancellation fencing, workflow recovery, and DLQ replay contracts.
 """
+
 import json
 import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
+
 try:
     import pytest
 except ImportError:
+
     class _PytestMock:
         def fixture(self, *args, **kwargs):
             def decorator(func):
                 return func
+
             return decorator
+
         def mark(self, *args, **kwargs):
             class _Mark:
                 asyncio = staticmethod(lambda f: f)
+
             return _Mark()
+
     pytest = _PytestMock()
 from services.common import db
 from services.common.schemas import CloudEvent
@@ -25,30 +32,38 @@ from services.synthesis_service import worker as synthesis_worker
 from services.synthesis_service.barrier import BarrierStateMachine
 from services.trip_store import recovery as trip_recovery
 from services.trip_store import worker as trip_store_worker
+
 try:
     from tools import dlq_replay
 except (ImportError, AttributeError):
     import importlib.util
     import os
+
     root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../"))
     spec = importlib.util.spec_from_file_location(
         "dlq_replay", os.path.join(root_dir, "tools/dlq_replay.py")
     )
     dlq_replay = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(dlq_replay)
+
+
 class FakeRedisBarrier:
     """Minimal in-memory Redis mock supporting hash + zset + Lua eval for BarrierStateMachine."""
+
     def __init__(self):
         self.hashes: dict[str, dict[str, str]] = {}
         self.zsets: dict[str, dict[str, float]] = {}
+
     async def hget(self, key: str, field: str):
         return self.hashes.get(key, {}).get(field)
+
     async def hsetnx(self, key: str, field: str, value: str) -> int:
         h = self.hashes.setdefault(key, {})
         if field in h:
             return 0
         h[field] = value
         return 1
+
     async def hset(
         self,
         key: str,
@@ -62,19 +77,25 @@ class FakeRedisBarrier:
                 h[k] = str(v)
         elif field is not None:
             h[field] = str(value)
+
     async def hgetall(self, key: str) -> dict[str, str]:
         return dict(self.hashes.get(key, {}))
+
     async def expire(self, key: str, ttl: int) -> bool:
         return True
+
     async def zadd(self, key: str, mapping: dict[str, float]) -> int:
         z = self.zsets.setdefault(key, {})
         z.update(mapping)
         return len(mapping)
+
     async def zrem(self, key: str, member: str) -> int:
         z = self.zsets.get(key, {})
         return 1 if z.pop(member, None) is not None else 0
+
     async def zrangebyscore(self, key: str, min: float, max: float) -> list[str]:
         return [m for m, s in self.zsets.get(key, {}).items() if min <= s <= max]
+
     async def eval(self, script: str, numkeys: int, *args):
         barrier_key, deadline_zset = args[0], args[1]
         if "CANCELLED" in script and "ZREM" in script:
@@ -102,15 +123,19 @@ class FakeRedisBarrier:
             h["synthesis_started_at"] = now_str
             return 1
         return 0
+
+
 class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         db._in_memory_db["trips"].clear()
         db._in_memory_db["outbox"].clear()
         db._in_memory_db["trip_events"].clear()
+
     async def asyncTearDown(self):
         db._in_memory_db["trips"].clear()
         db._in_memory_db["outbox"].clear()
         db._in_memory_db["trip_events"].clear()
+
     async def test_durable_draft_transitions_archive_restore_and_conflicts(self):
         with patch.object(db, "init_db_pool", AsyncMock(return_value=None)):
             draft = await db.db_create_draft_trip(
@@ -168,6 +193,7 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(archived["status"], "ARCHIVED")
             restored = await db.db_restore_trip("tenant_a", trip_id, "usr_1")
             self.assertEqual(restored["status"], "COMPLETED")
+
     async def test_duplicate_planning_request_deduplicated_by_idempotency_key(self):
         mock_cur = AsyncMock()
         mock_cur.fetchone = AsyncMock(
@@ -186,17 +212,24 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         mock_conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
         mock_conn.cursor.return_value.__aenter__ = AsyncMock(return_value=mock_cur)
         mock_conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
+
         @asynccontextmanager
         async def _fake_tenant_conn(tenant_id, **kwargs):
             yield mock_conn
+
         from services.common.db_repositories import connections as db_connections
         from services.common.db_repositories import trip_lifecycle as db_trip_lifecycle
+
         with (
             patch.object(db, "init_db_pool", AsyncMock(return_value=object())),
             patch.object(db, "get_tenant_conn", _fake_tenant_conn),
-            patch.object(db_connections, "init_db_pool", AsyncMock(return_value=object())),
+            patch.object(
+                db_connections, "init_db_pool", AsyncMock(return_value=object())
+            ),
             patch.object(db_connections, "get_tenant_conn", _fake_tenant_conn),
-            patch.object(db_trip_lifecycle, "init_db_pool", AsyncMock(return_value=object())),
+            patch.object(
+                db_trip_lifecycle, "init_db_pool", AsyncMock(return_value=object())
+            ),
             patch.object(db_trip_lifecycle, "get_tenant_conn", _fake_tenant_conn),
         ):
             res = await db.db_start_trip_planning(
@@ -208,6 +241,7 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["attempt_id"], "att_existing")
         self.assertEqual(res["correlation_id"], "cor_existing")
         self.assertEqual(res["status"], "PLANNING")
+
     async def test_barrier_init_idempotent_and_trip_store_skips_duplicate_event(self):
         r = FakeRedisBarrier()
         bm = BarrierStateMachine(r)
@@ -243,6 +277,7 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         ):
             await trip_store_worker.handle_synthesis_completed(evt)
             mock_upsert.assert_not_called()
+
     async def test_cancellation_fencing_across_barrier_and_workers(self):
         r = FakeRedisBarrier()
         bm = BarrierStateMachine(r)
@@ -362,6 +397,7 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         ):
             await synthesis_worker.execute_synthesis("cor_cancel", tenant_id="tenant_a")
             mock_synth.assert_not_called()
+
     async def test_reconcile_stale_workflows_redispatch_cancel_and_exhaustion(self):
         rows = [
             (
@@ -426,9 +462,11 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         mock_conn = MagicMock()
         mock_conn.cursor.return_value.__aenter__ = AsyncMock(return_value=mock_cur)
         mock_conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
+
         @asynccontextmanager
         async def _fake_admin_conn(**kwargs):
             yield mock_conn
+
         fake_redis = MagicMock()
         fake_redis.hget = AsyncMock(return_value=None)
         fake_redis.hgetall = AsyncMock(return_value={"hotel_results": "ok"})
@@ -453,6 +491,7 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
             self.assertIn("PARTIAL", statuses)
             reclaimed = await trip_recovery.recover_pending_stream_entries()
             self.assertEqual(reclaimed, len(trip_recovery.STREAMS_AND_GROUPS))
+
     async def test_dlq_replay_eligibility_and_max_replay_cap(self):
         cap_msg = {
             "original_stream": "stream:travel:planning:initiated",
