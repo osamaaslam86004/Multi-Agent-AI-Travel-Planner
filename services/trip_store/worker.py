@@ -26,12 +26,13 @@ from services.common.telemetry import (
     set_log_context,
     setup_telemetry,
 )
+from services.contracts.streams import SYNTHESIS_COMPLETED
 from services.core.config import get_settings
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.trip_store_worker")
 REDIS_URL = get_settings().redis.url
-STREAM_IN = "stream:travel:synthesis:completed"
+STREAM_IN = SYNTHESIS_COMPLETED
 CONSUMER_GROUP = "cg-trip-store"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"trip-store-{HOSTNAME}-{os.getpid()}"
@@ -173,6 +174,7 @@ async def handle_synthesis_completed(event: CloudEvent[Any]) -> None:
         gen_items=itinerary_items,
         gen_budgets=budget_entries,
         provider_results_metadata=data.get("provider_results_metadata") or {},
+        attempt_id=data.get("attempt_id"),
     )
     if event.id:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)

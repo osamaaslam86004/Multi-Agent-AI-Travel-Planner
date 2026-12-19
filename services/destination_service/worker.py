@@ -37,14 +37,15 @@ from services.common.telemetry import (
     set_log_context,
     setup_telemetry,
 )
+from services.contracts.streams import DESTINATIONS_COMPLETED, PLANNING_INITIATED
 from services.core.config import get_settings
 from services.destination_service.provider import DestinationProvider
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.destination_worker")
 REDIS_URL = get_settings().redis.url
-STREAM_IN = "stream:travel:planning:initiated"
-STREAM_OUT = "stream:travel:destinations:completed"
+STREAM_IN = PLANNING_INITIATED
+STREAM_OUT = DESTINATIONS_COMPLETED
 CONSUMER_GROUP = "cg-destination-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"destination-worker-{HOSTNAME}-{os.getpid()}"
@@ -146,14 +147,16 @@ async def handle_planning_initiated(
         tenant_id=tenant_id,
         correlation_id=correlation_id,
         domain="destination",
-        status="PROCESSING",
+        status="RUNNING",
     )
     target_dest = destination or query or "Global Destination"
     start_time = asyncio.get_event_loop().time()
     try:
-        prov_res = await provider.research_destination(
-            destination=target_dest, tenant_id=tenant_id
-        )
+        domain_timeout = get_settings().workflow.timeout_for("destination")
+        async with asyncio.timeout(domain_timeout):
+            prov_res = await provider.research_destination(
+                destination=target_dest, tenant_id=tenant_id
+            )
         elapsed_ms = (asyncio.get_event_loop().time() - start_time) * 1000.0
         out_payload = DestinationResultPayload(
             correlation_id=correlation_id,
@@ -190,6 +193,12 @@ async def handle_planning_initiated(
             data=out_payload,
             traceparent=getattr(event, "traceparent", None),
         )
+        if await db_is_workflow_cancelled(
+            tenant_id, correlation_id
+        ) or not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
+            if event.id:
+                await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+            return
         await event_bus.publish(STREAM_OUT, out_event)
         await db_update_domain_attempt_state(
             tenant_id=tenant_id,
@@ -216,6 +225,12 @@ async def handle_planning_initiated(
             subject=correlation_id,
             data=err_payload,
         )
+        if await db_is_workflow_cancelled(
+            tenant_id, correlation_id
+        ) or not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
+            if event.id:
+                await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
+            return
         await event_bus.publish(STREAM_OUT, out_event)
         await db_update_domain_attempt_state(
             tenant_id=tenant_id,

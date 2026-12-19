@@ -199,7 +199,7 @@ class SelectionEngine:
             # Pinning weight: 0 if pinned, 1 otherwise
             is_pinned_val = 0 if (active_pinned_id and p_id == active_pinned_id) else 1
             # Priority weight from policy (higher float -> earlier in sort -> negative for ascending sort)
-            p_weight = -policy.custom_priority_weights.get(p_id, 100.0)
+            p_weight = -policy.custom_priority_weights.get(p_id, adp.priority)
             if policy.strategy == SelectionStrategy.LATENCY_FIRST:
                 return (is_pinned_val, lat, h_weight, p_weight, p_id)
             return (is_pinned_val, p_weight, h_weight, lat, p_id)

@@ -178,7 +178,9 @@ async def db_create_trip_version(
                         "estimated_cost": float(r[11] or 0.0),
                         "currency": r[12] or "USD",
                         "booking_reference": r[13],
-                        "metadata": r[14] or {},
+                        "metadata": json.loads(r[14])
+                        if isinstance(r[14], str)
+                        else (r[14] or {}),
                     }
                     for r in await cur.fetchall()
                 ]
@@ -207,7 +209,10 @@ async def db_create_trip_version(
                 provenance = []
                 await cur.execute(
                     """
-                    SELECT provenance_id, provider_name, domain, fetch_status, raw_payload_hash, latency_ms, fetched_at
+                    SELECT provenance_id, provider_name, domain, fetch_status,
+                           raw_payload_hash, latency_ms, fetched_at, correlation_id,
+                           attempt_id, event_id, provider_id, expires_at, source_url,
+                           freshness_seconds, metadata
                     FROM provider_provenance
                     WHERE trip_id = %s AND tenant_id = %s
                     ORDER BY fetched_at;
@@ -223,6 +228,16 @@ async def db_create_trip_version(
                         "raw_payload_hash": r[4],
                         "latency_ms": float(r[5] or 0.0),
                         "fetched_at": str(r[6]) if r[6] else None,
+                        "correlation_id": r[7],
+                        "attempt_id": r[8],
+                        "event_id": r[9],
+                        "provider_id": r[10],
+                        "expires_at": str(r[11]) if r[11] else None,
+                        "source_url": r[12],
+                        "freshness_seconds": r[13],
+                        "metadata": json.loads(r[14])
+                        if isinstance(r[14], str)
+                        else (r[14] or {}),
                     }
                     for r in await cur.fetchall()
                 ]
@@ -761,7 +776,13 @@ async def db_get_trip_detail(
                         )
                     # 4. Provider provenance
                     await cur.execute(
-                        "SELECT provenance_id, provider_name, domain, fetch_status, latency_ms, fetched_at FROM provider_provenance WHERE trip_id = %s AND tenant_id = %s ORDER BY fetched_at DESC;",
+                        """SELECT provenance_id, provider_name, domain, fetch_status,
+                                  latency_ms, fetched_at, correlation_id, attempt_id,
+                                  event_id, provider_id, expires_at, source_url,
+                                  freshness_seconds, raw_payload_hash, metadata
+                           FROM provider_provenance
+                           WHERE trip_id = %s AND tenant_id = %s
+                           ORDER BY fetched_at DESC;""",
                         (canonical_trip_id, tenant_id),
                     )
                     p_rows = await cur.fetchall()
@@ -774,6 +795,17 @@ async def db_get_trip_detail(
                                 "fetch_status": r[3],
                                 "latency_ms": r[4],
                                 "fetched_at": str(r[5]) if r[5] else None,
+                                "correlation_id": r[6],
+                                "attempt_id": r[7],
+                                "event_id": r[8],
+                                "provider_id": r[9],
+                                "expires_at": str(r[10]) if r[10] else None,
+                                "source_url": r[11],
+                                "freshness_seconds": r[12],
+                                "raw_payload_hash": r[13],
+                                "metadata": json.loads(r[14])
+                                if isinstance(r[14], str)
+                                else (r[14] or {}),
                             }
                         )
                     # 5. Version number
@@ -824,6 +856,7 @@ async def db_get_version_diff(
     target_trip = target_snap.get("trip", {})
     target_items = target_snap.get("itinerary_items", [])
     target_budgets = target_snap.get("budget_entries", [])
+    target_provenance = target_snap.get("provider_provenance", [])
     if against == "current":
         current_detail = await db_get_trip_detail(
             trip_id, tenant_id=tenant_id, replica=replica
@@ -841,9 +874,11 @@ async def db_get_version_diff(
                 else None,
                 "currency": current_detail.get("currency", "USD"),
                 "status": current_detail.get("status"),
+                "metadata": current_detail.get("metadata", {}),
             },
             "itinerary_items": current_detail.get("itinerary_items", []),
             "budget_entries": current_detail.get("budget_entries", []),
+            "provider_provenance": current_detail.get("provider_provenance", []),
         }
         from_version = current_detail.get("current_version_number", 0)
         to_version = version_number
@@ -863,6 +898,7 @@ async def db_get_version_diff(
     against_trip = against_snap.get("trip", {})
     against_items = against_snap.get("itinerary_items", [])
     against_budgets = against_snap.get("budget_entries", [])
+    against_provenance = against_snap.get("provider_provenance", [])
     # 1. Metadata diffs
     meta_diff_list = []
     meta_diff_dict = {}
@@ -874,6 +910,7 @@ async def db_get_version_diff(
         "end_date",
         "currency",
         "status",
+        "metadata",
     ]
     for k in meta_keys:
         before_val = against_trip.get(k)
@@ -949,6 +986,32 @@ async def db_get_version_diff(
             a_b = against_budget_map[cat]
             if t_b != a_b:
                 updated_budgets.append({"before": a_b, "after": t_b})
+    target_provenance_map = {
+        item.get("provenance_id"): item
+        for item in target_provenance
+        if isinstance(item, dict) and item.get("provenance_id")
+    }
+    against_provenance_map = {
+        item.get("provenance_id"): item
+        for item in against_provenance
+        if isinstance(item, dict) and item.get("provenance_id")
+    }
+    added_provenance = [
+        item
+        for provenance_id, item in target_provenance_map.items()
+        if provenance_id not in against_provenance_map
+    ]
+    removed_provenance = [
+        item
+        for provenance_id, item in against_provenance_map.items()
+        if provenance_id not in target_provenance_map
+    ]
+    updated_provenance = [
+        {"before": against_provenance_map[provenance_id], "after": item}
+        for provenance_id, item in target_provenance_map.items()
+        if provenance_id in against_provenance_map
+        and item != against_provenance_map[provenance_id]
+    ]
     return {
         "trip_id": trip_id,
         "version_number": version_number,
@@ -968,6 +1031,11 @@ async def db_get_version_diff(
                 "added": added_budgets,
                 "removed": removed_budgets,
                 "updated": updated_budgets,
+            },
+            "provider_provenance": {
+                "added": added_provenance,
+                "removed": removed_provenance,
+                "updated": updated_provenance,
             },
         },
         "added_items": added_items,

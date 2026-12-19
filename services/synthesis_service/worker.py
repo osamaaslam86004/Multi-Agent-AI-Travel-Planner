@@ -49,6 +49,16 @@ from services.common.telemetry import (
     set_log_context,
     setup_telemetry,
 )
+from services.contracts.streams import (
+    ACTIVITIES_COMPLETED,
+    DESTINATIONS_COMPLETED,
+    FLIGHTS_COMPLETED,
+    HOTELS_COMPLETED,
+    REQUIREMENTS_COMPLETED,
+    SYNTHESIS_COMPLETED,
+    TRANSPORT_COMPLETED,
+    WEATHER_COMPLETED,
+)
 from services.core.config import get_settings
 from services.synthesis_service.barrier import BarrierStateMachine
 from services.synthesis_service.synthesizer import (
@@ -60,14 +70,14 @@ from services.synthesis_service.synthesizer import (
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.synthesis_worker")
 REDIS_URL = get_settings().redis.url
-STREAM_FLIGHTS = "stream:travel:flights:completed"
-STREAM_HOTELS = "stream:travel:hotels:completed"
-STREAM_WEATHER = "stream:travel:weather:completed"
-STREAM_DESTINATIONS = "stream:travel:destinations:completed"
-STREAM_ACTIVITIES = "stream:travel:activities:completed"
-STREAM_TRANSPORT = "stream:travel:transport:completed"
-STREAM_REQUIREMENTS = "stream:travel:requirements:completed"
-STREAM_OUT = "stream:travel:synthesis:completed"
+STREAM_FLIGHTS = FLIGHTS_COMPLETED
+STREAM_HOTELS = HOTELS_COMPLETED
+STREAM_WEATHER = WEATHER_COMPLETED
+STREAM_DESTINATIONS = DESTINATIONS_COMPLETED
+STREAM_ACTIVITIES = ACTIVITIES_COMPLETED
+STREAM_TRANSPORT = TRANSPORT_COMPLETED
+STREAM_REQUIREMENTS = REQUIREMENTS_COMPLETED
+STREAM_OUT = SYNTHESIS_COMPLETED
 CONSUMER_GROUP = "cg-synthesis-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"synthesis-worker-{HOSTNAME}-{os.getpid()}"
@@ -247,6 +257,7 @@ async def execute_synthesis(
                     transport_results=clean_trans,
                     requirements_results=clean_req,
                     tenant_id=tenant_id,
+                    provider_metadata=provider_results_metadata,
                 )
         workflow_mode = data.get("workflow_mode") or data.get("mode") or "full"
         target_day = (
@@ -273,6 +284,7 @@ async def execute_synthesis(
             user_id=user_id,
             tenant_id=tenant_id,
             trip_id=trip_id,
+            attempt_id=attempt_id,
             user_query=clean_query,
             flight_results=clean_flights,
             hotel_results=clean_hotels,
@@ -530,11 +542,14 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
             else None,
         )
         quality_evaluation = ProviderQualityEvaluator.evaluate(provider_result, domain)
+        reported_status = str(provider_meta.get("status") or "").upper()
         domain_degraded = (
             bool(data.get("degraded", False))
             or provider_failed
             or provider_result.is_stale
             or provider_result.is_estimate
+            or reported_status
+            in {"FALLBACK", "STALE", "ESTIMATED", "UNAVAILABLE", "ERROR"}
         )
         provider_metadata = {
             **provider_meta,
@@ -550,8 +565,7 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
                 if provider_result.is_estimate
                 else "FALLBACK"
                 if bool(data.get("degraded", False))
-                else provider_meta.get("status")
-                or ("CACHED" if data.get("cached") else "LIVE")
+                else reported_status or ("CACHED" if data.get("cached") else "LIVE")
             ),
             "degraded": domain_degraded,
             "fetched_at": data.get("fetched_at") or provider_meta.get("fetched_at"),

@@ -23,6 +23,7 @@ from services.common.db import (
     init_db_pool,
 )
 from services.common.event_bus import EventBus
+from services.common.providers.contracts import ProviderContext
 from services.common.schemas import CloudEvent, FlightResultPayload
 from services.common.telemetry import (
     configure_structured_logging,
@@ -31,6 +32,7 @@ from services.common.telemetry import (
     set_log_context,
     setup_telemetry,
 )
+from services.contracts.streams import FLIGHTS_COMPLETED, PLANNING_INITIATED
 from services.core.config import get_settings
 from services.flight_service.provider import FlightProvider
 
@@ -38,8 +40,8 @@ setup_telemetry(service_name="flight-service")
 configure_structured_logging(service_name="flight-service")
 logger = logging.getLogger("travelbrain.flight_worker")
 tracer = get_tracer("travelbrain.flight_worker")
-STREAM_IN = "stream:travel:planning:initiated"
-STREAM_OUT = "stream:travel:flights:completed"
+STREAM_IN = PLANNING_INITIATED
+STREAM_OUT = FLIGHTS_COMPLETED
 CONSUMER_GROUP = "cg-flight-service"
 CONSUMER_NAME = f"flight-worker-{os.getpid()}"
 provider = FlightProvider()
@@ -183,7 +185,7 @@ async def handle_planning_initiated(
     )
     carrier = {"traceparent": event.traceparent} if event.traceparent else {}
     otel_ctx = extract_otel_context(carrier)
-    domain_timeout = get_settings().workflow.domain_timeout_seconds
+    domain_timeout = get_settings().workflow.timeout_for("flight")
     with tracer.start_as_current_span("flight_worker.search", context=otel_ctx):
         await event_bus.publish_progress(
             correlation_id,
@@ -192,12 +194,28 @@ async def handle_planning_initiated(
         )
         try:
             async with asyncio.timeout(domain_timeout):
+                attempt_id = (
+                    data.get("attempt_id")
+                    if isinstance(data, dict)
+                    else getattr(data, "attempt_id", None)
+                )
+                provider_context = ProviderContext(
+                    tenant_id=tenant_id,
+                    trip_id=trip_id,
+                    correlation_id=correlation_id,
+                    attempt_id=attempt_id,
+                    event_id=event.id,
+                    user_id=user_id,
+                    traceparent=event.traceparent,
+                    deadline_seconds=domain_timeout,
+                )
                 provider_res = await provider.search_flights(
                     query=query or "flight",
                     departure_city=departure_city,
                     destination=destination,
                     dates=dates,
                     tenant_id=tenant_id,
+                    context=provider_context,
                 )
             out_event = CloudEvent[FlightResultPayload](
                 id=f"{event.id or correlation_id}:flight",

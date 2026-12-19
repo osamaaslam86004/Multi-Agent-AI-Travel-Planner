@@ -273,6 +273,12 @@ class ProviderExecutionEngine:
                         diagnostics=diagnostics,
                     )
                     res.latency_ms = round(call_latency, 2)
+                    res.adapter_version = target_adapter.adapter_version
+                    res.retry_count = max(0, len(attempts_history) - 1)
+                    res.provider_attempts = [
+                        record.model_dump(mode="json")
+                        for record in attempts_history[-8:]
+                    ]
                     if res.structured_data is None:
                         res.structured_data = {}
                     res.structured_data["execution_report"] = report.model_dump()
@@ -331,7 +337,8 @@ class ProviderExecutionEngine:
             if remaining_deadline > 0.05:
                 logger.info("Executing fallback function for domain '%s'", domain)
                 fallback_kwargs = dict(kwargs)
-                fallback_kwargs.pop("tenant_id", None)
+                for reserved_key in ("query", "destination", "dates", "tenant_id"):
+                    fallback_kwargs.pop(reserved_key, None)
                 try:
                     async with asyncio.timeout(remaining_deadline):
                         fb_res: ProviderResult = await fallback_func(
@@ -343,6 +350,12 @@ class ProviderExecutionEngine:
                         )
                     fb_res.degraded = True
                     fb_res.is_estimate = True
+                    fb_res.status = "FALLBACK"
+                    fb_res.retry_count = len(attempts_history)
+                    fb_res.provider_attempts = [
+                        record.model_dump(mode="json")
+                        for record in attempts_history[-8:]
+                    ]
                     if fb_res.structured_data is None:
                         fb_res.structured_data = {}
                     fb_res.structured_data["execution_report"] = report.model_dump()

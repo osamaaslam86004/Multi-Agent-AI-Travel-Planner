@@ -39,6 +39,11 @@ class BaseProviderAdapter(ABC):
         """Version of this adapter implementation."""
         return "1.0.0"
 
+    @property
+    def priority(self) -> float:
+        """Default provider priority; tenant policy may override this value."""
+        return 100.0
+
     @abstractmethod
     def get_capabilities(self) -> dict[str, CapabilityMetadata]:
         """Returns map of capability_id -> CapabilityMetadata for this adapter (Step 1)."""

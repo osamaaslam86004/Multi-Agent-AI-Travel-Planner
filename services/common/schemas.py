@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 T = TypeVar("T")
 
@@ -36,6 +36,20 @@ class ProviderResult(BaseModel):
     degraded: bool = False
     cached: bool = False
     schema_version: str = "1.0"
+    status: (
+        Literal[
+            "LIVE", "CACHED", "ESTIMATED", "FALLBACK", "STALE", "UNAVAILABLE", "ERROR"
+        ]
+        | None
+    ) = None
+    adapter_version: str | None = None
+    freshness_seconds: int | None = None
+    retry_count: int = 0
+    estimated_cost: float | None = None
+    currency: str | None = None
+    source_url: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    provider_attempts: list[dict[str, Any]] = Field(default_factory=list)
     domain: str | None = None
     provider_id: str | None = None
     provider_name: str | None = None
@@ -48,6 +62,26 @@ class ProviderResult(BaseModel):
     error: str | None = None
     structured_data: dict[str, Any] | None = None
     raw_payload: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def derive_status(self) -> "ProviderResult":
+        if self.status is not None:
+            return self
+        if self.error:
+            self.status = (
+                "UNAVAILABLE" if "unavailable" in self.error.lower() else "ERROR"
+            )
+        elif self.is_stale:
+            self.status = "STALE"
+        elif self.cached:
+            self.status = "CACHED"
+        elif self.is_estimate:
+            self.status = "ESTIMATED"
+        elif self.degraded:
+            self.status = "FALLBACK"
+        else:
+            self.status = "LIVE"
+        return self
 
 
 class PlanningInitiatedPayload(BaseModel):
@@ -184,6 +218,7 @@ class SynthesisCompletedPayload(BaseModel):
     conflict_warnings: list[str] = Field(default_factory=list)
     workflow_mode: str = "full"
     trip_id: str | None = None
+    attempt_id: str | None = None
     mode: str = "full"
     expected_version_number: int | None = None
     itinerary_items: list[dict[str, Any]] = Field(default_factory=list)

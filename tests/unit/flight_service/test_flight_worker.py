@@ -55,13 +55,14 @@ class TestFlightWorker(unittest.IsolatedAsyncioTestCase):
             patch.object(flight_worker.event_bus, "publish_progress", AsyncMock()),
         ):
             await flight_worker.handle_planning_initiated(evt)
-            mock_search.assert_awaited_once_with(
-                query="Flight from SFO to JFK",
-                departure_city=None,
-                destination="JFK",
-                dates="2026-12-15",
-                tenant_id="tenant_a",
+            mock_search.assert_awaited_once()
+            provider_call = mock_search.await_args.kwargs
+            self.assertEqual(provider_call["tenant_id"], "tenant_a")
+            self.assertEqual(provider_call["context"].trip_id, evt.data["trip_id"])
+            self.assertEqual(
+                provider_call["context"].correlation_id, evt.data["correlation_id"]
             )
+            self.assertEqual(provider_call["context"].event_id, evt.id)
             mock_pub.assert_awaited_once()
             stream, out_event = mock_pub.call_args.args
             self.assertEqual(stream, flight_worker.STREAM_OUT)

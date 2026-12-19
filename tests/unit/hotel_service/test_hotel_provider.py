@@ -5,8 +5,11 @@ Unit tests for Hotel Provider 3-Tier failover and registry integration.
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from services.common.providers.policy import (
+    TenantProviderPolicy,
+    global_policy_manager,
+)
 from services.common.providers.registry import global_provider_registry
-from services.common.schemas import ProviderResult
 from services.hotel_service.provider import HotelProvider
 
 
@@ -25,17 +28,16 @@ class TestHotelProvider(unittest.IsolatedAsyncioTestCase):
 
     async def test_tier1_tavily_mcp_success_and_tenant_cache_isolation(self):
         provider = HotelProvider()
-        tavily_adapter = global_provider_registry.select_adapter(
-            "hotel", "hotel.recommendations"
+        global_policy_manager.register_policy(
+            TenantProviderPolicy(
+                tenant_id="tenant_a",
+                custom_priority_weights={"tavily_mcp": 100, "duckduckgo_mcp": 50},
+            )
         )
         with patch.object(
-            tavily_adapter,
-            "execute",
-            AsyncMock(
-                return_value=ProviderResult(
-                    text="Grand Hotel Tokyo", source="tavily_mcp", degraded=False
-                )
-            ),
+            provider,
+            "_fetch_tavily_hotels",
+            AsyncMock(return_value="Grand Hotel Tokyo"),
         ):
             res = await provider.search_hotels(
                 query="Hotels in Tokyo", destination="Tokyo", tenant_id="tenant_a"
@@ -45,28 +47,22 @@ class TestHotelProvider(unittest.IsolatedAsyncioTestCase):
 
     async def test_tier1_tavily_failover_to_tier2_duckduckgo_mcp(self):
         provider = HotelProvider()
-        tavily_adapter = global_provider_registry.select_adapter(
-            "hotel", "hotel.recommendations"
-        )
-        ddg_adapter = global_provider_registry.select_adapter(
-            "hotel", "hotel.fallback_search"
+        global_policy_manager.register_policy(
+            TenantProviderPolicy(
+                tenant_id="default",
+                custom_priority_weights={"tavily_mcp": 100, "duckduckgo_mcp": 50},
+            )
         )
         with (
             patch.object(
-                tavily_adapter,
-                "execute",
+                provider,
+                "_fetch_tavily_hotels",
                 AsyncMock(side_effect=RuntimeError("Tavily down")),
             ),
             patch.object(
-                ddg_adapter,
-                "execute",
-                AsyncMock(
-                    return_value=ProviderResult(
-                        text="DDG Hotel Results",
-                        source="duckduckgo_mcp",
-                        degraded=False,
-                    )
-                ),
+                provider,
+                "_fetch_duckduckgo_mcp",
+                AsyncMock(return_value="DDG Hotel Results"),
             ),
         ):
             res = await provider.search_hotels(
@@ -77,20 +73,22 @@ class TestHotelProvider(unittest.IsolatedAsyncioTestCase):
 
     async def test_tier1_and_tier2_failure_falls_back_to_tier3_hardcoded_hotels(self):
         provider = HotelProvider()
-        tavily_adapter = global_provider_registry.select_adapter(
-            "hotel", "hotel.recommendations"
-        )
-        ddg_adapter = global_provider_registry.select_adapter(
-            "hotel", "hotel.fallback_search"
+        global_policy_manager.register_policy(
+            TenantProviderPolicy(
+                tenant_id="default",
+                custom_priority_weights={"tavily_mcp": 100, "duckduckgo_mcp": 50},
+            )
         )
         with (
             patch.object(
-                tavily_adapter,
-                "execute",
+                provider,
+                "_fetch_tavily_hotels",
                 AsyncMock(side_effect=RuntimeError("Tavily down")),
             ),
             patch.object(
-                ddg_adapter, "execute", AsyncMock(side_effect=RuntimeError("DDG down"))
+                provider,
+                "_fetch_duckduckgo_mcp",
+                AsyncMock(side_effect=RuntimeError("DDG down")),
             ),
         ):
             res = await provider.search_hotels(

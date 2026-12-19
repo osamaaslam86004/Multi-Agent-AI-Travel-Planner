@@ -54,12 +54,14 @@ class TestWeatherWorker(unittest.IsolatedAsyncioTestCase):
             patch.object(weather_worker.event_bus, "publish_progress", AsyncMock()),
         ):
             await weather_worker.handle_planning_initiated(evt)
-            mock_get.assert_awaited_once_with(
-                query="Tokyo Weather",
-                destination="Tokyo",
-                dates=None,
-                tenant_id="tenant_a",
+            mock_get.assert_awaited_once()
+            provider_call = mock_get.await_args.kwargs
+            self.assertEqual(provider_call["tenant_id"], "tenant_a")
+            self.assertEqual(provider_call["context"].trip_id, evt.data["trip_id"])
+            self.assertEqual(
+                provider_call["context"].correlation_id, evt.data["correlation_id"]
             )
+            self.assertEqual(provider_call["context"].event_id, evt.id)
             mock_pub.assert_awaited_once()
             stream, out_event = mock_pub.call_args.args
             self.assertEqual(stream, weather_worker.STREAM_OUT)

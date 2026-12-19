@@ -1,0 +1,12 @@
+"""Canonical Redis Stream names shared by TravelBrain domain workers."""
+
+PLANNING_INITIATED = "stream:travel:planning:initiated"
+FLIGHTS_COMPLETED = "stream:travel:flights:completed"
+HOTELS_COMPLETED = "stream:travel:hotels:completed"
+WEATHER_COMPLETED = "stream:travel:weather:completed"
+DESTINATIONS_COMPLETED = "stream:travel:destinations:completed"
+ACTIVITIES_COMPLETED = "stream:travel:activities:completed"
+TRANSPORT_COMPLETED = "stream:travel:transport:completed"
+REQUIREMENTS_COMPLETED = "stream:travel:requirements:completed"
+SYNTHESIS_COMPLETED = "stream:travel:synthesis:completed"
+TRIP_EVENTS = "stream:travel:trip:events"

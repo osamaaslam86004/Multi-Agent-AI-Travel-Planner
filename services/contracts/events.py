@@ -172,6 +172,8 @@ class RequirementsResultPayload(BaseModel):
 class SynthesisCompletedPayload(BaseModel):
     correlation_id: str
     user_id: str
+    trip_id: str | None = None
+    attempt_id: str | None = None
     tenant_id: str = "default"
     user_query: str
     flight_results: str = ""
@@ -191,6 +193,7 @@ class SynthesisCompletedPayload(BaseModel):
     transport_degraded: bool = False
     requirements_degraded: bool = False
     llm_calls: int = 1
+    provider_results_metadata: dict[str, dict[str, Any]] = Field(default_factory=dict)
     completed_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 

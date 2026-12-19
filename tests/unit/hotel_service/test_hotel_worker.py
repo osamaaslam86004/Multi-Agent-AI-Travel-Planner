@@ -52,12 +52,14 @@ class TestHotelWorker(unittest.IsolatedAsyncioTestCase):
             patch.object(hotel_worker.event_bus, "publish_progress", AsyncMock()),
         ):
             await hotel_worker.handle_planning_initiated(evt)
-            mock_search.assert_awaited_once_with(
-                query="Hotels in Tokyo",
-                destination="Tokyo",
-                dates=None,
-                tenant_id="tenant_a",
+            mock_search.assert_awaited_once()
+            provider_call = mock_search.await_args.kwargs
+            self.assertEqual(provider_call["tenant_id"], "tenant_a")
+            self.assertEqual(provider_call["context"].trip_id, evt.data["trip_id"])
+            self.assertEqual(
+                provider_call["context"].correlation_id, evt.data["correlation_id"]
             )
+            self.assertEqual(provider_call["context"].event_id, evt.id)
             mock_pub.assert_awaited_once()
             stream, out_event = mock_pub.call_args.args
             self.assertEqual(stream, hotel_worker.STREAM_OUT)

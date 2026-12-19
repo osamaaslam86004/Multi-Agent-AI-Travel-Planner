@@ -338,6 +338,7 @@ class DestinationProvider:
             text=text,
             source="fallback",
             degraded=True,
+            status="FALLBACK",
             domain="destination",
             provider_id="fallback",
             provider_name="Destination Fallback Estimates",

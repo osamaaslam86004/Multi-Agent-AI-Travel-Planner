@@ -23,8 +23,12 @@ try:
 except ImportError:
     MultiServerMCPClient = None
 from services.common.locks import BoundedLockManager
-from services.common.providers.registry import global_provider_registry
-from services.common.resilience import CircuitBreaker, resilient_execute
+from services.common.providers.contracts import ProviderContext
+from services.common.providers.execution import ProviderDeadlineConfig
+from services.common.providers.registry import (
+    ProviderRegistry,
+    global_provider_registry,
+)
 from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 from services.flight_service.intelligence import (
@@ -36,10 +40,6 @@ from services.flight_service.normalizer import (
 )
 
 logger = logging.getLogger("travelbrain.flight_service")
-flight_breaker = CircuitBreaker("AviationStackBreaker", fail_max=4, reset_timeout=30.0)
-flight_mcp_breaker = CircuitBreaker(
-    "AviationStackMCPBreaker", fail_max=3, reset_timeout=20.0
-)
 APPROVED_FLIGHT_TOOLS = {
     "search_flights",
     "get_flight_status",
@@ -167,6 +167,7 @@ class FlightProvider:
         dates: str | None = None,
         pax: int = 1,
         tenant_id: str = "default",
+        context: ProviderContext | None = None,
     ) -> ProviderResult:
         cache_key = self._cache_key(
             departure_city, destination or query, dates, pax, tenant_id
@@ -197,6 +198,7 @@ class FlightProvider:
                                 res.is_stale = True
                         except Exception:  # noqa: BLE001
                             logger.debug("Suppressed exception in fallback handler")
+                    res.status = "STALE" if res.is_stale else "CACHED"
                     return res
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Flight cache read failed (%s): %s", cache_key, exc)
@@ -207,6 +209,7 @@ class FlightProvider:
                     if cached_data:
                         res_dict = json.loads(cached_data)
                         res = ProviderResult(**res_dict)
+                        res.cached = True
                         if res.expires_at:
                             try:
                                 exp_dt = datetime.fromisoformat(res.expires_at)
@@ -214,28 +217,38 @@ class FlightProvider:
                                     res.is_stale = True
                             except Exception:  # noqa: BLE001
                                 logger.debug("Suppressed exception in fallback handler")
+                        res.status = "STALE" if res.is_stale else "CACHED"
                         return res
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Flight cache re-read failed (%s): %s", cache_key, exc
                     )
-            if not self._resolve_api_key():
-                logger.info(
-                    "AVIATIONSTACK_API_KEY not configured; returning degraded fallback for '%s to %s'.",
-                    departure_city,
-                    destination or query,
-                )
-                return await self._fallback_flights(
-                    query, departure_city, destination, dates
-                )
-            results: ProviderResult = await resilient_execute(
-                breaker=flight_breaker,
-                primary_func=self._fetch_flights,
+            provider_context = context or ProviderContext(tenant_id=tenant_id)
+            timeout = self._resolve_timeout()
+            from services.flight_service.adapters.aviationstack_mcp import (
+                AviationStackMCPAdapter,
+            )
+
+            request_registry = ProviderRegistry()
+            request_registry.register(AviationStackMCPAdapter(self))
+            execution_engine = global_provider_registry.execution_engine
+            results = await execution_engine.execute_with_failover(
+                registry=request_registry,
+                domain="flight",
+                operation="search",
+                context=provider_context,
                 fallback_func=self._fallback_flights,
+                deadline_config=ProviderDeadlineConfig(
+                    overall_timeout_seconds=timeout,
+                    agent_deadline_seconds=max(
+                        timeout, provider_context.deadline_seconds
+                    ),
+                ),
                 query=query,
                 departure_city=departure_city,
                 destination=destination,
                 dates=dates,
+                tenant_id=tenant_id,
             )
             # Enrich structured_data with normalized FlightItineraryOffer & Intelligence
             offers = normalize_raw_flight_text(
@@ -254,13 +267,14 @@ class FlightProvider:
             ]
             results.structured_data["ranking_diagnostics"] = diag.model_dump()
             results.structured_data["connection_risk_assessments"] = risk_assessments
+            now_utc = datetime.now(UTC)
+            results.fetched_at = results.fetched_at or now_utc.isoformat()
+            results.expires_at = (
+                results.expires_at or (now_utc + timedelta(seconds=86400)).isoformat()
+            )
+            results.freshness_seconds = results.freshness_seconds or 86400
             if redis and not results.degraded:
                 try:
-                    now_utc = datetime.now(UTC)
-                    results.fetched_at = now_utc.isoformat()
-                    results.expires_at = (
-                        now_utc + timedelta(seconds=86400)
-                    ).isoformat()
                     await redis.setex(
                         cache_key, 86400, json.dumps(results.model_dump(), default=str)
                     )
@@ -277,8 +291,7 @@ class FlightProvider:
     ) -> ProviderResult:
         errors: list[str] = []
         try:
-            text = await flight_mcp_breaker.call(
-                self._fetch_aviationstack_mcp,
+            text = await self._fetch_aviationstack_mcp(
                 query=query,
                 departure_city=departure_city,
                 destination=destination,
@@ -336,6 +349,8 @@ class FlightProvider:
         departure_city: str | None = None,
         destination: str | None = None,
         dates: str | None = None,
+        tenant_id: str = "default",
+        **_: Any,
     ) -> ProviderResult:
         dep = departure_city or "origin"
         dest = destination or query
@@ -350,6 +365,7 @@ class FlightProvider:
             text=text,
             source="fallback",
             degraded=True,
+            status="FALLBACK",
             domain="flight",
             provider_id="fallback",
             provider_name="Flight Fallback Estimates",

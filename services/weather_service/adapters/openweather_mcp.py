@@ -103,13 +103,9 @@ class OpenWeatherMCPAdapter(BaseProviderAdapter):
             getattr(request, "destination", None) if request else None
         )
         dates = kwargs.get("dates")
-        tenant_id = context.tenant_id if context else kwargs.get("tenant_id", "default")
-        res = await self.provider.get_weather(
-            query=query,
-            destination=destination,
-            dates=dates,
-            tenant_id=tenant_id,
-        )
+        # tenant_id = context.tenant_id if context else kwargs.get("tenant_id", "default")
+        city = (destination or query or "").strip()
+        res = await self.provider._fetch_live_weather(city=city, dates=dates)
         res.domain = self.domain
         res.provider_id = self.provider_id
         res.provider_name = self.provider_name

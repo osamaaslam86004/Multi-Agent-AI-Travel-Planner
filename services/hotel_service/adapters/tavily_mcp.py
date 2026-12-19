@@ -29,6 +29,10 @@ class TavilyMCPAdapter(BaseProviderAdapter):
         return "tavily_mcp"
 
     @property
+    def priority(self) -> float:
+        return 100.0
+
+    @property
     def provider_name(self) -> str:
         return "Tavily MCP Hotel Provider"
 
@@ -87,9 +91,7 @@ class TavilyMCPAdapter(BaseProviderAdapter):
         location = kwargs.get("destination") or kwargs.get("query", "")
         if request and hasattr(request, "destination"):
             location = location or request.destination
-        text = await self.provider.tavily_breaker.call(
-            self.provider._fetch_tavily_hotels, location
-        )
+        text = await self.provider._fetch_tavily_hotels(location)
         now_utc = datetime.now(UTC)
         return ProviderResult(
             text=text,

@@ -21,13 +21,16 @@ try:
 except ImportError:
     MultiServerMCPClient = None
 from services.common.locks import BoundedLockManager
-from services.common.providers.registry import global_provider_registry
-from services.common.resilience import CircuitBreaker, resilient_execute
+from services.common.providers.contracts import ProviderContext
+from services.common.providers.execution import ProviderDeadlineConfig
+from services.common.providers.registry import (
+    ProviderRegistry,
+    global_provider_registry,
+)
 from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.weather_service")
-weather_breaker = CircuitBreaker("OpenWeatherBreaker", fail_max=4, reset_timeout=30.0)
 APPROVED_WEATHER_TOOLS = {"get_weather", "weather_get", "get_forecast", "weather"}
 
 
@@ -146,6 +149,7 @@ class WeatherProvider:
         destination: str | None = None,
         dates: str | None = None,
         tenant_id: str = "default",
+        context: ProviderContext | None = None,
     ) -> ProviderResult:
         city = (destination or query or "").strip()
         cache_key = self._cache_key(city, dates, tenant_id)
@@ -173,6 +177,7 @@ class WeatherProvider:
                                 res.is_stale = True
                         except Exception:  # noqa: BLE001
                             logger.debug("Suppressed exception in fallback handler")
+                    res.status = "STALE" if res.is_stale else "CACHED"
                     return res
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Weather cache read failed (%s): %s", cache_key, exc)
@@ -182,6 +187,7 @@ class WeatherProvider:
                     cached_data = await redis.get(cache_key)
                     if cached_data:
                         res = ProviderResult(**json.loads(cached_data))
+                        res.cached = True
                         if res.expires_at:
                             try:
                                 if datetime.now(UTC) > datetime.fromisoformat(
@@ -190,31 +196,58 @@ class WeatherProvider:
                                     res.is_stale = True
                             except Exception:  # noqa: BLE001
                                 logger.debug("Suppressed exception in fallback handler")
+                        res.status = "STALE" if res.is_stale else "CACHED"
                         return res
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Weather cache re-read failed (%s): %s", cache_key, exc
                     )
-            if not self._resolve_api_key():
-                logger.info(
-                    "OPENWEATHER_API_KEY not configured; returning degraded fallback for '%s'.",
-                    city,
+            provider_context = context or ProviderContext(tenant_id=tenant_id)
+            timeout = self._resolve_timeout()
+
+            async def fallback_weather(
+                query: str = "",
+                destination: str | None = None,
+                dates: str | None = None,
+                tenant_id: str = "default",
+                **_: Any,
+            ) -> ProviderResult:
+                return await self._fallback_weather(
+                    city=(destination or query or city), dates=dates
                 )
-                return await self._fallback_weather(city=city, dates=dates)
-            results: ProviderResult = await resilient_execute(
-                breaker=weather_breaker,
-                primary_func=self._fetch_live_weather,
-                fallback_func=self._fallback_weather,
-                city=city,
-                dates=dates,
+
+            from services.weather_service.adapters.openweather_mcp import (
+                OpenWeatherMCPAdapter,
             )
+
+            request_registry = ProviderRegistry()
+            request_registry.register(OpenWeatherMCPAdapter(self))
+            execution_engine = global_provider_registry.execution_engine
+            results = await execution_engine.execute_with_failover(
+                registry=request_registry,
+                domain="weather",
+                operation="search",
+                context=provider_context,
+                fallback_func=fallback_weather,
+                deadline_config=ProviderDeadlineConfig(
+                    overall_timeout_seconds=timeout,
+                    agent_deadline_seconds=max(
+                        timeout, provider_context.deadline_seconds
+                    ),
+                ),
+                query=query,
+                destination=destination,
+                dates=dates,
+                tenant_id=tenant_id,
+            )
+            now_utc = datetime.now(UTC)
+            results.fetched_at = results.fetched_at or now_utc.isoformat()
+            results.expires_at = (
+                results.expires_at or (now_utc + timedelta(seconds=21600)).isoformat()
+            )
+            results.freshness_seconds = results.freshness_seconds or 21600
             if redis and not results.degraded:
                 try:
-                    now_utc = datetime.now(UTC)
-                    results.fetched_at = now_utc.isoformat()
-                    results.expires_at = (
-                        now_utc + timedelta(seconds=21600)
-                    ).isoformat()
                     await redis.setex(
                         cache_key, 21600, json.dumps(results.model_dump())
                     )
@@ -277,6 +310,7 @@ class WeatherProvider:
             text=text,
             source="fallback",
             degraded=True,
+            status="FALLBACK",
             domain="weather",
             provider_id="fallback",
             provider_name="Weather Fallback Estimates",

@@ -22,14 +22,16 @@ try:
 except ImportError:
     MultiServerMCPClient = None
 from services.common.locks import BoundedLockManager
-from services.common.providers.registry import global_provider_registry
-from services.common.resilience import CircuitBreaker
+from services.common.providers.contracts import ProviderContext
+from services.common.providers.execution import ProviderDeadlineConfig
+from services.common.providers.registry import (
+    ProviderRegistry,
+    global_provider_registry,
+)
 from services.common.schemas import ProviderResult
 from services.core.config import get_settings
 
 logger = logging.getLogger("travelbrain.hotel_service")
-tavily_breaker = CircuitBreaker("TavilyHotelBreaker", fail_max=3, reset_timeout=30.0)
-mcp_breaker = CircuitBreaker("DuckDuckGoMCPBreaker", fail_max=3, reset_timeout=20.0)
 APPROVED_HOTEL_TOOLS = {
     "duckduckgo_search",
     "ddg_search",
@@ -48,8 +50,6 @@ class HotelProvider:
         self._mcp_client: Any = None
         self._tavily_mcp_client: Any = None
         self.lock_manager = BoundedLockManager(max_locks=1000)
-        self.tavily_breaker = tavily_breaker
-        self.mcp_breaker = mcp_breaker
 
     def _resolve_mcp_command(self) -> str:
         try:
@@ -169,6 +169,7 @@ class HotelProvider:
         dates: str | None = None,
         pax: int = 1,
         tenant_id: str = "default",
+        context: ProviderContext | None = None,
     ) -> ProviderResult:
         target_location = destination or query
         cache_key = self._cache_key(target_location, dates, pax, tenant_id)
@@ -196,6 +197,7 @@ class HotelProvider:
                                 res.is_stale = True
                         except Exception:  # noqa: BLE001
                             logger.debug("Suppressed exception in fallback handler")
+                    res.status = "STALE" if res.is_stale else "CACHED"
                     return res
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Hotel cache read failed (%s): %s", cache_key, exc)
@@ -205,6 +207,7 @@ class HotelProvider:
                     cached_data = await r.get(cache_key)
                     if cached_data:
                         res = ProviderResult(**json.loads(cached_data))
+                        res.cached = True
                         if res.expires_at:
                             try:
                                 if datetime.now(UTC) > datetime.fromisoformat(
@@ -213,56 +216,71 @@ class HotelProvider:
                                     res.is_stale = True
                             except Exception:  # noqa: BLE001
                                 logger.debug("Suppressed exception in fallback handler")
+                        res.status = "STALE" if res.is_stale else "CACHED"
                         return res
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "Hotel cache re-read failed (%s): %s", cache_key, exc
                     )
-            results = await self._execute_tiered_search(target_location, tenant_id)
+            results = await self._execute_tiered_search(
+                target_location, tenant_id, context=context, dates=dates
+            )
+            now_utc = datetime.now(UTC)
+            results.fetched_at = results.fetched_at or now_utc.isoformat()
+            results.expires_at = (
+                results.expires_at or (now_utc + timedelta(seconds=43200)).isoformat()
+            )
+            results.freshness_seconds = results.freshness_seconds or 43200
             if r and not results.degraded:
                 try:
-                    now_utc = datetime.now(UTC)
-                    results.fetched_at = now_utc.isoformat()
-                    results.expires_at = (
-                        now_utc + timedelta(seconds=43200)
-                    ).isoformat()
                     await r.setex(cache_key, 43200, json.dumps(results.model_dump()))
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Hotel cache write failed (%s): %s", cache_key, exc)
             return results
 
     async def _execute_tiered_search(
-        self, target_location: str, tenant_id: str = "default"
+        self,
+        target_location: str,
+        tenant_id: str = "default",
+        *,
+        context: ProviderContext | None = None,
+        dates: str | None = None,
     ) -> ProviderResult:
-        adapter_tavily = global_provider_registry.select_adapter(
-            "hotel", "hotel.recommendations", tenant_id
+        provider_context = context or ProviderContext(tenant_id=tenant_id)
+        timeout = float(get_settings().mcp.mcp_timeout_seconds)
+
+        async def fallback_hotels(
+            query: str = "",
+            destination: str | None = None,
+            dates: str | None = None,
+            tenant_id: str = "default",
+            **_: Any,
+        ) -> ProviderResult:
+            return self._fallback_hotels(destination or query or target_location)
+
+        from services.hotel_service.adapters.duckduckgo_mcp import (
+            DuckDuckGoMCPAdapter,
         )
-        if adapter_tavily:
-            try:
-                return await adapter_tavily.execute(
-                    destination=target_location, tenant_id=tenant_id
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "Tier 1 (Tavily MCP Server) failed for '%s': %s. Failing over to Tier 2 (DuckDuckGo MCP)...",
-                    target_location,
-                    exc,
-                )
-        adapter_ddg = global_provider_registry.select_adapter(
-            "hotel", "hotel.fallback_search", tenant_id
+        from services.hotel_service.adapters.tavily_mcp import TavilyMCPAdapter
+
+        request_registry = ProviderRegistry()
+        request_registry.register(TavilyMCPAdapter(self))
+        request_registry.register(DuckDuckGoMCPAdapter(self))
+        return await global_provider_registry.execution_engine.execute_with_failover(
+            registry=request_registry,
+            domain="hotel",
+            operation="search",
+            context=provider_context,
+            fallback_func=fallback_hotels,
+            deadline_config=ProviderDeadlineConfig(
+                overall_timeout_seconds=timeout,
+                agent_deadline_seconds=max(timeout, provider_context.deadline_seconds),
+            ),
+            query=target_location,
+            destination=target_location,
+            dates=dates,
+            tenant_id=tenant_id,
         )
-        if adapter_ddg:
-            try:
-                return await adapter_ddg.execute(
-                    destination=target_location, tenant_id=tenant_id
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "Tier 2 (DuckDuckGo MCP) failed for '%s': %s. Failing over to Tier 3 (Hardcoded Fallback)...",
-                    target_location,
-                    exc,
-                )
-        return self._fallback_hotels(target_location)
 
     async def _fetch_tavily_hotels(self, location: str) -> str:
         search_query = f"Recommended hotels accommodations rates in {location}"
@@ -320,6 +338,7 @@ class HotelProvider:
             text=text,
             source="fallback",
             degraded=True,
+            status="FALLBACK",
             domain="hotel",
             provider_id="fallback",
             provider_name="Hotel Fallback Estimates",

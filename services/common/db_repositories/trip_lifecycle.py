@@ -687,9 +687,8 @@ async def db_retry_trip_planning(
 ) -> dict[str, Any]:
     """Retries failed or degraded domains by checking attempt budget and starting a new execution correlation (Section 6.3)."""
     settings = get_settings().workflow
-    max_domain_attempts = settings.max_domain_attempts
     latest_attempt = await db_get_workflow_attempt(tenant_id, trip_id)
-    target_domains = domains or []
+    target_domains = [settings.normalize_domain(domain) for domain in (domains or [])]
     if not target_domains and latest_attempt:
         dom_states = latest_attempt.get("domain_states", {})
         req_doms = latest_attempt.get(
@@ -698,10 +697,9 @@ async def db_retry_trip_planning(
         for d in req_doms:
             if d != "synthesis":
                 d_st = dom_states.get(d, {})
-                if (
-                    d_st.get("status") != "COMPLETED"
-                    and d_st.get("attempt_count", 0) < max_domain_attempts
-                ):
+                if d_st.get("status") != "COMPLETED" and d_st.get(
+                    "attempt_count", 0
+                ) < settings.max_attempts_for(d):
                     target_domains.append(d)
     if not target_domains:
         target_domains = ["flight", "hotel", "weather", "synthesis"]

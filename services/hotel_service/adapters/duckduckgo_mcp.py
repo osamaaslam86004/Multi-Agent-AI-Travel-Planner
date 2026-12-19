@@ -29,6 +29,10 @@ class DuckDuckGoMCPAdapter(BaseProviderAdapter):
         return "duckduckgo_mcp"
 
     @property
+    def priority(self) -> float:
+        return 50.0
+
+    @property
     def provider_name(self) -> str:
         return "DuckDuckGo MCP Hotel Provider"
 
@@ -87,9 +91,7 @@ class DuckDuckGoMCPAdapter(BaseProviderAdapter):
         location = kwargs.get("destination") or kwargs.get("query", "")
         if request and hasattr(request, "destination"):
             location = location or request.destination
-        text = await self.provider.mcp_breaker.call(
-            self.provider._fetch_duckduckgo_mcp, location
-        )
+        text = await self.provider._fetch_duckduckgo_mcp(location)
         now_utc = datetime.now(UTC)
         return ProviderResult(
             text=text,

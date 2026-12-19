@@ -237,7 +237,7 @@ class AuthorizationPolicyRegistry:
                 "cancel": {"admin", "co_owner", "owner"},
                 "archive": {"admin", "co_owner", "owner"},
                 "restore": {"admin", "co_owner", "owner"},
-                "delete": {"admin", "owner"},
+                "delete": {"admin", "co_owner", "owner"},
                 "share": {"admin", "co_owner", "owner"},
             }
             allowed_roles = action_mapping.get(action, {"admin", "co_owner", "owner"})

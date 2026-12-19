@@ -23,8 +23,22 @@ class WorkflowSettings(BaseDomainSettings):
         description="Stale execution heartbeat threshold; exceeds provider and synthesis execution budgets",
     )
     max_domain_attempts: int = Field(
-        default=3, description="Maximum attempts per domain"
+        default=3, description="Default maximum attempts per domain"
     )
+    flight_timeout_seconds: float | None = Field(default=None, ge=1)
+    hotel_timeout_seconds: float | None = Field(default=None, ge=1)
+    weather_timeout_seconds: float | None = Field(default=None, ge=1)
+    destination_timeout_seconds: float | None = Field(default=None, ge=1)
+    activities_timeout_seconds: float | None = Field(default=None, ge=1)
+    transport_timeout_seconds: float | None = Field(default=None, ge=1)
+    requirements_timeout_seconds: float | None = Field(default=None, ge=1)
+    flight_max_attempts: int | None = Field(default=None, ge=1)
+    hotel_max_attempts: int | None = Field(default=None, ge=1)
+    weather_max_attempts: int | None = Field(default=None, ge=1)
+    destination_max_attempts: int | None = Field(default=None, ge=1)
+    activities_max_attempts: int | None = Field(default=None, ge=1)
+    transport_max_attempts: int | None = Field(default=None, ge=1)
+    requirements_max_attempts: int | None = Field(default=None, ge=1)
     retry_backoff_base_seconds: float = Field(
         default=2.0, description="Exponential retry backoff base"
     )
@@ -34,6 +48,30 @@ class WorkflowSettings(BaseDomainSettings):
     cancel_drain_timeout_seconds: float = Field(
         default=20.0, description="Worker cooperative shutdown window"
     )
+
+    @staticmethod
+    def normalize_domain(domain: str) -> str:
+        """Normalize public domain aliases to the durable workflow-state key."""
+        return {
+            "ground_transport": "transport",
+            "transit": "transport",
+            "safety": "requirements",
+            "visa": "requirements",
+        }.get(domain.strip().lower(), domain.strip().lower())
+
+    def timeout_for(self, domain: str) -> float:
+        """Return a domain timeout, falling back to the legacy default."""
+        normalized = self.normalize_domain(domain)
+        if normalized == "synthesis":
+            return self.synthesis_timeout_seconds
+        configured = getattr(self, f"{normalized}_timeout_seconds", None)
+        return configured if configured is not None else self.domain_timeout_seconds
+
+    def max_attempts_for(self, domain: str) -> int:
+        """Return the configured retry budget for a domain."""
+        normalized = self.normalize_domain(domain)
+        configured = getattr(self, f"{normalized}_max_attempts", None)
+        return configured if configured is not None else self.max_domain_attempts
 
     def calculate_backoff(self, attempt_count: int) -> float:
         """Calculates exponential backoff delay with ceiling."""

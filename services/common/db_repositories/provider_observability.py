@@ -184,9 +184,15 @@ async def db_list_trip_provenance(
             if conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT provenance_id, trip_id, tenant_id, provider_name, domain, fetch_status, latency_ms, raw_payload_hash, fetched_at "
-                        "FROM provider_provenance WHERE trip_id = %s ORDER BY fetched_at DESC;",
-                        (trip_id,),
+                        """SELECT provenance_id, trip_id, tenant_id, provider_name, domain,
+                                  fetch_status, latency_ms, raw_payload_hash, fetched_at,
+                                  correlation_id, attempt_id, event_id, provider_id,
+                                  expires_at, source_url, freshness_seconds, metadata,
+                                  idempotency_key
+                           FROM provider_provenance
+                           WHERE trip_id = %s AND tenant_id = %s
+                           ORDER BY fetched_at DESC;""",
+                        (trip_id, tenant_id),
                     )
                     rows = await cur.fetchall()
                     return [
@@ -200,9 +206,22 @@ async def db_list_trip_provenance(
                             "latency_ms": r[6],
                             "raw_payload_hash": r[7],
                             "fetched_at": str(r[8]) if r[8] else None,
+                            "correlation_id": r[9],
+                            "attempt_id": r[10],
+                            "event_id": r[11],
+                            "provider_id": r[12],
+                            "expires_at": str(r[13]) if r[13] else None,
+                            "source_url": r[14],
+                            "freshness_seconds": r[15],
+                            "metadata": json.loads(r[16])
+                            if isinstance(r[16], str)
+                            else (r[16] or {}),
+                            "idempotency_key": r[17],
                         }
                         for r in rows
                     ]
     return [
-        p for p in _in_memory_db["provider_provenance"] if p.get("trip_id") == trip_id
+        p
+        for p in _in_memory_db["provider_provenance"]
+        if p.get("trip_id") == trip_id and p.get("tenant_id", "default") == tenant_id
     ]

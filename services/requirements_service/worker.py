@@ -33,6 +33,7 @@ from services.common.telemetry import (
     set_log_context,
     setup_telemetry,
 )
+from services.contracts.streams import PLANNING_INITIATED, REQUIREMENTS_COMPLETED
 from services.core.config import get_settings
 from services.requirements_service.contracts import RequirementsSearchRequest
 from services.requirements_service.provider import RequirementsProvider
@@ -40,8 +41,8 @@ from services.requirements_service.provider import RequirementsProvider
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.requirements_worker")
 REDIS_URL = get_settings().redis.url
-STREAM_IN = "stream:travel:planning:initiated"
-STREAM_OUT = "stream:travel:requirements:completed"
+STREAM_IN = PLANNING_INITIATED
+STREAM_OUT = REQUIREMENTS_COMPLETED
 CONSUMER_GROUP = "cg-requirements-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"requirements-worker-{HOSTNAME}-{os.getpid()}"
@@ -90,8 +91,10 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
     planning_payload = PlanningInitiatedPayload(**payload_dict)
     correlation_id = planning_payload.correlation_id or cloud_event.id
     tenant_id = planning_payload.tenant_id or "default"
-    attempt_id = planning_payload.attempt_id or 1
+    attempt_id = planning_payload.attempt_id
     trip_id = planning_payload.trip_id
+    if not trip_id:
+        raise ValueError("Requirements workflow event is missing trip_id")
     set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
     # Domain filtering check
     req_domains = getattr(planning_payload, "requested_domains", None) or []
@@ -110,16 +113,15 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
             "Event %s already processed by consumer group %s", event_id, CONSUMER_GROUP
         )
         return
-    if trip_id and await db_is_workflow_cancelled(tenant_id, trip_id):
+    if await db_is_workflow_cancelled(tenant_id, correlation_id):
         logger.warning(
             "Workflow cancelled for trip %s - aborting requirements search", trip_id
         )
+        await db_mark_event_processed(tenant_id, event_id, CONSUMER_GROUP)
         return
-    if trip_id and not await db_is_workflow_current(
-        tenant_id, trip_id, str(attempt_id)
-    ):
+    if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
         logger.warning(
-            "Stale attempt %d for trip %s - aborting requirements search",
+            "Stale attempt %s for trip %s - aborting requirements search",
             attempt_id,
             trip_id,
         )
@@ -128,7 +130,7 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
         tenant_id=tenant_id,
         correlation_id=correlation_id,
         domain="requirements",
-        status="IN_PROGRESS",
+        status="RUNNING",
     )
     with tracer.start_as_current_span("requirements_worker_process") as span:
         span.set_attribute("tenant_id", tenant_id)
@@ -145,9 +147,11 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
                 transit_country=getattr(planning_payload, "transit_country", None),
                 travel_dates=planning_payload.dates,
             )
-            payload = await provider.search_requirements(
-                request=req_dto, tenant_id=tenant_id
-            )
+            domain_timeout = get_settings().workflow.timeout_for("requirements")
+            async with asyncio.timeout(domain_timeout):
+                payload = await provider.search_requirements(
+                    request=req_dto, tenant_id=tenant_id
+                )
             result_event = RequirementsResultPayload(
                 correlation_id=correlation_id,
                 trip_id=trip_id,
@@ -189,6 +193,11 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None
                 tenant_id=tenant_id,
                 correlation_id=correlation_id,
             )
+            if await db_is_workflow_cancelled(
+                tenant_id, correlation_id
+            ) or not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
+                await db_mark_event_processed(tenant_id, event_id, CONSUMER_GROUP)
+                return
             await event_bus.publish(STREAM_OUT, out_ce)
             await db_mark_event_processed(tenant_id, event_id, CONSUMER_GROUP)
             await db_update_domain_attempt_state(

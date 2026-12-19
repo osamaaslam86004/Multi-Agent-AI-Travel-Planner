@@ -54,6 +54,7 @@ async def upsert_trip_result(
     gen_items: list[dict[str, Any]] | None = None,
     gen_budgets: list[dict[str, Any]] | None = None,
     provider_results_metadata: dict[str, dict[str, Any]] | None = None,
+    attempt_id: str | None = None,
 ) -> dict[str, Any] | None:
     """
     Fenced Trip Store completion and persistence handler (Gaps B, C, D).
@@ -96,6 +97,21 @@ async def upsert_trip_result(
                             current_status,
                         )
                         return None
+                    if attempt_id:
+                        await cur.execute(
+                            """SELECT 1 FROM trip_workflow_attempts
+                            WHERE attempt_id = %s AND tenant_id = %s AND trip_id = %s
+                              AND correlation_id = %s
+                              AND status IN ('QUEUED', 'RUNNING')
+                            FOR UPDATE;""",
+                            (attempt_id, tenant_id, real_trip_id, correlation_id),
+                        )
+                        if not await cur.fetchone():
+                            logger.warning(
+                                "Rejecting synthesis completion for trip %s: workflow attempt fence failed.",
+                                real_trip_id,
+                            )
+                            return None
                     if expected_version_number is None or int(
                         expected_version_number
                     ) != int(current_lock):
@@ -240,6 +256,8 @@ async def upsert_trip_result(
                             },
                             "generation": {
                                 "workflow_correlation_id": correlation_id,
+                                "workflow_attempt_id": attempt_id,
+                                "domain": item.get("domain") or item_cat,
                                 "mode": mode,
                                 "target_day": target_day,
                                 "target_section": target_section,
@@ -341,7 +359,7 @@ async def upsert_trip_result(
                             if alloc > 0.0 or mode == "full":
                                 await cur.execute(
                                     "UPDATE budget_entries SET allocated_amount = %s, updated_at = NOW() WHERE entry_id = %s AND tenant_id = %s;",
-                                    (alloc, tenant_id, eb["entry_id"]),
+                                    (alloc, eb["entry_id"], tenant_id),
                                 )
                         else:
                             entry_id = f"bud_{uuid.uuid4().hex[:12]}"
@@ -1634,7 +1652,11 @@ async def db_update_trip_metadata(
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT trip_id, lock_version, status, deleted_at FROM trips WHERE (trip_id = %s OR correlation_id = %s) AND tenant_id = %s FOR UPDATE;",
+                        """SELECT trip_id, lock_version, status, deleted_at, metadata,
+                                  destination, departure_city, start_date, end_date
+                           FROM trips
+                           WHERE (trip_id = %s OR correlation_id = %s)
+                             AND tenant_id = %s FOR UPDATE;""",
                         (trip_id, trip_id, tenant_id),
                     )
                     row = await cur.fetchone()
@@ -1652,11 +1674,90 @@ async def db_update_trip_metadata(
                         if expected_lock_version is not None
                         else patch_dict.get("expected_lock_version")
                     )
-                    if expected_lock is not None and expected_lock != current_lock:
+                    if expected_lock is None:
+                        raise ValueError(
+                            "expected_lock_version is required for "
+                            "trip metadata updates"
+                        )
+                    if int(expected_lock) != int(current_lock):
                         raise ValueError(
                             f"Lock version conflict: expected {expected_lock}, current is {current_lock}"
                         )
                     updates, vals = [], []
+                    existing_metadata = row[4] or {}
+                    if isinstance(existing_metadata, str):
+                        try:
+                            existing_metadata = json.loads(existing_metadata)
+                        except (json.JSONDecodeError, TypeError, ValueError):
+                            existing_metadata = {}
+                    merged_metadata = {
+                        **existing_metadata,
+                        **(patch_dict.get("metadata") or {}),
+                    }
+                    stale_domains = dict(merged_metadata.get("stale_domains") or {})
+                    current_field_indexes = {
+                        "destination": 5,
+                        "departure_city": 6,
+                        "start_date": 7,
+                        "end_date": 8,
+                    }
+                    changed_fields = {
+                        key
+                        for key, row_index in current_field_indexes.items()
+                        if key in patch_dict and patch_dict.get(key) != row[row_index]
+                    }
+                    affected_domains: set[str] = set()
+                    if "destination" in changed_fields:
+                        affected_domains.update(
+                            {
+                                "flight",
+                                "hotel",
+                                "weather",
+                                "destination",
+                                "activities",
+                                "transport",
+                                "requirements",
+                            }
+                        )
+                    if "departure_city" in changed_fields:
+                        affected_domains.update({"flight", "transport"})
+                    if {"start_date", "end_date"}.intersection(changed_fields):
+                        affected_domains.update(
+                            {
+                                "flight",
+                                "hotel",
+                                "weather",
+                                "activities",
+                                "transport",
+                                "requirements",
+                            }
+                        )
+                    metadata_patch = patch_dict.get("metadata") or {}
+                    changed_metadata_fields = {
+                        key
+                        for key, value in metadata_patch.items()
+                        if existing_metadata.get(key) != value
+                    }
+                    if changed_metadata_fields.intersection(
+                        {"accommodation", "hotel", "hotel_preferences"}
+                    ):
+                        affected_domains.add("hotel")
+                    if changed_metadata_fields.intersection(
+                        {"flight", "flight_preferences", "airline_preferences"}
+                    ):
+                        affected_domains.add("flight")
+                    if affected_domains:
+                        stale_at = datetime.now(UTC).isoformat()
+                        for domain_name in affected_domains:
+                            stale_domains[domain_name] = {
+                                "stale": True,
+                                "reason": "trip_inputs_changed",
+                                "marked_at": stale_at,
+                            }
+                        merged_metadata["stale_domains"] = stale_domains
+                    if "metadata" in patch_dict or affected_domains:
+                        updates.append("metadata = %s::jsonb")
+                        vals.append(json.dumps(merged_metadata))
                     if "title" in patch_dict and patch_dict["title"] is not None:
                         updates.append("title = %s")
                         vals.append(patch_dict["title"])
@@ -1675,11 +1776,10 @@ async def db_update_trip_metadata(
                     if "currency" in patch_dict and patch_dict["currency"] is not None:
                         updates.append("currency = %s")
                         vals.append(patch_dict["currency"])
-                    if "metadata" in patch_dict and patch_dict["metadata"] is not None:
-                        updates.append("metadata = %s::jsonb")
-                        vals.append(json.dumps(patch_dict["metadata"]))
                     if updates:
                         updates.append("updated_at = NOW()")
+                        updates.append("updated_by = %s")
+                        vals.append(user_id)
                         updates.append("lock_version = lock_version + 1")
                         sql = f"UPDATE trips SET {', '.join(updates)} WHERE trip_id = %s AND tenant_id = %s RETURNING trip_id;"
                         vals.extend([real_trip_id, tenant_id])

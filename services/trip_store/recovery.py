@@ -80,7 +80,6 @@ async def reconcile_stale_workflows() -> int:
         return 0
     settings = get_settings().workflow
     stale_threshold_seconds = settings.stale_workflow_seconds
-    max_domain_attempts = settings.max_domain_attempts
     # 1. Query stale attempts using admin pool to scan across all tenants
     async with get_admin_conn(service_name="trip_store") as admin_conn:
         if not admin_conn:
@@ -204,7 +203,8 @@ async def reconcile_stale_workflows() -> int:
                 agent_domains = [d for d in requested if d != "synthesis"]
                 missing_or_failed = []
                 eligible_for_retry = []
-                for domain in agent_domains:
+                for requested_domain in agent_domains:
+                    domain = settings.normalize_domain(requested_domain)
                     d_state = domain_states.get(domain, {})
                     d_status = (
                         d_state.get("status") if isinstance(d_state, dict) else None
@@ -228,7 +228,7 @@ async def reconcile_stale_workflows() -> int:
                         }
                     else:
                         missing_or_failed.append(domain)
-                        if d_attempts < max_domain_attempts:
+                        if d_attempts < settings.max_attempts_for(domain):
                             eligible_for_retry.append(domain)
                 # Execute tenant-scoped recovery logic
                 await cur.execute("SELECT set_tenant_context(%s);", (tenant_id,))
