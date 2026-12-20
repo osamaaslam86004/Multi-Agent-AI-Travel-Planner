@@ -1,9 +1,9 @@
 name: CI Pipeline
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: ["main"]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: ["main"]
 permissions:
   contents: read
 jobs:
@@ -16,8 +16,8 @@ jobs:
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-          cache: 'pip'
+          python-version: "3.11"
+          cache: "pip"
       - name: Install Dependencies
         shell: bash
         run: |
@@ -54,9 +54,9 @@ jobs:
       - name: Run Trivy Vulnerability Scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: 'tb-bff-gateway:latest'
-          format: 'table'
-          exit-code: '0'
+          image-ref: "tb-bff-gateway:latest"
+          format: "table"
+          exit-code: "0"
           ignore-unfixed: true
-          vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
+          vuln-type: "os,library"
+          severity: "CRITICAL,HIGH"
