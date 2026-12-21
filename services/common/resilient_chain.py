@@ -66,7 +66,7 @@ class ResilientLLMChain:
     Orchestrates a 3-tier resilient fallback chain:
     1. Primary: GroqLLMProvider (High-speed cloud inference)
     2. Cloud Fallback: GeminiLLMProvider (Google Cloud AI)
-    3. Air-Gapped Fallback: LocalHuggingFaceProvider (<12GB VRAM consumer footprint)
+3. Local fallback: ExternalLocalRuntimeProvider (OpenAI-compatible HTTP runtime)
     """
 
     def __init__(

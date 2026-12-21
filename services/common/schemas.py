@@ -252,6 +252,8 @@ class LLMResult(BaseModel):
     )
     latency_ms: float = 0.0
     structured_data: dict[str, Any] | None = None
+    response_cached: bool = False
+    prompt_cache_hit_tokens: int = 0
 
 
 class PlanningCancelledPayload(BaseModel):

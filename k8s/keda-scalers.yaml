@@ -15,7 +15,7 @@ spec:
   triggers:
     - type: redis-streams
       metadata:
-        address: redis.travelbrain.svc.cluster.local:6379
+        address: redis-broker-service.travelbrain.svc.cluster.local:6379
         stream: stream:travel:planning:initiated
         consumerGroup: cg-flight-service
         pendingEntriesCount: "5"
@@ -37,7 +37,7 @@ spec:
   triggers:
     - type: redis-streams
       metadata:
-        address: redis.travelbrain.svc.cluster.local:6379
+        address: redis-broker-service.travelbrain.svc.cluster.local:6379
         stream: stream:travel:planning:initiated
         consumerGroup: cg-hotel-service
         pendingEntriesCount: "5"
@@ -59,7 +59,7 @@ spec:
   triggers:
     - type: redis-streams
       metadata:
-        address: redis.travelbrain.svc.cluster.local:6379
+        address: redis-broker-service.travelbrain.svc.cluster.local:6379
         stream: stream:travel:planning:initiated
         consumerGroup: cg-weather-service
         pendingEntriesCount: "5"
@@ -81,7 +81,102 @@ spec:
   triggers:
     - type: redis-streams
       metadata:
-        address: redis.travelbrain.svc.cluster.local:6379
+        address: redis-broker-service.travelbrain.svc.cluster.local:6379
         stream: stream:travel:flights:completed
         consumerGroup: cg-synthesis-service
+        pendingEntriesCount: "5"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: destination-service-scaler
+  namespace: travelbrain
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: destination-service}
+  minReplicaCount: 1
+  maxReplicaCount: 15
+  cooldownPeriod: 300
+  pollingInterval: 15
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis-broker-service.travelbrain.svc.cluster.local:6379
+        stream: stream:travel:planning:initiated
+        consumerGroup: cg-destination-service
+        pendingEntriesCount: "5"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: activities-service-scaler
+  namespace: travelbrain
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: activities-service}
+  minReplicaCount: 1
+  maxReplicaCount: 15
+  cooldownPeriod: 300
+  pollingInterval: 15
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis-broker-service.travelbrain.svc.cluster.local:6379
+        stream: stream:travel:planning:initiated
+        consumerGroup: cg-activities-service
+        pendingEntriesCount: "5"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: transport-service-scaler
+  namespace: travelbrain
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: transport-service}
+  minReplicaCount: 1
+  maxReplicaCount: 15
+  cooldownPeriod: 300
+  pollingInterval: 15
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis-broker-service.travelbrain.svc.cluster.local:6379
+        stream: stream:travel:planning:initiated
+        consumerGroup: cg-transport-service
+        pendingEntriesCount: "5"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: requirements-service-scaler
+  namespace: travelbrain
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: requirements-service}
+  minReplicaCount: 1
+  maxReplicaCount: 15
+  cooldownPeriod: 300
+  pollingInterval: 15
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis-broker-service.travelbrain.svc.cluster.local:6379
+        stream: stream:travel:planning:initiated
+        consumerGroup: cg-requirements-service
+        pendingEntriesCount: "5"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: trip-store-service-scaler
+  namespace: travelbrain
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: trip-store-service}
+  minReplicaCount: 1
+  maxReplicaCount: 10
+  cooldownPeriod: 300
+  pollingInterval: 15
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis-broker-service.travelbrain.svc.cluster.local:6379
+        stream: stream:travel:synthesis:completed
+        consumerGroup: cg-trip-store
         pendingEntriesCount: "5"

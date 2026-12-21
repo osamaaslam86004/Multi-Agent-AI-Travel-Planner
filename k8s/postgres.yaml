@@ -205,7 +205,7 @@ spec:
               command:
                 - sh
                 - -c
-                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1 && [ "$(psql -U travelbrain -d travelbrain -h 127.0.0.1 -tA -c 'SELECT pg_is_in_recovery();')" = "t" ]
+                - pg_isready -U travelbrain -d travelbrain -h 127.0.0.1 && [ "$(psql -U travelbrain -d travelbrain -h 127.0.0.1 -tA -c 'SELECT pg_is_in_recovery();')" = "f" ]
             initialDelaySeconds: 15
             periodSeconds: 5
       volumes:

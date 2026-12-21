@@ -4,10 +4,8 @@ from services.core.config import get_settings
 Modular Multi-Provider LLM Abstraction with Token Tracking, Latency Measurement,
 Structured Output Enforcement, and Fixed Local Tier Mechanics.
 """
-import asyncio
 import json
 import logging
-import os
 import re
 import time
 from abc import ABC, abstractmethod
@@ -67,7 +65,7 @@ class BaseLLMProvider(ABC):
     async def generate_structured(
         self,
         messages: list[BaseMessage],
-        response_format: dict[str, Any],
+        response_format: Any,
         temperature: float = 0.1,
         **kwargs: Any,
     ) -> LLMResult:
@@ -159,7 +157,7 @@ class GroqLLMProvider(BaseLLMProvider):
     async def generate_structured(
         self,
         messages: list[BaseMessage],
-        response_format: dict[str, Any],
+        response_format: Any,
         temperature: float = 0.1,
         **kwargs: Any,
     ) -> LLMResult:
@@ -332,48 +330,36 @@ class GeminiLLMProvider(BaseLLMProvider):
 # ============================================================================
 # Tier 3: Local Hugging Face / Compact Quantized Model (<12GB VRAM Footprint)
 # ============================================================================
-class LocalHuggingFaceProvider(BaseLLMProvider):
-    """
-    Air-gapped, consumer hardware local model running strictly within < 12GB VRAM.
-    Supports local OpenAI-compatible inference servers (Ollama / llama.cpp / vLLM)
-    and compact HuggingFace Transformers 4-bit pipelines.
-    No false availability reporting or canned itinerary generation on failure.
-    """
+class ExternalLocalRuntimeProvider(BaseLLMProvider):
+    """OpenAI-compatible external local inference runtime; workers stay CPU-only."""
 
     def __init__(
         self,
         model_name: str | None = None,
         local_endpoint_url: str | None = None,
-        device: str = "auto",
     ):
-        selected_model = (
-            model_name or get_settings().llm.local_llm_model or "qwen2.5:7b"
-        )
+        settings = get_settings().llm
+        selected_model = model_name or settings.local_llm_model
         super().__init__(provider_name="local_huggingface", model_name=selected_model)
-        self.endpoint_url = local_endpoint_url or os.getenv(
-            "LOCAL_LLM_URL", "http://localhost:11434/v1"
-        )
-        self.device = device
-        self._pipeline: Any = None
-        self._checked_pipeline: bool = False
+        self.endpoint_url = (local_endpoint_url or settings.local_llm_url).rstrip("/")
+        self.backend = settings.local_runtime_backend
+        self.api_key = settings.local_llm_api_key
+        self.structured_mode = settings.local_llm_structured_mode
         self._endpoint_available: bool | None = None
 
     def is_available(self) -> bool:
         if self._endpoint_available is True:
             return True
-        if self._pipeline is not None:
-            return True
-        endpoint = self.endpoint_url
-        if endpoint:
-            try:
-                resp = httpx.get(f"{endpoint.rstrip('/')}/models", timeout=1.0)
-                if resp.status_code == 200:
-                    self._endpoint_available = True
-                    return True
-            except (httpx.HTTPError, OSError, ValueError) as exc:
-                logger.debug("Local LLM endpoint check failed: %s", exc)
-        pipe = self._load_transformers_pipeline()
-        return pipe is not None
+        if self.backend == "disabled" or not self.endpoint_url:
+            return False
+        try:
+            resp = httpx.get(f"{self.endpoint_url}/models", timeout=1.0,
+                             headers={"Authorization": f"Bearer {self.api_key}"})
+            self._endpoint_available = resp.status_code == 200
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            logger.debug("Local runtime endpoint check failed: %s", exc)
+            self._endpoint_available = False
+        return bool(self._endpoint_available)
 
     def _convert_messages_to_dict(
         self, messages: list[BaseMessage]
@@ -390,84 +376,41 @@ class LocalHuggingFaceProvider(BaseLLMProvider):
                 formatted.append({"role": "user", "content": str(msg.content)})
         return formatted
 
-    async def _try_local_endpoint(
-        self, messages: list[BaseMessage], temperature: float
-    ) -> tuple[str, dict[str, int]] | None:
-        endpoint = self.endpoint_url
-        if not endpoint:
-            return None
+    async def _request(self, messages: list[BaseMessage], temperature: float,
+                       response_format: Any = None,
+                       **kwargs: Any) -> tuple[str, dict[str, int], int]:
+        if self.backend == "disabled":
+            raise RuntimeError("Local inference runtime is disabled")
+        body: dict[str, Any] = {"model": self.model_name,
+            "messages": self._convert_messages_to_dict(messages),
+            "temperature": temperature, "max_tokens": kwargs.pop("max_tokens", 1024)}
+        body.update(kwargs)
+        if response_format is not None:
+            schema = (response_format.model_json_schema()
+                      if hasattr(response_format, "model_json_schema") else response_format)
+            if self.backend == "vllm" and self.structured_mode == "guided_json":
+                body["guided_json"] = schema
+            elif self.structured_mode == "json_schema":
+                body["response_format"] = {"type": "json_schema", "json_schema":
+                    {"name": "travel_schema", "strict": True, "schema": schema}}
+            else:
+                body["response_format"] = {"type": "json_object"}
+        async with httpx.AsyncClient(timeout=get_settings().llm.timeout_seconds) as client:
+            response = await client.post(f"{self.endpoint_url}/chat/completions", json=body,
+                headers={"Authorization": f"Bearer {self.api_key}"})
+            response.raise_for_status()
+            data = response.json()
         try:
-            formatted_messages = self._convert_messages_to_dict(messages)
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(
-                    f"{endpoint.rstrip('/')}/chat/completions",
-                    json={
-                        "model": self.model_name,
-                        "messages": formatted_messages,
-                        "temperature": temperature,
-                        "max_tokens": 1024,
-                    },
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    content = data["choices"][0]["message"]["content"]
-                    usage = data.get("usage", {})
-                    token_usage = {
-                        "prompt_tokens": usage.get("prompt_tokens", 0),
-                        "completion_tokens": usage.get("completion_tokens", 0),
-                        "total_tokens": usage.get("total_tokens", 0),
-                    }
-                    self._endpoint_available = True
-                    return content, token_usage
-        except (
-            httpx.HTTPError,
-            OSError,
-            RuntimeError,
-            ValueError,
-            KeyError,
-            json.JSONDecodeError,
-        ) as exc:
-            logger.debug(
-                "Local LLM endpoint unreachable at %s: %s", self.endpoint_url, exc
-            )
-            self._endpoint_available = False
-        return None
-
-    def _load_transformers_pipeline(self):
-        if os.getenv("APP_ENV") == "testing":
-            return None
-        if self._checked_pipeline:
-            return self._pipeline
-        self._checked_pipeline = True
-        if (
-            os.getenv("APP_ENV") == "testing"
-            or os.getenv("DISABLE_TRANSFORMERS_PIPELINE") == "1"
-        ):
-            self._pipeline = None
-            return None
-        try:
-            import torch
-            from transformers import pipeline
-
-            torch_dtype = torch.float16 if torch.cuda.is_available() else torch.float32
-            self._pipeline = pipeline(
-                "text-generation",
-                model=self.model_name,
-                torch_dtype=torch_dtype,
-                device_map=self.device if torch.cuda.is_available() else None,
-                max_new_tokens=1024,
-            )
-            logger.info(f"Loaded local HuggingFace pipeline for '{self.model_name}'")
-        except (ImportError, OSError, RuntimeError, ValueError) as exc:
-            logger.debug("Transformers pipeline unavailable (%s)", exc)
-            self._pipeline = None
-        return self._pipeline
-
-    def _run_pipeline_blocking(self, prompt: str, temperature: float) -> str:
-        res = self._pipeline(
-            prompt, max_new_tokens=1024, do_sample=True, temperature=temperature
-        )
-        return res[0]["generated_text"].replace(prompt, "").strip()
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError("Local runtime returned an invalid chat completion") from exc
+        usage = data.get("usage", {})
+        cached = int(usage.get("prompt_tokens_details", {}).get("cached_tokens", 0) or 0)
+        tokens = {"prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
+                  "completion_tokens": int(usage.get("completion_tokens", 0) or 0),
+                  "total_tokens": int(usage.get("total_tokens", 0) or 0)}
+        self._endpoint_available = True
+        return str(content), tokens, cached
 
     async def generate(
         self,
@@ -476,43 +419,11 @@ class LocalHuggingFaceProvider(BaseLLMProvider):
         **kwargs: Any,
     ) -> LLMResult:
         start_time = time.perf_counter()
-        endpoint_res = await self._try_local_endpoint(messages, temperature)
-        if endpoint_res:
-            content, token_usage = endpoint_res
-            latency_ms = (time.perf_counter() - start_time) * 1000.0
-            return LLMResult(
-                content=content,
-                provider_name=self.provider_name,
-                model_name=self.model_name,
-                token_usage=token_usage,
-                latency_ms=round(latency_ms, 2),
-            )
-        pipe = await asyncio.to_thread(self._load_transformers_pipeline)
-        if pipe:
-            prompt = "\n".join(
-                f"{getattr(m, 'type', 'user')}: {m.content}" for m in messages
-            )
-            content = await asyncio.to_thread(
-                self._run_pipeline_blocking, prompt, temperature
-            )
-            prompt_tokens = len(prompt.split())
-            comp_tokens = len(content.split())
-            token_usage = {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": comp_tokens,
-                "total_tokens": prompt_tokens + comp_tokens,
-            }
-            latency_ms = (time.perf_counter() - start_time) * 1000.0
-            return LLMResult(
-                content=content,
-                provider_name=self.provider_name,
-                model_name=self.model_name,
-                token_usage=token_usage,
-                latency_ms=round(latency_ms, 2),
-            )
-        raise RuntimeError(
-            f"LocalHuggingFaceProvider ({self.model_name}) is unavailable at {self.endpoint_url}."
-        )
+        content, token_usage, cached = await self._request(messages, temperature, **kwargs)
+        return LLMResult(content=content, provider_name=self.provider_name,
+            model_name=self.model_name, token_usage=token_usage,
+            latency_ms=round((time.perf_counter() - start_time) * 1000.0, 2),
+            response_cached=cached > 0, prompt_cache_hit_tokens=cached)
 
     async def generate_structured(
         self,
@@ -521,10 +432,21 @@ class LocalHuggingFaceProvider(BaseLLMProvider):
         temperature: float = 0.1,
         **kwargs: Any,
     ) -> LLMResult:
-        res = await self.generate(messages, temperature=temperature, **kwargs)
-        try:
-            parsed = self._extract_json_from_text(res.content)
-        except ValueError:
-            parsed = response_format
-        res.structured_data = parsed
-        return res
+        started = time.perf_counter()
+        content, tokens, cached = await self._request(messages, temperature, response_format, **kwargs)
+        if hasattr(response_format, "model_validate_json"):
+            model = response_format.model_validate_json(content)
+            validated = model.model_dump(mode="json")
+        else:
+            validated = json.loads(content)
+        if not isinstance(validated, dict):
+            raise ValueError("Structured local runtime output must be a JSON object")
+        return LLMResult(content=content, provider_name=self.provider_name,
+            model_name=self.model_name, token_usage=tokens,
+            latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+            structured_data=validated, response_cached=cached > 0,
+            prompt_cache_hit_tokens=cached)
+
+
+# Backwards-compatible import for existing application wiring.
+LocalHuggingFaceProvider = ExternalLocalRuntimeProvider

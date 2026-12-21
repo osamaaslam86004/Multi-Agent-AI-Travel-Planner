@@ -8,6 +8,7 @@ volumes:
   redis-data:
   postgres-data:
   redis-cache-data:
+  ollama-models:
 
 services:
   bff-gateway:
@@ -80,6 +81,11 @@ services:
       - REDIS_CACHE_URL=redis://redis-cache:6379/0
       - REDIS_PASSWORD=${REDIS_PASSWORD:-travelbrain_redis_pass_2026}
       - SERVICE_ROLE=worker
+      - LOCAL_LLM_URL=http://ollama-runtime:11434/v1
+      - LOCAL_RUNTIME_BACKEND=ollama
+      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-qwen2.5:7b}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - SERVICE_NAME=flight-worker
     depends_on:
       redis-broker:
@@ -99,6 +105,11 @@ services:
       - REDIS_CACHE_URL=redis://redis-cache:6379/0
       - REDIS_PASSWORD=${REDIS_PASSWORD:-travelbrain_redis_pass_2026}
       - SERVICE_ROLE=worker
+      - LOCAL_LLM_URL=http://ollama-runtime:11434/v1
+      - LOCAL_RUNTIME_BACKEND=ollama
+      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-qwen2.5:7b}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - SERVICE_NAME=hotel-worker
     depends_on:
       redis-broker:
@@ -118,6 +129,11 @@ services:
       - REDIS_CACHE_URL=redis://redis-cache:6379/0
       - REDIS_PASSWORD=${REDIS_PASSWORD:-travelbrain_redis_pass_2026}
       - SERVICE_ROLE=worker
+      - LOCAL_LLM_URL=http://ollama-runtime:11434/v1
+      - LOCAL_RUNTIME_BACKEND=ollama
+      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-qwen2.5:7b}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - SERVICE_NAME=destination-worker
     depends_on:
       redis-broker:
@@ -137,6 +153,11 @@ services:
       - REDIS_CACHE_URL=redis://redis-cache:6379/0
       - REDIS_PASSWORD=${REDIS_PASSWORD:-travelbrain_redis_pass_2026}
       - SERVICE_ROLE=worker
+      - LOCAL_LLM_URL=http://ollama-runtime:11434/v1
+      - LOCAL_RUNTIME_BACKEND=ollama
+      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-qwen2.5:7b}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - SERVICE_NAME=activities-worker
     depends_on:
       redis-broker:
@@ -156,6 +177,11 @@ services:
       - REDIS_CACHE_URL=redis://redis-cache:6379/0
       - REDIS_PASSWORD=${REDIS_PASSWORD:-travelbrain_redis_pass_2026}
       - SERVICE_ROLE=worker
+      - LOCAL_LLM_URL=http://ollama-runtime:11434/v1
+      - LOCAL_RUNTIME_BACKEND=ollama
+      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-qwen2.5:7b}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - SERVICE_NAME=transport-worker
     depends_on:
       redis-broker:
@@ -175,6 +201,11 @@ services:
       - REDIS_CACHE_URL=redis://redis-cache:6379/0
       - REDIS_PASSWORD=${REDIS_PASSWORD:-travelbrain_redis_pass_2026}
       - SERVICE_ROLE=worker
+      - LOCAL_LLM_URL=http://ollama-runtime:11434/v1
+      - LOCAL_RUNTIME_BACKEND=ollama
+      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-qwen2.5:7b}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - SERVICE_NAME=requirements-worker
     depends_on:
       redis-broker:
@@ -194,6 +225,11 @@ services:
       - REDIS_CACHE_URL=redis://redis-cache:6379/0
       - REDIS_PASSWORD=${REDIS_PASSWORD:-travelbrain_redis_pass_2026}
       - SERVICE_ROLE=worker
+      - LOCAL_LLM_URL=http://ollama-runtime:11434/v1
+      - LOCAL_RUNTIME_BACKEND=ollama
+      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-qwen2.5:7b}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - SERVICE_NAME=weather-worker
     depends_on:
       redis-broker:
@@ -213,6 +249,11 @@ services:
       - REDIS_CACHE_URL=redis://redis-cache:6379/0
       - REDIS_PASSWORD=${REDIS_PASSWORD:-travelbrain_redis_pass_2026}
       - SERVICE_ROLE=worker
+      - LOCAL_LLM_URL=http://ollama-runtime:11434/v1
+      - LOCAL_RUNTIME_BACKEND=ollama
+      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-qwen2.5:7b}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - SERVICE_NAME=synthesis-worker
     depends_on:
       redis-broker:
@@ -243,6 +284,38 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+    networks:
+      - travelbrain-mesh
+
+  ollama-runtime:
+    image: ollama/ollama:0.5.7
+    container_name: tb-ollama-runtime
+    restart: unless-stopped
+    expose:
+      - "11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - travelbrain-mesh
+
+  vllm-runtime:
+    image: vllm/vllm-openai:v0.7.3
+    profiles: ["gpu"]
+    command: ["--model", "${VLLM_MODEL:-Qwen/Qwen2.5-7B-Instruct-AWQ}", "--enable-prefix-caching", "--max-model-len", "16384", "--port", "8000"]
+    expose:
+      - "8000"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     networks:
       - travelbrain-mesh
 

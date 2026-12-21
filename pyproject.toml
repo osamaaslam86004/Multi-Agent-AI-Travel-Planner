@@ -36,12 +36,8 @@ dependencies = [
     "alembic>=1.20.1",
     "sqlalchemy[asyncio]>=2.0.0",
 ]
+
 [project.optional-dependencies]
-local-llm = [
-    "torch>=2.2.0",
-    "transformers>=4.40.0",
-    "accelerate>=0.29.0",
-]
 google = [
     "google-genai>=0.1.0",
     "langchain-google-genai>=1.0.0",
@@ -52,9 +48,7 @@ test = [
     "mypy==2.4.1",
     "ruff==0.17.6"
 ]
-all = [
-    "multi-agent-travel-agent-planner[local-llm,google,test]",
-]
+all = ["multi-agent-travel-agent-planner[google,test]"]
 
 [build-system]
 requires = ["setuptools>=61.0"]
@@ -64,3 +58,95 @@ build-backend = "setuptools.build_meta"
 where = ["."]
 include = ["services*", "migrations*", "tools*"]
 exclude = ["k8s*", "frontend*", "tests*"]
+
+# ==============================================================================
+# Mypy Type Checking Configuration & Phased Strictness Strategy
+# ==============================================================================
+
+[tool.mypy]
+python_version = "3.11"
+plugins = ["pydantic.mypy"]
+
+# Baseline global settings
+check_untyped_defs = true
+disallow_untyped_calls = false
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_decorators = false
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_return_any = true
+warn_unreachable = true
+show_error_codes = true
+show_column_numbers = true
+pretty = true
+ignore_missing_imports = false
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+# ------------------------------------------------------------------------------
+# Phased Strictness Overrides per Package Tier
+# ------------------------------------------------------------------------------
+
+# Tier 1: Core Contracts, Schemas & System Configuration (Strict Enforcement)
+[[tool.mypy.overrides]]
+module = [
+    "services.contracts.*",
+    "services.core.config.*"
+]
+strict = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_calls = true
+strict_equality = true
+
+# Tier 2: Enterprise Shared Infrastructure & Auth Services (High Strictness)
+[[tool.mypy.overrides]]
+module = [
+    "services.common.providers.*",
+    "services.common.db_repositories.*",
+    "services.auth_service.*"
+]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+warn_return_any = true
+
+# Tier 3: Domain Services & BFF Gateway (Standard Baseline - Gradual Transition)
+[[tool.mypy.overrides]]
+module = [
+    "services.activities_service.*",
+    "services.destination_service.*",
+    "services.bff_gateway.*"
+]
+check_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_defs = false
+
+# Tier 4: Database Migrations & Tooling (Relaxed Enforcement)
+[[tool.mypy.overrides]]
+module = [
+    "migrations.*",
+    "tools.*"
+]
+disallow_untyped_defs = false
+check_untyped_defs = false
+warn_return_any = false
+
+# Tier 5: Third-Party Libraries missing explicit type stubs
+[[tool.mypy.overrides]]
+module = [
+    "defusedxml.*",
+    "xmlsec.*",
+    "openweather_mcp.*",
+    "tavily.*",
+    "lxml.*",
+    "prometheus_client.*",
+    "langchain_mcp_adapters.*",
+    "psycopg_pool.*"
+]
+ignore_missing_imports = true

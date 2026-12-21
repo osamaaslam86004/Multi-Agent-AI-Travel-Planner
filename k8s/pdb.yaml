@@ -52,3 +52,53 @@ spec:
   selector:
     matchLabels:
       app: synthesis-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: destination-service-pdb
+  namespace: travelbrain
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: destination-service}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: activities-service-pdb
+  namespace: travelbrain
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: activities-service}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: transport-service-pdb
+  namespace: travelbrain
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: transport-service}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: requirements-service-pdb
+  namespace: travelbrain
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: requirements-service}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: trip-store-service-pdb
+  namespace: travelbrain
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: trip-store-service}
