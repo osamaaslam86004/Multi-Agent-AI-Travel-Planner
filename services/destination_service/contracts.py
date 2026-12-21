@@ -103,3 +103,15 @@ class DestinationResearchPayload(BaseModel):
     is_estimate: bool = False
     confidence_score: float = 1.0
     warnings: list[str] = Field(default_factory=list)
+
+
+__all__ = [
+    "DestinationCapability",
+    "DestinationContext",
+    "DestinationResearchPayload",
+    "OfficialClaim",
+    "ProviderResultEnvelope",
+    "ResultStatus",
+    "SourceAuthority",
+    "UGCSignal",
+]

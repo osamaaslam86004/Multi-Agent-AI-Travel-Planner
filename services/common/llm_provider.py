@@ -479,7 +479,7 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
         else:
             validated = json.loads(content)
         if not isinstance(validated, dict):
-            raise ValueError("Structured local runtime output must be a JSON object")
+            raise TypeError("Structured local runtime output must be a JSON object")
         return LLMResult(
             content=content,
             provider_name=self.provider_name,

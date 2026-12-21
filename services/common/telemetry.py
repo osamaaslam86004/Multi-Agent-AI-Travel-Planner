@@ -10,6 +10,7 @@ import os
 import random
 import re
 import time
+import types
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
@@ -125,7 +126,7 @@ def setup_telemetry(service_name: str = "travelbrain", app: Any = None) -> Any:
         _tracer_provider = provider
         if app is not None:
             try:
-                from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor  # type: ignore[import-not-found]
+                from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
                 FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
             except Exception:  # noqa: BLE001, S110
@@ -142,7 +143,12 @@ class DummySpan:
     def __enter__(self) -> Any:
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
+    ) -> Any:
         pass
 
     def set_attribute(self, key: Any, value: Any) -> Any:
@@ -193,14 +199,24 @@ class LogContextManager:
             self._tokens.append((tenant_id_var, tenant_id_var.set(self.tenant_id)))
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
+    ) -> Any:
         for var, token in reversed(self._tokens):
             var.reset(token)
 
     async def __aenter__(self) -> Any:
         return self.__enter__()
 
-    async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
+    ) -> Any:
         return self.__exit__(exc_type, exc_val, exc_tb)
 
 
