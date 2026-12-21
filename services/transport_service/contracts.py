@@ -71,9 +71,7 @@ class TransportSearchPayload(BaseModel):
     origin: str
     destination: str
     routes: list[TransportRouteEntity] = Field(default_factory=list)
-    scheduling_constraints: list[TransportSchedulingConstraint] = Field(
-        default_factory=list
-    )
+    scheduling_constraints: list[TransportSchedulingConstraint] = Field(default_factory=list)
     flags: list[str] = Field(default_factory=list)
     retrieved_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     status: ResultStatus = ResultStatus.LIVE

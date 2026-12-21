@@ -27,9 +27,7 @@ async def get_redis_client() -> Any:
     )
     if aioredis is None:
         if dev_fallback_allowed:
-            logger.warning(
-                "redis package unavailable; explicit development fallback enabled"
-            )
+            logger.warning("redis package unavailable; explicit development fallback enabled")
             return None
         raise ServiceUnavailableError("Redis client package is unavailable")
     if _redis_client is None:
@@ -42,9 +40,7 @@ async def get_redis_client() -> Any:
             encoding="utf-8",
             decode_responses=True,
         )
-        logger.info(
-            f"Initialized unified Redis client connection to {settings.redis.url}"
-        )
+        logger.info(f"Initialized unified Redis client connection to {settings.redis.url}")
         registry = get_teardown_registry()
         registry.register("redis_client", close_redis_client)
     try:
@@ -71,9 +67,7 @@ async def get_redis_client() -> Any:
             logger.debug("Failed to close unhealthy Redis client")
         _redis_client = None
         if dev_fallback_allowed:
-            logger.warning(
-                "Redis unavailable; explicit development fallback enabled: %s", exc
-            )
+            logger.warning("Redis unavailable; explicit development fallback enabled: %s", exc)
             return None
         raise ServiceUnavailableError(f"Redis unavailable: {exc}") from exc
     return _redis_client

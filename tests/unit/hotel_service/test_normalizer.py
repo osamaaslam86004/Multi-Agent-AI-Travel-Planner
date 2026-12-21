@@ -16,12 +16,8 @@ from services.hotel_service.normalizer import (
 
 class TestHotelNormalizer(unittest.TestCase):
     def test_amenity_category_mapping(self):
-        self.assertEqual(
-            normalize_amenity_category("Free High-Speed Wi-Fi"), AmenityCategory.WIFI
-        )
-        self.assertEqual(
-            normalize_amenity_category("Outdoor Swimming Pool"), AmenityCategory.POOL
-        )
+        self.assertEqual(normalize_amenity_category("Free High-Speed Wi-Fi"), AmenityCategory.WIFI)
+        self.assertEqual(normalize_amenity_category("Outdoor Swimming Pool"), AmenityCategory.POOL)
         self.assertEqual(
             normalize_amenity_category("Wheelchair Accessible"),
             AmenityCategory.ACCESSIBILITY,
@@ -42,9 +38,7 @@ class TestHotelNormalizer(unittest.TestCase):
 
     def test_parse_raw_hotel_text(self):
         snippet = "Hilton Tokyo Hotel $220/night 5-Star Free Wi-Fi Pool"
-        offers = parse_raw_hotel_text(
-            snippet, destination="Tokyo", provider_id="tavily_mcp"
-        )
+        offers = parse_raw_hotel_text(snippet, destination="Tokyo", provider_id="tavily_mcp")
         self.assertTrue(len(offers) > 0)
         self.assertEqual(offers[0].property.locality, "Tokyo")
         self.assertTrue(offers[0].is_estimate)

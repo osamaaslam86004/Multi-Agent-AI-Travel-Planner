@@ -37,9 +37,7 @@ register_requirements_adapters()
 # Circuit breakers
 orizn_breaker = CircuitBreaker("orizn_visa_mcp", fail_max=3, reset_timeout=30.0)
 advisory_breaker = CircuitBreaker("travel_advisory_mcp", fail_max=3, reset_timeout=30.0)
-official_gov_breaker = CircuitBreaker(
-    "official_gov_web_mcp", fail_max=3, reset_timeout=30.0
-)
+official_gov_breaker = CircuitBreaker("official_gov_web_mcp", fail_max=3, reset_timeout=30.0)
 
 
 class RequirementsProviderRegistry:
@@ -252,9 +250,7 @@ class RequirementsProvider:
             # Cache in Redis with 12h TTL
             if redis_client:
                 try:
-                    await redis_client.setex(
-                        cache_key, 43200, json.dumps(payload.model_dump())
-                    )
+                    await redis_client.setex(cache_key, 43200, json.dumps(payload.model_dump()))
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Redis cache write error: %s", exc)
 
@@ -284,8 +280,7 @@ class RequirementsProvider:
                 remaining = (context.deadline_utc - now_dt).total_seconds()
                 if remaining < 1.5:
                     logger.warning(
-                        "Deadline cutoff (<1.5s remaining) aborting"
-                        " requirements chain for %s",
+                        "Deadline cutoff (<1.5s remaining) aborting requirements chain for %s",
                         provider_id,
                     )
                     break
@@ -318,11 +313,7 @@ class RequirementsProvider:
             parsed = json.loads(source_text)
             if isinstance(parsed, dict):
                 for k, v in parsed.items():
-                    if (
-                        k in target
-                        and isinstance(target[k], list)
-                        and isinstance(v, list)
-                    ):
+                    if k in target and isinstance(target[k], list) and isinstance(v, list):
                         target[k].extend(v)
                     else:
                         target[k] = v

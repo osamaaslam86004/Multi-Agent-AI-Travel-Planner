@@ -24,9 +24,7 @@ class BaseDomainSettings(BaseModel):
     }
 
     @classmethod
-    def load_from_env(
-        cls, prefix: str = "", aliases: dict[str, str] | None = None
-    ) -> Self:
+    def load_from_env(cls, prefix: str = "", aliases: dict[str, str] | None = None) -> Self:
         """
         Instantiate settings model reading from os.environ.
         Order of lookup for a field 'foo':
@@ -69,7 +67,5 @@ class BaseDomainSettings(BaseModel):
                 elif annotation is bool or annotation is (bool | None):
                     data[field_name] = env_val.lower() in ("true", "1", "yes", "on")
                 elif get_origin(annotation) is list or annotation is list:
-                    data[field_name] = [
-                        item.strip() for item in env_val.split(",") if item.strip()
-                    ]
+                    data[field_name] = [item.strip() for item in env_val.split(",") if item.strip()]
         return cls(**data)

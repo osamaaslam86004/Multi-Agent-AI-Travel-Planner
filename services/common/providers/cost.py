@@ -83,9 +83,7 @@ class CostCatalog:
         key = f"{metadata.domain}:{metadata.provider_id}:{metadata.operation}"
         self._pricing_map[key] = metadata
 
-    def get_pricing(
-        self, domain: str, provider_id: str, operation: str
-    ) -> ProviderPricingMetadata:
+    def get_pricing(self, domain: str, provider_id: str, operation: str) -> ProviderPricingMetadata:
         key = f"{domain}:{provider_id}:{operation}"
         if key in self._pricing_map:
             return self._pricing_map[key]
@@ -105,9 +103,7 @@ class CostCatalog:
         operation: str = "search",
         request_units: int = 1,
     ) -> ProviderCostEstimate:
-        return self.calculate_cost(
-            domain, provider_id, operation, quantity=request_units
-        )
+        return self.calculate_cost(domain, provider_id, operation, quantity=request_units)
 
     def calculate_cost(
         self,
@@ -149,9 +145,7 @@ class CostCatalog:
         qty = Decimal(str(max(1, quantity)))
         est_val = pricing.unit_cost * qty
         act_qty = (
-            Decimal(str(max(1, actual_results_count)))
-            if actual_results_count is not None
-            else qty
+            Decimal(str(max(1, actual_results_count))) if actual_results_count is not None else qty
         )
         act_val = (
             pricing.unit_cost * act_qty

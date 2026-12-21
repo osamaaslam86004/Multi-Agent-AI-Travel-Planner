@@ -42,10 +42,7 @@ def rank_activities(
         # Category filter
         if category:
             cat_norm = category.lower().strip()
-            if (
-                cat_norm not in act.category.lower()
-                and act.category.lower() not in cat_norm
-            ):
+            if cat_norm not in act.category.lower() and act.category.lower() not in cat_norm:
                 continue
         # Family suitability filter (if strictly requested)
         if family_only and act.family_suitable is False:

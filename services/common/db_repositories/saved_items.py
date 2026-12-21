@@ -59,9 +59,7 @@ async def db_get_saved_items(
                             "tenant_id": r[2],
                             "item_type": r[3],
                             "title": r[4],
-                            "payload": json.loads(r[5])
-                            if isinstance(r[5], str)
-                            else r[5],
+                            "payload": json.loads(r[5]) if isinstance(r[5], str) else r[5],
                             "tags": json.loads(r[6]) if isinstance(r[6], str) else r[6],
                             "created_at": str(r[7]) if r[7] else None,
                         }
@@ -70,9 +68,7 @@ async def db_get_saved_items(
     return [s for s in _in_memory_db["saved_items"] if s.get("user_id") == user_id]
 
 
-async def db_delete_saved_item(
-    saved_id: str, user_id: str, tenant_id: str = "default"
-) -> bool:
+async def db_delete_saved_item(saved_id: str, user_id: str, tenant_id: str = "default") -> bool:
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:

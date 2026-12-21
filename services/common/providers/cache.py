@@ -87,7 +87,9 @@ class CacheKeyManager:
             f"dt:{dt_str}|ver:{schema_version.strip()}|inv:{inv_str}"
         )
         hash_hex = hashlib.sha256(raw_fingerprint.encode("utf-8")).hexdigest()[:16]
-        return f"{domain.strip().lower()}:cache:{tenant_id.strip()}:{provider_id.strip()}:{hash_hex}"
+        return (
+            f"{domain.strip().lower()}:cache:{tenant_id.strip()}:{provider_id.strip()}:{hash_hex}"
+        )
 
     @staticmethod
     def is_stale(expires_at_iso: str | None) -> bool:
@@ -100,9 +102,7 @@ class CacheKeyManager:
                 exp_dt = exp_dt.replace(tzinfo=UTC)
             return datetime.now(UTC) > exp_dt
         except Exception as exc:  # noqa: BLE001
-            logger.debug(
-                "Failed parsing expires_at timestamp '%s': %s", expires_at_iso, exc
-            )
+            logger.debug("Failed parsing expires_at timestamp '%s': %s", expires_at_iso, exc)
             return False
 
 
@@ -115,9 +115,7 @@ class CacheInvalidator:
     def __init__(self) -> None:
         self._invalidation_tokens: dict[str, str] = {}
 
-    def get_invalidation_token(
-        self, tenant_id: str, domain: str, provider_id: str
-    ) -> str:
+    def get_invalidation_token(self, tenant_id: str, domain: str, provider_id: str) -> str:
         key = f"{tenant_id}:{domain}:{provider_id}"
         if key not in self._invalidation_tokens:
             self._invalidation_tokens[key] = "v1"

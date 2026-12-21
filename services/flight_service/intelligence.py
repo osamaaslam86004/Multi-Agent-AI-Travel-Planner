@@ -63,9 +63,7 @@ def assess_connection_risk(itinerary: FlightItineraryOffer) -> ConnectionRiskAss
         # Layover duration risk
         if lay.duration_minutes < 45:
             risk_score += 0.4
-            risk_factors.append(
-                f"Short connection time ({lay.duration_minutes}m < 45m)"
-            )
+            risk_factors.append(f"Short connection time ({lay.duration_minutes}m < 45m)")
         elif lay.duration_minutes < 60:
             risk_score += 0.2
             risk_factors.append(f"Tight connection time ({lay.duration_minutes}m)")
@@ -159,8 +157,7 @@ def compare_flight_prices(
     base_pax = itineraries[0].passenger_count
     for offer in itineraries:
         comparable = (
-            offer.total_price.currency == base_currency
-            and offer.passenger_count == base_pax
+            offer.total_price.currency == base_currency and offer.passenger_count == base_pax
         )
         comparisons.append(
             {

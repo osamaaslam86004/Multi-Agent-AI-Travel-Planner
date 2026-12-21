@@ -56,9 +56,7 @@ async def check_cancellation_fence(trip_id: str, tenant_id: str) -> bool:
     """Checks whether a trip or workflow execution has been fenced by cancellation (Section 13.4)."""
     if event_bus.client:
         try:
-            status = await event_bus.client.hget(
-                f"tenant:{tenant_id}:barrier:{trip_id}", "status"
-            )
+            status = await event_bus.client.hget(f"tenant:{tenant_id}:barrier:{trip_id}", "status")
             if status == "CANCELLED":
                 return True
         except Exception:  # noqa: BLE001, S110
@@ -122,8 +120,7 @@ async def reconcile_stale_workflows() -> int:
                 )
                 # Check active execution fence
                 if trip_status != "CANCELLED" and (
-                    active_cid != correlation_id
-                    or trip_status not in ("PLANNING", "EDITING")
+                    active_cid != correlation_id or trip_status not in ("PLANNING", "EDITING")
                 ):
                     logger.info(
                         f"Attempt '{attempt_id}' is no longer active for trip '{trip_id}' (active: '{active_cid}'); marking STALE."
@@ -206,23 +203,15 @@ async def reconcile_stale_workflows() -> int:
                 for requested_domain in agent_domains:
                     domain = settings.normalize_domain(requested_domain)
                     d_state = domain_states.get(domain, {})
-                    d_status = (
-                        d_state.get("status") if isinstance(d_state, dict) else None
-                    )
-                    d_attempts = (
-                        d_state.get("attempt_count", 0)
-                        if isinstance(d_state, dict)
-                        else 0
-                    )
+                    d_status = d_state.get("status") if isinstance(d_state, dict) else None
+                    d_attempts = d_state.get("attempt_count", 0) if isinstance(d_state, dict) else 0
                     has_barrier_res = f"{domain}_results" in barrier_data
                     if d_status == "COMPLETED" or has_barrier_res:
                         domain_states[domain] = {
                             "status": "COMPLETED",
                             "attempt_count": max(d_attempts, 1),
                             "completed_at": (
-                                d_state.get("completed_at")
-                                if isinstance(d_state, dict)
-                                else None
+                                d_state.get("completed_at") if isinstance(d_state, dict) else None
                             )
                             or datetime.now(UTC).isoformat(),
                         }
@@ -364,9 +353,7 @@ async def reconcile_stale_workflows() -> int:
                     continue
                 # Case C: Retry budget exhausted for failed domains
                 if missing_or_failed and not eligible_for_retry:
-                    has_any_results = any(
-                        f"{d}_results" in barrier_data for d in agent_domains
-                    )
+                    has_any_results = any(f"{d}_results" in barrier_data for d in agent_domains)
                     final_status = "PARTIAL" if has_any_results else "FAILED"
                     logger.warning(
                         f"Reconciler marking trip '{trip_id}' as {final_status} (retry budget exhausted for {missing_or_failed})"
@@ -484,9 +471,7 @@ async def handle_readiness(request: web.Request) -> web.Response:
     redis_ok = await event_bus.health_check()
     env = get_settings().app.environment.lower()
     if db_ok and redis_ok and not stop_event.is_set():
-        return web.json_response(
-            {"status": "READY", "database": "connected", "redis": "connected"}
-        )
+        return web.json_response({"status": "READY", "database": "connected", "redis": "connected"})
     if env in ("production", "staging"):
         return web.json_response(
             {"status": "UNHEALTHY", "database": db_ok, "redis": redis_ok}, status=503

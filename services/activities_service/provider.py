@@ -46,16 +46,10 @@ from services.common.resilience import CircuitBreaker
 from services.common.schemas import ProviderResult
 
 logger = logging.getLogger("travelbrain.activities_provider")
-viator_breaker = CircuitBreaker(
-    "ViatorActivitiesBreaker", fail_max=3, reset_timeout=30.0
-)
+viator_breaker = CircuitBreaker("ViatorActivitiesBreaker", fail_max=3, reset_timeout=30.0)
 peek_breaker = CircuitBreaker("PeekActivitiesBreaker", fail_max=3, reset_timeout=30.0)
-places_breaker = CircuitBreaker(
-    "GooglePlacesActivitiesBreaker", fail_max=3, reset_timeout=30.0
-)
-osm_breaker = CircuitBreaker(
-    "OSMOverpassActivitiesBreaker", fail_max=3, reset_timeout=30.0
-)
+places_breaker = CircuitBreaker("GooglePlacesActivitiesBreaker", fail_max=3, reset_timeout=30.0)
+osm_breaker = CircuitBreaker("OSMOverpassActivitiesBreaker", fail_max=3, reset_timeout=30.0)
 
 
 class ActivitiesProviderRegistry:
@@ -110,9 +104,7 @@ class ActivitiesProvider:
                     socket_timeout=2.0,
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.debug(
-                    "Redis connection unavailable for activities_service: %s", exc
-                )
+                logger.debug("Redis connection unavailable for activities_service: %s", exc)
                 self._redis = None
         return self._redis
 
@@ -130,7 +122,9 @@ class ActivitiesProvider:
         """
         dest_norm = destination.strip() or "Global Destination"
         ctx = context or ActivityContext(tenant_id=tenant_id)
-        cache_key = f"act_cache:{tenant_id}:{hashlib.sha256(dest_norm.lower().encode()).hexdigest()[:16]}"
+        cache_key = (
+            f"act_cache:{tenant_id}:{hashlib.sha256(dest_norm.lower().encode()).hexdigest()[:16]}"
+        )
         redis_client = await self.get_redis()
         if redis_client is not None:
             try:
@@ -151,9 +145,7 @@ class ActivitiesProvider:
                         return ActivitySearchPayload(**val)
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Activities lock recheck error: %s", exc)
-            payload = await self._execute_tiered_search(
-                dest_norm, category, max_price, ctx
-            )
+            payload = await self._execute_tiered_search(dest_norm, category, max_price, ctx)
             if redis_client is not None and payload and not payload.degraded:
                 try:
                     await redis_client.setex(
@@ -189,11 +181,7 @@ class ActivitiesProvider:
                         {"destination": destination, "category": category},
                         context,
                     )
-                    if (
-                        res
-                        and res.structured_data
-                        and "activities" in res.structured_data
-                    ):
+                    if res and res.structured_data and "activities" in res.structured_data:
                         for item in res.structured_data["activities"]:
                             raw_activities.append(normalize_activity_entity(item, pid))
                 except Exception as exc:  # noqa: BLE001
@@ -211,11 +199,7 @@ class ActivitiesProvider:
                         {"destination": destination, "category": category},
                         context,
                     )
-                    if (
-                        res
-                        and res.structured_data
-                        and "activities" in res.structured_data
-                    ):
+                    if res and res.structured_data and "activities" in res.structured_data:
                         for item in res.structured_data["activities"]:
                             raw_activities.append(normalize_activity_entity(item, pid))
                 except Exception as exc:  # noqa: BLE001
@@ -230,21 +214,13 @@ class ActivitiesProvider:
                         {"destination": destination},
                         context,
                     )
-                    if (
-                        res
-                        and res.structured_data
-                        and "activities" in res.structured_data
-                    ):
+                    if res and res.structured_data and "activities" in res.structured_data:
                         for item in res.structured_data["activities"]:
                             raw_activities.append(
-                                normalize_activity_entity(
-                                    item, "tripadvisor_content_mcp"
-                                )
+                                normalize_activity_entity(item, "tripadvisor_content_mcp")
                             )
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Tier 3 UGC provider tripadvisor_content_mcp failed: %s", exc
-                    )
+                    logger.warning("Tier 3 UGC provider tripadvisor_content_mcp failed: %s", exc)
         # Tier 4: Fallback if no structured activities discovered
         degraded = False
         if not raw_activities and self.registry.is_enabled("web_research_fallback_mcp"):
@@ -257,16 +233,10 @@ class ActivitiesProvider:
                         {"destination": destination},
                         context,
                     )
-                    if (
-                        res
-                        and res.structured_data
-                        and "activities" in res.structured_data
-                    ):
+                    if res and res.structured_data and "activities" in res.structured_data:
                         for item in res.structured_data["activities"]:
                             raw_activities.append(
-                                normalize_activity_entity(
-                                    item, "web_research_fallback_mcp"
-                                )
+                                normalize_activity_entity(item, "web_research_fallback_mcp")
                             )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Tier 4 web fallback provider failed: %s", exc)
@@ -319,9 +289,7 @@ class ActivitiesProvider:
                     if res and not res.degraded:
                         return res
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Inventory availability provider %s failed: %s", pid, exc
-                    )
+                    logger.warning("Inventory availability provider %s failed: %s", pid, exc)
         # Fail closed for availability (No POI/UGC fallback)
         now_utc = datetime.now(UTC)
         return ProviderResult(

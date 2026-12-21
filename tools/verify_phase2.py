@@ -66,9 +66,7 @@ async def test_trip_access_control():
         user_query="Paris trip",
     )
     assert await db_can_access_trip("usr_owner", cid, "tenant_alpha", "read") is True
-    assert (
-        await db_can_access_trip("usr_stranger", cid, "tenant_alpha", "read") is False
-    )
+    assert await db_can_access_trip("usr_stranger", cid, "tenant_alpha", "read") is False
     await db_save_trip_share(
         {
             "trip_id": cid,
@@ -77,10 +75,7 @@ async def test_trip_access_control():
             "permission_level": "read",
         }
     )
-    assert (
-        await db_can_access_trip("usr_collaborator", cid, "tenant_alpha", "read")
-        is True
-    )
+    assert await db_can_access_trip("usr_collaborator", cid, "tenant_alpha", "read") is True
     logger.info("-> Trip ACL: PASS")
 
 
@@ -115,8 +110,7 @@ async def run_harness():
         logger.info("=== ALL PHASE 2 INTEGRATION TESTS PASSED ===")
     except EXPECTED_HARNESS_ERRORS as exc:
         logger.warning(
-            "Integration DB check skipped (Live DB offline; testing deferred per"
-            " roadmap.md): %s",
+            "Integration DB check skipped (Live DB offline; testing deferred per roadmap.md): %s",
             exc,
         )
 

@@ -76,9 +76,7 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
             indoor_outdoor=IndoorOutdoorClassification.OUTDOOR,
         )
         self.assertEqual(act.title, "Colosseum Guided Tour")
-        self.assertEqual(
-            act.reservation_status, ReservationRequirement.RESERVATION_REQUIRED
-        )
+        self.assertEqual(act.reservation_status, ReservationRequirement.RESERVATION_REQUIRED)
         self.assertTrue(act.family_suitable)
 
     def test_activity_normalization_and_strict_evidence(self):
@@ -88,12 +86,8 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
             "title": " Vatican Museums & Sistine Chapel ",
             "category": "Museum",
             "duration": "2.5",  # 2.5 hours -> 150 minutes
-            "ticket_prices": [
-                {"amount": "30.00", "currency": "EUR", "age_group": "adult"}
-            ],
-            "opening_hours": [
-                {"day_of_week": 2, "open_time": "08:30", "close_time": "18:00"}
-            ],
+            "ticket_prices": [{"amount": "30.00", "currency": "EUR", "age_group": "adult"}],
+            "opening_hours": [{"day_of_week": 2, "open_time": "08:30", "close_time": "18:00"}],
             "booking_url": "https://example.com/vatican/tickets",
             "reservation_status": "reservation_required",
             "wheelchair": "yes",
@@ -105,9 +99,7 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(act.ticket_prices), 1)
         self.assertIsInstance(act.ticket_prices[0].amount, Decimal)
         self.assertEqual(act.ticket_prices[0].amount, Decimal("30.00"))
-        self.assertEqual(
-            act.reservation_status, ReservationRequirement.RESERVATION_REQUIRED
-        )
+        self.assertEqual(act.reservation_status, ReservationRequirement.RESERVATION_REQUIRED)
         self.assertTrue(act.accessible)
         self.assertIsNone(act.family_suitable)  # Evidence-only strictness
         self.assertEqual(act.booking_url, "https://example.com/vatican/tickets")
@@ -170,9 +162,7 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
             title="Uffizi Gallery Tour",
             duration_minutes=180,
             opening_hours=[
-                ActivityOpeningHours(
-                    day_of_week=2, open_time="08:15", close_time="18:50"
-                )
+                ActivityOpeningHours(day_of_week=2, open_time="08:15", close_time="18:50")
             ],
             reservation_status=ReservationRequirement.RESERVATION_REQUIRED,
             indoor_outdoor=IndoorOutdoorClassification.INDOOR,
@@ -182,9 +172,7 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
         c = constraints[0]
         self.assertEqual(c.activity_id, "act_101")
         self.assertEqual(c.duration_minutes, 180)
-        self.assertEqual(
-            c.reservation_status, ReservationRequirement.RESERVATION_REQUIRED
-        )
+        self.assertEqual(c.reservation_status, ReservationRequirement.RESERVATION_REQUIRED)
         self.assertEqual(c.indoor_outdoor, IndoorOutdoorClassification.INDOOR)
         self.assertEqual(len(c.opening_intervals), 1)
 
@@ -276,9 +264,7 @@ class TestActivitiesExpansion(unittest.IsolatedAsyncioTestCase):
             patch.object(act_worker, "db_is_workflow_current", return_value=True),
             patch.object(act_worker, "db_update_domain_attempt_state", new=AsyncMock()),
             patch.object(act_worker, "db_mark_event_processed", new=AsyncMock()),
-            patch.object(
-                act_worker.event_bus, "publish", new=AsyncMock()
-            ) as mock_publish,
+            patch.object(act_worker.event_bus, "publish", new=AsyncMock()) as mock_publish,
         ):
             await act_worker.handle_planning_initiated(event)
             mock_publish.assert_called_once()

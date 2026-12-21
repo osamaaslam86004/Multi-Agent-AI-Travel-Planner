@@ -57,9 +57,7 @@ async def db_purge_expired_trip_events(
 ) -> int:
     """Purges transient audit trip_events records older than retention threshold across all tenants in bounded batches."""
     if days < 0 or batch_size < 1:
-        raise ValueError(
-            "Retention days must be non-negative and batch_size must be positive"
-        )
+        raise ValueError("Retention days must be non-negative and batch_size must be positive")
     pool = await init_db_pool(service_name="trip_store")
     if pool is not None:
         if dry_run:
@@ -102,7 +100,5 @@ async def db_purge_expired_trip_events(
         if (e.get("created_at") and str(e["created_at"]) < cutoff.isoformat())
     ]
     if not dry_run:
-        _in_memory_db["trip_events"] = [
-            e for e in _in_memory_db["trip_events"] if e not in matched
-        ]
+        _in_memory_db["trip_events"] = [e for e in _in_memory_db["trip_events"] if e not in matched]
     return len(matched)

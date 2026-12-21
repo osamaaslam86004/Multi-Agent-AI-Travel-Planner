@@ -40,9 +40,7 @@ logger = logging.getLogger("travelbrain.destination_adapters")
 class DestinationProviderAdapter(BaseProviderAdapter):
     """Abstract Base Adapter for Destination Service providers."""
 
-    def __init__(
-        self, provider_id: str, provider_name: str, authority: SourceAuthority
-    ):
+    def __init__(self, provider_id: str, provider_name: str, authority: SourceAuthority):
         self._provider_id = provider_id
         self._provider_name = provider_name
         self._authority = authority

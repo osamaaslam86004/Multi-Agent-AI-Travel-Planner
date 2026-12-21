@@ -89,9 +89,7 @@ class TestFlightProvider(unittest.IsolatedAsyncioTestCase):
         provider._redis = broken_redis
         provider._mcp_client = fake_mcp
         with patch.object(provider, "_resolve_api_key", return_value="test-key"):
-            res = await provider.search_flights(
-                query="LHR to CDG", tenant_id="tenant_a"
-            )
+            res = await provider.search_flights(query="LHR to CDG", tenant_id="tenant_a")
         self.assertFalse(res.degraded)
         self.assertEqual(res.source, "aviationstack_mcp")
 
@@ -115,17 +113,11 @@ class TestFlightProvider(unittest.IsolatedAsyncioTestCase):
             expires_at=exp_time,
             is_stale=False,
         )
-        fake_redis.store["flight:cache:tenant_a:cached_key"] = json.dumps(
-            fake_res.model_dump()
-        )
+        fake_redis.store["flight:cache:tenant_a:cached_key"] = json.dumps(fake_res.model_dump())
         provider = FlightProvider()
         provider._redis = fake_redis
-        with patch.object(
-            provider, "_cache_key", return_value="flight:cache:tenant_a:cached_key"
-        ):
-            res = await provider.search_flights(
-                query="SFO to JFK", tenant_id="tenant_a"
-            )
+        with patch.object(provider, "_cache_key", return_value="flight:cache:tenant_a:cached_key"):
+            res = await provider.search_flights(query="SFO to JFK", tenant_id="tenant_a")
         self.assertTrue(res.is_stale)
 
 

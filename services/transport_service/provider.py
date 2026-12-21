@@ -47,9 +47,7 @@ from services.transport_service.normalizer import (
 )
 
 logger = logging.getLogger("travelbrain.transport_provider")
-transport_breaker = CircuitBreaker(
-    "GroundTransportBreaker", fail_max=5, reset_timeout=30.0
-)
+transport_breaker = CircuitBreaker("GroundTransportBreaker", fail_max=5, reset_timeout=30.0)
 
 
 class TransportProvider:
@@ -111,16 +109,11 @@ class TransportProvider:
             car_routes, car_warn = await self._search_rental_car(request, ctx)
             routes.extend(car_routes)
             warnings.extend(car_warn)
-        elif (
-            mode_filter == TransportMode.RIDESHARE or mode_filter == TransportMode.TAXI
-        ):
+        elif mode_filter == TransportMode.RIDESHARE or mode_filter == TransportMode.TAXI:
             ride_routes, ride_warn = await self._search_rideshare(request, ctx)
             routes.extend(ride_routes)
             warnings.extend(ride_warn)
-        elif (
-            mode_filter == TransportMode.PUBLIC_TRANSIT
-            or mode_filter == TransportMode.RAIL
-        ):
+        elif mode_filter == TransportMode.PUBLIC_TRANSIT or mode_filter == TransportMode.RAIL:
             transit_routes, transit_warn = await self._search_transit(request, ctx)
             routes.extend(transit_routes)
             warnings.extend(transit_warn)
@@ -280,9 +273,7 @@ class TransportProvider:
             if not adapter:
                 continue
             # Feature flag & rate limit check
-            if not global_provider_registry.is_enabled(
-                "transport", p_id, ctx.tenant_id
-            ):
+            if not global_provider_registry.is_enabled("transport", p_id, ctx.tenant_id):
                 continue
             prov_ctx = ProviderContext(
                 tenant_id=ctx.tenant_id,

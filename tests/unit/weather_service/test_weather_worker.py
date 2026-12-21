@@ -33,17 +33,13 @@ class TestWeatherWorker(unittest.IsolatedAsyncioTestCase):
             domain="weather",
         )
         with (
-            patch.object(
-                weather_worker, "db_is_event_processed", AsyncMock(return_value=False)
-            ),
+            patch.object(weather_worker, "db_is_event_processed", AsyncMock(return_value=False)),
             patch.object(
                 weather_worker,
                 "db_is_workflow_cancelled",
                 AsyncMock(return_value=False),
             ),
-            patch.object(
-                weather_worker, "db_is_workflow_current", AsyncMock(return_value=True)
-            ),
+            patch.object(weather_worker, "db_is_workflow_current", AsyncMock(return_value=True)),
             patch.object(weather_worker, "db_update_domain_attempt_state", AsyncMock()),
             patch.object(weather_worker, "db_mark_event_processed", AsyncMock()),
             patch.object(
@@ -58,9 +54,7 @@ class TestWeatherWorker(unittest.IsolatedAsyncioTestCase):
             provider_call = mock_get.await_args.kwargs
             self.assertEqual(provider_call["tenant_id"], "tenant_a")
             self.assertEqual(provider_call["context"].trip_id, evt.data["trip_id"])
-            self.assertEqual(
-                provider_call["context"].correlation_id, evt.data["correlation_id"]
-            )
+            self.assertEqual(provider_call["context"].correlation_id, evt.data["correlation_id"])
             self.assertEqual(provider_call["context"].event_id, evt.id)
             mock_pub.assert_awaited_once()
             stream, out_event = mock_pub.call_args.args

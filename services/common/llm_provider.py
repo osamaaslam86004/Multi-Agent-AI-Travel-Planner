@@ -83,9 +83,7 @@ class BaseLLMProvider(ABC):
             match = re.search(r"(\{.*\})", cleaned, re.DOTALL)
             if match:
                 return dict(json.loads(match.group(1)))
-            raise ValueError(
-                f"Failed to parse structured JSON from text: {text[:200]}..."
-            )
+            raise ValueError(f"Failed to parse structured JSON from text: {text[:200]}...")
 
 
 # ============================================================================
@@ -100,9 +98,7 @@ class GroqLLMProvider(BaseLLMProvider):
         model_name: str | None = None,
     ):
         self.api_key = api_key or get_settings().llm.groq_api_key or ""
-        selected_model = (
-            model_name or get_settings().llm.groq_model or "llama-3.3-70b-versatile"
-        )
+        selected_model = model_name or get_settings().llm.groq_model or "llama-3.3-70b-versatile"
         super().__init__(provider_name="groq", model_name=selected_model)
         self._llm = None
 
@@ -139,12 +135,8 @@ class GroqLLMProvider(BaseLLMProvider):
             token_usage["completion_tokens"] = raw_usage.get("completion_tokens", 0)
             token_usage["total_tokens"] = raw_usage.get("total_tokens", 0)
         elif hasattr(response, "usage_metadata") and response.usage_metadata:
-            token_usage["prompt_tokens"] = response.usage_metadata.get(
-                "input_tokens", 0
-            )
-            token_usage["completion_tokens"] = response.usage_metadata.get(
-                "output_tokens", 0
-            )
+            token_usage["prompt_tokens"] = response.usage_metadata.get("input_tokens", 0)
+            token_usage["completion_tokens"] = response.usage_metadata.get("output_tokens", 0)
             token_usage["total_tokens"] = response.usage_metadata.get("total_tokens", 0)
         return LLMResult(
             content=str(response.content),
@@ -168,9 +160,7 @@ class GroqLLMProvider(BaseLLMProvider):
             f"You MUST respond ONLY with a valid JSON object matching this schema:\n{schema_str}\n"
             "Do NOT include markdown formatting or explanations."
         )
-        augmented_messages = [SystemMessage(content=system_instruction)] + list(
-            messages
-        )
+        augmented_messages = [SystemMessage(content=system_instruction)] + list(messages)
         client = self._get_client(
             temperature=temperature,
             model_kwargs={"response_format": {"type": "json_object"}},
@@ -209,9 +199,7 @@ class GeminiLLMProvider(BaseLLMProvider):
         model_name: str | None = None,
     ):
         self.api_key = api_key or get_settings().llm.gemini_api_key or ""
-        selected_model = (
-            model_name or get_settings().llm.gemini_model or "gemini-2.5-flash"
-        )
+        selected_model = model_name or get_settings().llm.gemini_model or "gemini-2.5-flash"
         super().__init__(provider_name="gemini", model_name=selected_model)
 
     def is_available(self) -> bool:
@@ -252,9 +240,7 @@ class GeminiLLMProvider(BaseLLMProvider):
             body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
         start_time = time.perf_counter()
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                endpoint, json=body, headers={"x-goog-api-key": self.api_key}
-            )
+            resp = await client.post(endpoint, json=body, headers={"x-goog-api-key": self.api_key})
             latency_ms = (time.perf_counter() - start_time) * 1000.0
             resp.raise_for_status()
             data = resp.json()
@@ -299,16 +285,13 @@ class GeminiLLMProvider(BaseLLMProvider):
             body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
         start_time = time.perf_counter()
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                endpoint, json=body, headers={"x-goog-api-key": self.api_key}
-            )
+            resp = await client.post(endpoint, json=body, headers={"x-goog-api-key": self.api_key})
             latency_ms = (time.perf_counter() - start_time) * 1000.0
             resp.raise_for_status()
             data = resp.json()
         candidates = data.get("candidates", [])
         content = "".join(
-            part.get("text", "")
-            for part in candidates[0].get("content", {}).get("parts", [])
+            part.get("text", "") for part in candidates[0].get("content", {}).get("parts", [])
         )
         parsed_data = self._extract_json_from_text(content)
         usage = data.get("usageMetadata", {})
@@ -364,9 +347,7 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
             self._endpoint_available = False
         return bool(self._endpoint_available)
 
-    def _convert_messages_to_dict(
-        self, messages: list[BaseMessage]
-    ) -> list[dict[str, Any]]:
+    def _convert_messages_to_dict(self, messages: list[BaseMessage]) -> list[dict[str, Any]]:
         formatted = []
         for msg in messages:
             if isinstance(msg, SystemMessage):
@@ -414,9 +395,7 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
                 }
             else:
                 body["response_format"] = {"type": "json_object"}
-        async with httpx.AsyncClient(
-            timeout=get_settings().llm.timeout_seconds
-        ) as client:
+        async with httpx.AsyncClient(timeout=get_settings().llm.timeout_seconds) as client:
             response = await client.post(
                 f"{self.endpoint_url}/chat/completions",
                 json=body,
@@ -427,13 +406,9 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise RuntimeError(
-                "Local runtime returned an invalid chat completion"
-            ) from exc
+            raise RuntimeError("Local runtime returned an invalid chat completion") from exc
         usage = data.get("usage", {})
-        cached = int(
-            usage.get("prompt_tokens_details", {}).get("cached_tokens", 0) or 0
-        )
+        cached = int(usage.get("prompt_tokens_details", {}).get("cached_tokens", 0) or 0)
         tokens = {
             "prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
             "completion_tokens": int(usage.get("completion_tokens", 0) or 0),
@@ -449,9 +424,7 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
         **kwargs: Any,
     ) -> LLMResult:
         start_time = time.perf_counter()
-        content, token_usage, cached = await self._request(
-            messages, temperature, **kwargs
-        )
+        content, token_usage, cached = await self._request(messages, temperature, **kwargs)
         return LLMResult(
             content=content,
             provider_name=self.provider_name,

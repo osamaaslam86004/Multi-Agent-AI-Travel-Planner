@@ -28,15 +28,11 @@ def upgrade() -> None:
     )
     op.execute("ALTER TABLE processed_events ENABLE ROW LEVEL SECURITY;")
     op.execute("ALTER TABLE processed_events FORCE ROW LEVEL SECURITY;")
-    op.execute(
-        "DROP POLICY IF EXISTS tenant_isolation_processed_events ON processed_events;"
-    )
+    op.execute("DROP POLICY IF EXISTS tenant_isolation_processed_events ON processed_events;")
     op.execute(
         "\n        CREATE POLICY tenant_isolation_processed_events ON processed_events\n        FOR ALL\n        USING (tenant_id = current_setting('app.current_tenant_id', false))\n        WITH CHECK (tenant_id = current_setting('app.current_tenant_id', false));\n    "
     )
-    op.execute(
-        "ALTER TABLE processed_events DROP CONSTRAINT IF EXISTS processed_events_pkey;"
-    )
+    op.execute("ALTER TABLE processed_events DROP CONSTRAINT IF EXISTS processed_events_pkey;")
     op.execute(
         "ALTER TABLE processed_events ADD CONSTRAINT processed_events_pkey PRIMARY KEY (tenant_id, event_id, consumer_group);"
     )
@@ -44,9 +40,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("SET lock_timeout = '5s';")
-    op.execute(
-        "ALTER TABLE processed_events DROP CONSTRAINT IF EXISTS processed_events_pkey;"
-    )
+    op.execute("ALTER TABLE processed_events DROP CONSTRAINT IF EXISTS processed_events_pkey;")
     op.execute(
         "ALTER TABLE processed_events ADD CONSTRAINT processed_events_pkey PRIMARY KEY (event_id, consumer_group);"
     )

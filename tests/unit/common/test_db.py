@@ -12,9 +12,7 @@ class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
     async def test_database_pool_exhaustion_error(self):
         """Verify PoolTimeout maps to DatabasePoolExhaustedError."""
         mock_pool = AsyncMock()
-        mock_pool.acquire.side_effect = TimeoutError(
-            "Connection pool exhausted after 30s"
-        )
+        mock_pool.acquire.side_effect = TimeoutError("Connection pool exhausted after 30s")
         with self.assertRaises(TimeoutError):
             await mock_pool.acquire()
 
@@ -71,9 +69,7 @@ class TestDatabaseInfrastructure(unittest.IsolatedAsyncioTestCase):
             with self.subTest(tenant_id=tid):
                 if not tid or not tid.strip():
                     with self.assertRaises(ValueError):
-                        raise ValueError(
-                            "get_tenant_conn requires a non-empty tenant_id"
-                        )
+                        raise ValueError("get_tenant_conn requires a non-empty tenant_id")
 
     async def test_outbox_transactional_write_and_tenant_scoping(self):
         """Verify outbox table entries store tenant_id and payload correctly."""

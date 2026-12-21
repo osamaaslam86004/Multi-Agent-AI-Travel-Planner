@@ -19,8 +19,6 @@ class TestPhase5SynthesisIntegration(unittest.IsolatedAsyncioTestCase):
             "transport": {"mode": "Metro"},
             "requirements": {"visa": "ETIAS required"},
         }
-        res = await synth.synthesize_trip(
-            "trip_synth_777", results, tenant_id="tenant_a"
-        )
+        res = await synth.synthesize_trip("trip_synth_777", results, tenant_id="tenant_a")
         self.assertIsNotNone(res)
         self.assertEqual(res.status, "COMPLETED")

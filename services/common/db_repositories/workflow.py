@@ -14,9 +14,7 @@ from services.common.db_repositories.connections import (
 logger = logging.getLogger("travelbrain.db")
 
 
-async def db_is_event_processed(
-    tenant_id: str, event_id: str, consumer_group: str
-) -> bool:
+async def db_is_event_processed(tenant_id: str, event_id: str, consumer_group: str) -> bool:
     """
     Checks consumer idempotency ledger for processed events (Gap H).
     """
@@ -33,9 +31,7 @@ async def db_is_event_processed(
     return False
 
 
-async def db_mark_event_processed(
-    tenant_id: str, event_id: str, consumer_group: str
-) -> bool:
+async def db_mark_event_processed(tenant_id: str, event_id: str, consumer_group: str) -> bool:
     """
     Records event processing in consumer idempotency ledger (Gap H).
     """
@@ -106,10 +102,7 @@ async def db_is_workflow_current(
                     if not row:
                         return False
                     status, active_cid = row[0], row[1]
-                    if (
-                        status not in ("PLANNING", "EDITING")
-                        or active_cid != correlation_id
-                    ):
+                    if status not in ("PLANNING", "EDITING") or active_cid != correlation_id:
                         return False
                     await cur.execute(
                         "SELECT status FROM trip_workflow_attempts WHERE correlation_id = %s AND trip_id = %s AND tenant_id = %s ORDER BY created_at DESC LIMIT 1;",
@@ -191,8 +184,7 @@ async def db_get_workflow_attempt(
     # In-memory fallback
     for att in reversed(_in_memory_db.get("trip_workflow_attempts", [])):
         if (
-            att.get("correlation_id") == correlation_id
-            or att.get("trip_id") == correlation_id
+            att.get("correlation_id") == correlation_id or att.get("trip_id") == correlation_id
         ) and att.get("tenant_id") == tenant_id:
             return cast(dict[str, Any], att)
     return None
@@ -225,9 +217,7 @@ async def db_update_domain_attempt_state(
                     row = await cur.fetchone()
                     dom_states: dict[str, Any] = {}
                     if row and row[0]:
-                        dom_states = (
-                            row[0] if isinstance(row[0], dict) else json.loads(row[0])
-                        )
+                        dom_states = row[0] if isinstance(row[0], dict) else json.loads(row[0])
                     curr_d_state = dom_states.get(domain, {})
                     prev_count = (
                         curr_d_state.get("attempt_count", 0)
@@ -289,8 +279,7 @@ async def db_update_domain_attempt_state(
     # In-memory fallback
     for att in _in_memory_db.get("trip_workflow_attempts", []):
         if (
-            att.get("correlation_id") == correlation_id
-            or att.get("trip_id") == correlation_id
+            att.get("correlation_id") == correlation_id or att.get("trip_id") == correlation_id
         ) and att.get("tenant_id") == tenant_id:
             dom_states = att.get("domain_states", {})
             curr_d = dom_states.get(domain, {})
@@ -298,27 +287,19 @@ async def db_update_domain_attempt_state(
             eff_cnt = (
                 attempt_count
                 if attempt_count is not None
-                else (
-                    prev_cnt + 1
-                    if status in ("RUNNING", "QUEUED")
-                    else max(prev_cnt, 1)
-                )
+                else (prev_cnt + 1 if status in ("RUNNING", "QUEUED") else max(prev_cnt, 1))
             )
             dom_states[domain] = {
                 "status": status,
                 "attempt_count": eff_cnt,
-                "started_at": (
-                    curr_d.get("started_at") if isinstance(curr_d, dict) else None
-                )
+                "started_at": (curr_d.get("started_at") if isinstance(curr_d, dict) else None)
                 or (now_iso if status in ("RUNNING", "QUEUED") else None),
                 "completed_at": now_iso
                 if status in ("COMPLETED", "FAILED")
                 else (curr_d.get("completed_at") if isinstance(curr_d, dict) else None),
                 "last_error_code": error_code
                 if error_code is not None
-                else (
-                    curr_d.get("last_error_code") if isinstance(curr_d, dict) else None
-                ),
+                else (curr_d.get("last_error_code") if isinstance(curr_d, dict) else None),
                 "retryable": retryable,
                 "updated_at": now_iso,
             }

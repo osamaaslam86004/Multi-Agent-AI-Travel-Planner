@@ -66,9 +66,7 @@ def _secret_cipher() -> Fernet:
         try:
             return Fernet(configured.encode())
         except Exception as exc:
-            raise RuntimeError(
-                "IDENTITY_ENCRYPTION_KEY must be a valid Fernet key"
-            ) from exc
+            raise RuntimeError("IDENTITY_ENCRYPTION_KEY must be a valid Fernet key") from exc
     if settings.app.environment.lower() in ("production", "staging"):
         raise RuntimeError("IDENTITY_ENCRYPTION_KEY is required in production/staging")
     master = settings.auth.jwt_secret_key.encode("utf-8")
@@ -89,9 +87,7 @@ def _decrypt_secret(ciphertext: str) -> str:
 async def put_once(key: str, value: dict[str, Any], ttl: int) -> None:
     r = await _redis()
     if r is not None:
-        stored = await r.set(
-            key, json.dumps(value, separators=(",", ":")), ex=ttl, nx=True
-        )
+        stored = await r.set(key, json.dumps(value, separators=(",", ":")), ex=ttl, nx=True)
         if not stored:
             raise HTTPException(status_code=409, detail="Security token collision")
         return
@@ -157,9 +153,7 @@ async def oauth_begin(
 async def oauth_consume(state: str, provider: str) -> dict[str, Any]:
     tx = await consume_once(f"oauth_tx:{digest(state)}")
     if not tx or tx.get("provider") != provider:
-        raise HTTPException(
-            status_code=401, detail="Invalid or expired OAuth transaction"
-        )
+        raise HTTPException(status_code=401, detail="Invalid or expired OAuth transaction")
     if int(tx.get("created_at", 0)) + 600 < int(time.time()):
         raise HTTPException(status_code=401, detail="OAuth transaction expired")
     return tx
@@ -181,12 +175,8 @@ async def refresh_consume(jti: str, user_id: str, sid: str, tenant_id: str) -> b
     return bool(entry and entry.get("user_id") == user_id and entry.get("sid") == sid)
 
 
-async def sudo_register(
-    jti: str, user_id: str, sid: str, action: str, ttl: int
-) -> None:
-    await put_once(
-        f"sudo:{digest(jti)}", {"user_id": user_id, "sid": sid, "action": action}, ttl
-    )
+async def sudo_register(jti: str, user_id: str, sid: str, action: str, ttl: int) -> None:
+    await put_once(f"sudo:{digest(jti)}", {"user_id": user_id, "sid": sid, "action": action}, ttl)
 
 
 async def sudo_consume(jti: str, user_id: str, sid: str, action: str) -> bool:
@@ -228,9 +218,7 @@ async def consume_mfa_login_challenge(jti: str) -> dict[str, Any] | None:
 async def store_mfa_enrollment(user_id: str, secret: str, ttl: int = 600) -> None:
     r = await _redis()
     if r is not None:
-        await r.set(
-            f"mfa_enrollment:{digest(user_id)}", _encrypt_secret(secret), ex=ttl
-        )
+        await r.set(f"mfa_enrollment:{digest(user_id)}", _encrypt_secret(secret), ex=ttl)
         return
     _in_memory_sec_state[f"mfa_enrollment:{digest(user_id)}"] = _encrypt_secret(secret)
 
@@ -254,9 +242,7 @@ async def save_mfa_secret(user_id: str, secret: str) -> None:
 
     existing = await db_get_mfa_factor(user_id)
     backup_enc = existing.get("backup_codes_encrypted", "") if existing else ""
-    await db_save_mfa_factor(
-        user_id, enc_secret, backup_enc, mfa_type="totp", enabled=True
-    )
+    await db_save_mfa_factor(user_id, enc_secret, backup_enc, mfa_type="totp", enabled=True)
     r = await _redis()
     if r is not None:
         await r.set(f"mfa_secret:{digest(user_id)}", enc_secret, ex=300)
@@ -276,9 +262,7 @@ async def get_mfa_secret(user_id: str) -> str | None:
     if fac and fac.get("secret_encrypted"):
         dec = _decrypt_secret(fac["secret_encrypted"])
         if r is not None:
-            await r.set(
-                f"mfa_secret:{digest(user_id)}", fac["secret_encrypted"], ex=300
-            )
+            await r.set(f"mfa_secret:{digest(user_id)}", fac["secret_encrypted"], ex=300)
         return dec
     if r is None and os.getenv("ENVIRONMENT", "development").lower() == "development":
         raw = _in_memory_sec_state.get(f"mfa_secret:{digest(user_id)}")
@@ -310,16 +294,12 @@ async def save_backup_codes(user_id: str, codes: list[str]) -> None:
 
     existing = await db_get_mfa_factor(user_id)
     secret_enc = existing.get("secret_encrypted", "") if existing else ""
-    await db_save_mfa_factor(
-        user_id, secret_enc, enc_codes, mfa_type="totp", enabled=True
-    )
+    await db_save_mfa_factor(user_id, secret_enc, enc_codes, mfa_type="totp", enabled=True)
     r = await _redis()
     if r is not None:
         await r.delete(f"mfa_backup:{digest(user_id)}")
     elif os.getenv("ENVIRONMENT", "development").lower() == "development":
-        _in_memory_sec_state[f"mfa_backup:{digest(user_id)}"] = [
-            digest(c) for c in codes
-        ]
+        _in_memory_sec_state[f"mfa_backup:{digest(user_id)}"] = [digest(c) for c in codes]
 
 
 async def consume_backup_code(user_id: str, code: str) -> bool:
@@ -363,14 +343,10 @@ async def consume_backup_code(user_id: str, code: str) -> bool:
     return False
 
 
-async def revoke_session(
-    sid: str, user_id: str, tenant_id: str, ttl: int = 86400
-) -> None:
+async def revoke_session(sid: str, user_id: str, tenant_id: str, ttl: int = 86400) -> None:
     r = await _redis()
     if r is not None:
-        await r.set(
-            f"tenant:{tenant_id}:auth:revoked:sid:{digest(sid)}", user_id, ex=ttl
-        )
+        await r.set(f"tenant:{tenant_id}:auth:revoked:sid:{digest(sid)}", user_id, ex=ttl)
     _in_memory_sec_state[f"tenant:{tenant_id}:auth:revoked:sid:{digest(sid)}"] = user_id
 
 
@@ -378,14 +354,10 @@ async def is_session_revoked(sid: str, tenant_id: str) -> bool:
     r = await _redis()
     if r is not None:
         return bool(await r.get(f"tenant:{tenant_id}:auth:revoked:sid:{digest(sid)}"))
-    return bool(
-        _in_memory_sec_state.get(f"tenant:{tenant_id}:auth:revoked:sid:{digest(sid)}")
-    )
+    return bool(_in_memory_sec_state.get(f"tenant:{tenant_id}:auth:revoked:sid:{digest(sid)}"))
 
 
-async def check_and_mark_totp_used(
-    user_id: str, code: str, window_seconds: int = 90
-) -> bool:
+async def check_and_mark_totp_used(user_id: str, code: str, window_seconds: int = 90) -> bool:
     """Returns True if TOTP code was already used within window_seconds (replay prevention), False if first use."""
     key = f"totp_used:{digest(user_id)}:{digest(code)}"
     r = await _redis()

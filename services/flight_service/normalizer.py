@@ -141,9 +141,7 @@ def calculate_layovers(
             bool(curr_seg.destination_terminal and next_seg.origin_terminal)
             and curr_seg.destination_terminal != next_seg.origin_terminal
         )
-        self_transfer = (
-            curr_seg.marketing_airline.lower() != next_seg.marketing_airline.lower()
-        )
+        self_transfer = curr_seg.marketing_airline.lower() != next_seg.marketing_airline.lower()
         duration = 0
         if curr_seg.arrival_time_utc and next_seg.departure_time_utc:
             try:
@@ -157,9 +155,7 @@ def calculate_layovers(
         is_short = duration < min_connection_time_minutes
         notes = []
         if is_short:
-            notes.append(
-                f"Short layover ({duration}m < min {min_connection_time_minutes}m)"
-            )
+            notes.append(f"Short layover ({duration}m < min {min_connection_time_minutes}m)")
         if self_transfer:
             notes.append("Self-transfer required between separate airlines")
         if term_change:

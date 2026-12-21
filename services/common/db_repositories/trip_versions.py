@@ -38,9 +38,7 @@ async def db_get_trip_version(
                             "trip_id": r[1],
                             "tenant_id": r[2],
                             "version_number": r[3],
-                            "snapshot_payload": json.loads(r[4])
-                            if isinstance(r[4], str)
-                            else r[4],
+                            "snapshot_payload": json.loads(r[4]) if isinstance(r[4], str) else r[4],
                             "change_summary": r[5],
                             "created_by": r[6],
                             "created_at": str(r[7]) if r[7] else None,
@@ -178,9 +176,7 @@ async def db_create_trip_version(
                         "estimated_cost": float(r[11] or 0.0),
                         "currency": r[12] or "USD",
                         "booking_reference": r[13],
-                        "metadata": json.loads(r[14])
-                        if isinstance(r[14], str)
-                        else (r[14] or {}),
+                        "metadata": json.loads(r[14]) if isinstance(r[14], str) else (r[14] or {}),
                     }
                     for r in await cur.fetchall()
                 ]
@@ -235,9 +231,7 @@ async def db_create_trip_version(
                         "expires_at": str(r[11]) if r[11] else None,
                         "source_url": r[12],
                         "freshness_seconds": r[13],
-                        "metadata": json.loads(r[14])
-                        if isinstance(r[14], str)
-                        else (r[14] or {}),
+                        "metadata": json.loads(r[14]) if isinstance(r[14], str) else (r[14] or {}),
                     }
                     for r in await cur.fetchall()
                 ]
@@ -278,9 +272,7 @@ async def db_create_trip_version(
                         effective_kind = "manual_edit"
                 eff_cid = correlation_id or t_row[3] or real_trip_id
                 eff_base_v = (
-                    base_version_number
-                    if base_version_number is not None
-                    else (next_v - 1)
+                    base_version_number if base_version_number is not None else (next_v - 1)
                 )
                 meta_val = t_row[16] or {}
                 if isinstance(meta_val, str):
@@ -350,9 +342,7 @@ async def db_create_trip_version(
                     "duplicate": "trip.duplicated.v1",
                     "workflow_retry": "trip.workflow.retry_requested.v1",
                 }
-                event_type = event_type_map.get(
-                    effective_kind, "trip.version.created.v1"
-                )
+                event_type = event_type_map.get(effective_kind, "trip.version.created.v1")
                 evt_id = f"evt_{uuid.uuid4().hex[:12]}"
                 evt_payload = {
                     "trip_id": real_trip_id,
@@ -462,10 +452,7 @@ async def db_restore_trip_version(
                             f"Cannot restore trip version while trip is in active state '{current_status}'"
                         )
                     # 3. Check optimistic concurrency lock version if provided
-                    if (
-                        expected_lock_version is not None
-                        and expected_lock_version != current_lock
-                    ):
+                    if expected_lock_version is not None and expected_lock_version != current_lock:
                         raise ValueError(
                             f"Lock version conflict: expected {expected_lock_version}, current is {current_lock}"
                         )
@@ -476,12 +463,8 @@ async def db_restore_trip_version(
                     )
                     v_row = await cur.fetchone()
                     if not v_row:
-                        raise KeyError(
-                            f"Version {version_number} not found for trip '{trip_id}'"
-                        )
-                    snap = (
-                        v_row[0] if isinstance(v_row[0], dict) else json.loads(v_row[0])
-                    )
+                        raise KeyError(f"Version {version_number} not found for trip '{trip_id}'")
+                    snap = v_row[0] if isinstance(v_row[0], dict) else json.loads(v_row[0])
                     # 5. Extract snapshot objects and normalize status
                     snap_trip = snap.get("trip", {})
                     snap_items = snap.get("itinerary_items", [])
@@ -613,9 +596,7 @@ async def db_restore_trip_version(
                         (real_trip_id, tenant_id),
                     )
                     for prov in snap_prov:
-                        provenance_id = (
-                            prov.get("provenance_id") or f"prov_{uuid.uuid4().hex[:12]}"
-                        )
+                        provenance_id = prov.get("provenance_id") or f"prov_{uuid.uuid4().hex[:12]}"
                         await cur.execute(
                             """
                                 INSERT INTO provider_provenance (provenance_id, trip_id, tenant_id, provider_name, domain, fetch_status, latency_ms, raw_payload_hash, fetched_at)
@@ -634,8 +615,7 @@ async def db_restore_trip_version(
                         )
                     # 10. Create NEW version snapshot representing the rollback with source.kind='version_restore'
                     summary_text = (
-                        change_summary
-                        or f"Restored snapshot from version {version_number}"
+                        change_summary or f"Restored snapshot from version {version_number}"
                     )
                     new_version = await db_create_trip_version(
                         tenant_id,
@@ -684,9 +664,7 @@ async def db_restore_trip_version(
     raise KeyError(f"Trip '{trip_id}' not found")
 
 
-async def db_get_trip_detail(
-    trip_id: str, tenant_id: str, replica: bool = False
-) -> dict[str, Any]:
+async def db_get_trip_detail(trip_id: str, tenant_id: str, replica: bool = False) -> dict[str, Any]:
     """
     Hydrates full trip details including itinerary_items, budget_entries,
     collaborators, provider_provenance, and current_version_number.
@@ -728,9 +706,7 @@ async def db_get_trip_detail(
                                 "location_name": r[7],
                                 "latitude": r[8],
                                 "longitude": r[9],
-                                "estimated_cost": float(r[10])
-                                if r[10] is not None
-                                else 0.0,
+                                "estimated_cost": float(r[10]) if r[10] is not None else 0.0,
                                 "currency": r[11] or "USD",
                                 "booking_reference": r[12],
                                 "metadata": r[13]
@@ -750,12 +726,8 @@ async def db_get_trip_detail(
                             {
                                 "entry_id": r[0],
                                 "category": r[1],
-                                "allocated_amount": float(r[2])
-                                if r[2] is not None
-                                else 0.0,
-                                "actual_amount": float(r[3])
-                                if r[3] is not None
-                                else 0.0,
+                                "allocated_amount": float(r[2]) if r[2] is not None else 0.0,
+                                "actual_amount": float(r[3]) if r[3] is not None else 0.0,
                                 "currency": r[4] or "USD",
                                 "notes": r[5],
                             }
@@ -844,12 +816,8 @@ async def db_get_version_diff(
     """
     Calculates structured diff between a historical version snapshot and current state or another version (Section 5.5).
     """
-    versions = await db_get_trip_versions(
-        tenant_id=tenant_id, trip_id=trip_id, replica=replica
-    )
-    target_ver = next(
-        (v for v in versions if v.get("version_number") == version_number), None
-    )
+    versions = await db_get_trip_versions(tenant_id=tenant_id, trip_id=trip_id, replica=replica)
+    target_ver = next((v for v in versions if v.get("version_number") == version_number), None)
     if not target_ver:
         raise NotFoundError(f"Version {version_number} not found for trip '{trip_id}'")
     target_snap = target_ver.get("snapshot_payload") or {}
@@ -858,9 +826,7 @@ async def db_get_version_diff(
     target_budgets = target_snap.get("budget_entries", [])
     target_provenance = target_snap.get("provider_provenance", [])
     if against == "current":
-        current_detail = await db_get_trip_detail(
-            trip_id, tenant_id=tenant_id, replica=replica
-        )
+        current_detail = await db_get_trip_detail(trip_id, tenant_id=tenant_id, replica=replica)
         against_snap = {
             "trip": {
                 "title": current_detail.get("title"),
@@ -887,12 +853,8 @@ async def db_get_version_diff(
             against_num = int(against)
         except ValueError:
             against_num = version_number - 1
-        against_ver = next(
-            (v for v in versions if v.get("version_number") == against_num), None
-        )
-        against_snap = (
-            (against_ver.get("snapshot_payload") or {}) if against_ver else {}
-        )
+        against_ver = next((v for v in versions if v.get("version_number") == against_num), None)
+        against_snap = (against_ver.get("snapshot_payload") or {}) if against_ver else {}
         from_version = against_num
         to_version = version_number
     against_trip = against_snap.get("trip", {})
@@ -929,12 +891,8 @@ async def db_get_version_diff(
         for item in against_items
         if isinstance(item, dict) and item.get("item_id")
     }
-    added_items = [
-        item for iid, item in target_item_ids.items() if iid not in against_item_ids
-    ]
-    removed_items = [
-        item for iid, item in against_item_ids.items() if iid not in target_item_ids
-    ]
+    added_items = [item for iid, item in target_item_ids.items() if iid not in against_item_ids]
+    removed_items = [item for iid, item in against_item_ids.items() if iid not in target_item_ids]
     modified_items = []
     updated_items = []
     moved_items = []
@@ -965,21 +923,13 @@ async def db_get_version_diff(
                     )
     # 3. Budget entry diffs
     target_budget_map = {
-        b.get("category"): b
-        for b in target_budgets
-        if isinstance(b, dict) and b.get("category")
+        b.get("category"): b for b in target_budgets if isinstance(b, dict) and b.get("category")
     }
     against_budget_map = {
-        b.get("category"): b
-        for b in against_budgets
-        if isinstance(b, dict) and b.get("category")
+        b.get("category"): b for b in against_budgets if isinstance(b, dict) and b.get("category")
     }
-    added_budgets = [
-        b for cat, b in target_budget_map.items() if cat not in against_budget_map
-    ]
-    removed_budgets = [
-        b for cat, b in against_budget_map.items() if cat not in target_budget_map
-    ]
+    added_budgets = [b for cat, b in target_budget_map.items() if cat not in against_budget_map]
+    removed_budgets = [b for cat, b in against_budget_map.items() if cat not in target_budget_map]
     updated_budgets = []
     for cat, t_b in target_budget_map.items():
         if cat in against_budget_map:
@@ -1009,8 +959,7 @@ async def db_get_version_diff(
     updated_provenance = [
         {"before": against_provenance_map[provenance_id], "after": item}
         for provenance_id, item in target_provenance_map.items()
-        if provenance_id in against_provenance_map
-        and item != against_provenance_map[provenance_id]
+        if provenance_id in against_provenance_map and item != against_provenance_map[provenance_id]
     ]
     return {
         "trip_id": trip_id,

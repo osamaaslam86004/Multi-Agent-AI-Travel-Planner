@@ -26,9 +26,7 @@ class MCPSettings(BaseDomainSettings):
     flight_timeout_seconds: float = Field(default=15.0, gt=0.0)
     flight_cache_ttl_seconds: int = Field(default=3600, ge=0)
     # Hotel Agent MCP Settings
-    hotel_mcp_command: str | None = Field(
-        default="npx -y @modelcontextprotocol/server-duckduckgo"
-    )
+    hotel_mcp_command: str | None = Field(default="npx -y @modelcontextprotocol/server-duckduckgo")
     tavily_api_key: str | None = None
     tavily_mcp_command: str | None = Field(default="npx -y @tavily/mcp-server")
     hotel_timeout_seconds: float = Field(default=15.0, gt=0.0)
@@ -53,9 +51,7 @@ class MCPSettings(BaseDomainSettings):
     tripadvisor_mcp_command: str | None = Field(default="tripadvisor-mcp")
     # Ground Transport Agent MCP Settings
     google_maps_api_key: str | None = None
-    google_routes_mcp_command: str | None = Field(
-        default="npx -y @googlemaps/mcp-server"
-    )
+    google_routes_mcp_command: str | None = Field(default="npx -y @googlemaps/mcp-server")
     mapbox_access_token: str | None = None
     mapbox_mcp_command: str | None = Field(default="npx -y @mapbox/mcp-server")
     valhalla_mcp_command: str | None = Field(default="valhalla-mcp")

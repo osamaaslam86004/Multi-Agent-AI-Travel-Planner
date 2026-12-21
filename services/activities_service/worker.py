@@ -154,9 +154,7 @@ async def handle_planning_initiated(
             structured_data=search_res.model_dump(mode="json"),
             quality_score=search_res.confidence_score,
             payload_hash=hashlib.sha256(
-                json.dumps(search_res.model_dump(mode="json"), sort_keys=True).encode(
-                    "utf-8"
-                )
+                json.dumps(search_res.model_dump(mode="json"), sort_keys=True).encode("utf-8")
             ).hexdigest(),
             fetched_at=search_res.retrieved_at,
             is_estimate=search_res.status.value in {"ESTIMATED", "FALLBACK"},
@@ -244,9 +242,7 @@ async def main() -> None:
             )
             for msg_id, raw_evt in events:
                 if raw_evt:
-                    evt_dict = (
-                        json.loads(raw_evt) if isinstance(raw_evt, str) else raw_evt
-                    )
+                    evt_dict = json.loads(raw_evt) if isinstance(raw_evt, str) else raw_evt
                     await handle_planning_initiated(evt_dict)
         except Exception as exc:  # noqa: BLE001
             logger.error(f"Error in worker polling loop: {exc}")

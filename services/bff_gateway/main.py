@@ -119,9 +119,7 @@ def _require_expected_lock_version(value: int | None, request: Request) -> int:
                     detail="If-Match must contain an integer lock version",
                 ) from exc
     if value is None:
-        raise HTTPException(
-            status_code=428, detail="If-Match or expected_lock_version is required"
-        )
+        raise HTTPException(status_code=428, detail="If-Match or expected_lock_version is required")
     return value
 
 
@@ -201,9 +199,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 templates: Any = None
 if FRONTEND_DIR.exists():
-    app.mount(
-        "/static", StaticFiles(directory=str(FRONTEND_DIR / "static")), name="static"
-    )
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR / "static")), name="static")
     templates = Jinja2Templates(directory=str(FRONTEND_DIR / "templates"))
 
 
@@ -394,18 +390,14 @@ async def bff_login(req: LoginRequest, request: Request, response: Response) -> 
 
 # MFA Verification Route
 @app.post("/api/v1/auth/mfa/verify")
-async def bff_mfa_verify(
-    req: MFAVerifyRequest, request: Request, response: Response
-) -> Any:
+async def bff_mfa_verify(req: MFAVerifyRequest, request: Request, response: Response) -> Any:
     client = httpx.AsyncClient()
     async with client:
         try:
             auth_resp = await client.post(
                 f"{AUTH_SERVICE_URL}/api/v1/auth/mfa/verify-login",
                 headers={
-                    "X-Forwarded-For": request.client.host
-                    if request.client
-                    else "127.0.0.1",
+                    "X-Forwarded-For": request.client.host if request.client else "127.0.0.1",
                     "X-Client-User-Agent": request.headers.get("User-Agent", ""),
                 },
                 json=req.model_dump(),
@@ -467,12 +459,8 @@ async def oidc_login_initiate(
 ) -> Any:
     if provider not in {"google", "entra", "github", "generic_oidc"}:
         raise HTTPException(status_code=400, detail="Unsupported provider")
-    callback_uri = redirect_uri or str(
-        request.url_for("oidc_callback", provider=provider)
-    )
-    parsed_callback = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(
-        callback_uri
-    )
+    callback_uri = redirect_uri or str(request.url_for("oidc_callback", provider=provider))
+    parsed_callback = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(callback_uri)
     parsed_origin = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(
         str(request.base_url)
     )
@@ -517,18 +505,14 @@ async def oidc_callback(provider: str, code: str, state: str, request: Request) 
             resp = await client.post(
                 f"{AUTH_SERVICE_URL}/api/v1/auth/oidc/login",
                 headers={
-                    "X-Forwarded-For": request.client.host
-                    if request.client
-                    else "127.0.0.1",
+                    "X-Forwarded-For": request.client.host if request.client else "127.0.0.1",
                     "X-Client-User-Agent": request.headers.get("User-Agent", ""),
                 },
                 json=exchange_payload,
                 timeout=8.0,
             )
         except httpx.HTTPError as exc:
-            raise HTTPException(
-                status_code=503, detail="Auth service unavailable"
-            ) from exc
+            raise HTTPException(status_code=503, detail="Auth service unavailable") from exc
     if resp.status_code != 200:
         raise HTTPException(
             status_code=resp.status_code,
@@ -585,9 +569,7 @@ async def bff_logout(request: Request, response: Response) -> Any:
             AttributeError,
         ) as exc:
             logger.warning(f"Upstream auth service session revoke warning: {exc}")
-        await session_manager.destroy_session(
-            sid, tenant_id=_require_tenant_id(session)
-        )
+        await session_manager.destroy_session(sid, tenant_id=_require_tenant_id(session))
     response.delete_cookie(COOKIE_NAME)
     return {"status": "logged_out"}
 
@@ -606,9 +588,7 @@ async def proxy_link_provider(request: Request) -> Any:
             timeout=5.0,
         )
     if resp.status_code != 200:
-        raise HTTPException(
-            status_code=resp.status_code, detail=resp.json().get("detail")
-        )
+        raise HTTPException(status_code=resp.status_code, detail=resp.json().get("detail"))
     return resp.json()
 
 
@@ -623,9 +603,7 @@ async def proxy_unlink_provider(provider: str, request: Request) -> Any:
             timeout=5.0,
         )
     if resp.status_code != 200:
-        raise HTTPException(
-            status_code=resp.status_code, detail=resp.json().get("detail")
-        )
+        raise HTTPException(status_code=resp.status_code, detail=resp.json().get("detail"))
     return resp.json()
 
 
@@ -641,9 +619,7 @@ async def proxy_delete_account(request: Request) -> Any:
             timeout=5.0,
         )
     if resp.status_code != 200:
-        raise HTTPException(
-            status_code=resp.status_code, detail=resp.json().get("detail")
-        )
+        raise HTTPException(status_code=resp.status_code, detail=resp.json().get("detail"))
     return resp.json()
 
 
@@ -658,9 +634,7 @@ async def proxy_cancel_deletion(request: Request) -> Any:
             timeout=5.0,
         )
     if resp.status_code != 200:
-        raise HTTPException(
-            status_code=resp.status_code, detail=resp.json().get("detail")
-        )
+        raise HTTPException(status_code=resp.status_code, detail=resp.json().get("detail"))
     return resp.json()
 
 
@@ -687,9 +661,7 @@ async def proxy_list_sessions(request: Request) -> Any:
 @app.delete("/api/v1/users/me/sessions/{sid}")
 async def proxy_revoke_session(sid: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
-    target = await session_manager.get_session(
-        sid, tenant_id=_require_tenant_id(session)
-    )
+    target = await session_manager.get_session(sid, tenant_id=_require_tenant_id(session))
     if not target or target.get("user_id") != session.get("user_id"):
         raise HTTPException(status_code=404, detail="Session not found")
     client = httpx.AsyncClient()
@@ -815,9 +787,7 @@ async def get_planning_status(trip_id: str, request: Request) -> Any:
     trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
     )
-    status_data = await db_get_planning_status(
-        tenant_id=tenant_id, trip_id=trip["trip_id"]
-    )
+    status_data = await db_get_planning_status(tenant_id=tenant_id, trip_id=trip["trip_id"])
     return status_data
 
 
@@ -885,9 +855,7 @@ async def acquire_workflow_lock(
         return True
     lock_key = f"tenant:{tenant_id}:trip:{trip_id}:workflow-lock"
     try:
-        acquired = await event_bus.client.set(
-            lock_key, correlation_id, nx=True, ex=lease_seconds
-        )
+        acquired = await event_bus.client.set(lock_key, correlation_id, nx=True, ex=lease_seconds)
         return bool(acquired)
     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
         logger.warning(
@@ -896,9 +864,7 @@ async def acquire_workflow_lock(
         return True
 
 
-async def release_workflow_lock(
-    tenant_id: str, trip_id: str, correlation_id: str
-) -> None:
+async def release_workflow_lock(tenant_id: str, trip_id: str, correlation_id: str) -> None:
     """Releases tenant-scoped Redis fast-path workflow lock via Lua script (Section 6.4)."""
     if not event_bus.client:
         return
@@ -917,9 +883,7 @@ async def release_workflow_lock(
 
 
 @app.post("/api/v1/trips/{trip_id}/plan", status_code=202)
-async def plan_existing_trip(
-    trip_id: str, plan_req: TripPlanRequestV2, request: Request
-) -> Any:
+async def plan_existing_trip(trip_id: str, plan_req: TripPlanRequestV2, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1007,16 +971,12 @@ async def cancel_trip_workflow(
         AttributeError,
         TimeoutError,
     ) as exc:
-        logger.warning(
-            f"Failed to publish cancellation progress for '{target_cid}': {exc}"
-        )
+        logger.warning(f"Failed to publish cancellation progress for '{target_cid}': {exc}")
     return res
 
 
 @app.post("/api/v1/trips/{trip_id}/retry", status_code=202)
-async def retry_trip_domains(
-    trip_id: str, retry_req: TripRetryRequest, request: Request
-) -> Any:
+async def retry_trip_domains(trip_id: str, retry_req: TripRetryRequest, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1047,9 +1007,7 @@ async def archive_trip(trip_id: str, request: Request) -> Any:
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="archive"
     )
     try:
-        res = await db_archive_trip(
-            tenant_id=tenant_id, trip_id=trip["trip_id"], user_id=user_id
-        )
+        res = await db_archive_trip(tenant_id=tenant_id, trip_id=trip["trip_id"], user_id=user_id)
         return res
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -1065,9 +1023,7 @@ async def restore_archived_trip(trip_id: str, request: Request) -> Any:
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="restore"
     )
     try:
-        res = await db_restore_trip(
-            tenant_id=tenant_id, trip_id=trip["trip_id"], user_id=user_id
-        )
+        res = await db_restore_trip(tenant_id=tenant_id, trip_id=trip["trip_id"], user_id=user_id)
         return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1083,9 +1039,7 @@ async def duplicate_trip(trip_id: str, request: Request) -> Any:
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="read"
     )
     try:
-        res = await db_duplicate_trip(
-            tenant_id=tenant_id, trip_id=trip["trip_id"], user_id=user_id
-        )
+        res = await db_duplicate_trip(tenant_id=tenant_id, trip_id=trip["trip_id"], user_id=user_id)
         return res
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -1225,9 +1179,7 @@ async def delete_itinerary_item(trip_id: str, item_id: str, request: Request) ->
 
 
 @app.post("/api/v1/trips/{trip_id}/itinerary/regenerate", status_code=202)
-async def regenerate_itinerary(
-    trip_id: str, req: TripPlanRequestV2, request: Request
-) -> Any:
+async def regenerate_itinerary(trip_id: str, req: TripPlanRequestV2, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1300,18 +1252,14 @@ async def stream_planning_events(correlation_id: str, request: Request) -> Any:
             pubsub = event_bus.client.pubsub()
             await pubsub.subscribe(channel_name, pubsub_compat, pubsub_canon)
         yield (
-            "data: "
-            + json.dumps({"stage": "connected", "correlation_id": correlation_id})
-            + "\n\n"
+            "data: " + json.dumps({"stage": "connected", "correlation_id": correlation_id}) + "\n\n"
         )
         try:
             while True:
                 if await request.is_disconnected():
                     break
                 if pubsub:
-                    msg = await pubsub.get_message(
-                        ignore_subscribe_messages=True, timeout=1.0
-                    )
+                    msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
                     if msg and msg.get("type") == "message":
                         data_str = msg.get("data")
                         if data_str:
@@ -1352,9 +1300,7 @@ async def stream_planning_events(correlation_id: str, request: Request) -> Any:
 
 
 @app.post("/api/v1/trips/{correlation_id}/share")
-async def share_trip(
-    correlation_id: str, req: TripShareWebRequest, request: Request
-) -> Any:
+async def share_trip(correlation_id: str, req: TripShareWebRequest, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     await require_trip_permission(
@@ -1373,24 +1319,18 @@ async def share_trip(
             timeout=5.0,
         )
     if resp.status_code != 200:
-        raise HTTPException(
-            status_code=resp.status_code, detail=resp.json().get("detail")
-        )
+        raise HTTPException(status_code=resp.status_code, detail=resp.json().get("detail"))
     return resp.json()
 
 
 @app.patch("/api/v1/trips/{trip_id}")
-async def patch_trip_metadata(
-    trip_id: str, patch_req: TripPatchRequest, request: Request
-) -> Any:
+async def patch_trip_metadata(trip_id: str, patch_req: TripPatchRequest, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
         user_id=user_id, trip_id=trip_id, tenant_id=tenant_id, action="edit"
     )
-    expected_lock = _require_expected_lock_version(
-        patch_req.expected_lock_version, request
-    )
+    expected_lock = _require_expected_lock_version(patch_req.expected_lock_version, request)
     try:
         res = await db_update_trip_metadata(
             tenant_id=tenant_id,
@@ -1413,9 +1353,7 @@ async def bff_update_profile(request: Request) -> Any:
     headers = {"Authorization": f"Bearer {session['jwt']}"}
     if "x-sudo-token" in request.headers:
         headers["X-Sudo-Token"] = request.headers["x-sudo-token"]
-    resp = await http_client.put(
-        f"{AUTH_SERVICE_URL}/api/v1/users/me", json=body, headers=headers
-    )
+    resp = await http_client.put(f"{AUTH_SERVICE_URL}/api/v1/users/me", json=body, headers=headers)
     if resp.status_code != 200:
         raise HTTPException(
             status_code=resp.status_code,
@@ -1427,9 +1365,7 @@ async def bff_update_profile(request: Request) -> Any:
 @app.post("/api/v1/auth/magic-link")
 async def bff_magic_link_request(request: Request) -> Any:
     body = await request.json()
-    resp = await http_client.post(
-        f"{AUTH_SERVICE_URL}/api/v1/auth/magic-link", json=body
-    )
+    resp = await http_client.post(f"{AUTH_SERVICE_URL}/api/v1/auth/magic-link", json=body)
     return (
         resp.json()
         if resp.status_code == 200
@@ -1440,9 +1376,7 @@ async def bff_magic_link_request(request: Request) -> Any:
 @app.post("/api/v1/auth/magic-link/verify")
 async def bff_magic_link_verify(request: Request, response: Response) -> Any:
     body = await request.json()
-    resp = await http_client.post(
-        f"{AUTH_SERVICE_URL}/api/v1/auth/magic-link/verify", json=body
-    )
+    resp = await http_client.post(f"{AUTH_SERVICE_URL}/api/v1/auth/magic-link/verify", json=body)
     if resp.status_code == 200:
         data = resp.json()
         sid, csrf = await session_manager.create_session(
@@ -1453,9 +1387,7 @@ async def bff_magic_link_verify(request: Request, response: Response) -> Any:
             tenant_id=_require_tenant_id(data),
             roles=data.get("roles", []),
         )
-        response.set_cookie(
-            key=SESSION_COOKIE_NAME, value=sid, httponly=True, samesite="lax"
-        )
+        response.set_cookie(key=SESSION_COOKIE_NAME, value=sid, httponly=True, samesite="lax")
         return {"authenticated": True, "csrf_token": csrf, "user_id": data["user_id"]}
     raise HTTPException(
         status_code=resp.status_code,
@@ -1466,18 +1398,14 @@ async def bff_magic_link_verify(request: Request, response: Response) -> Any:
 @app.post("/api/v1/auth/password-reset/request")
 async def bff_password_reset_request(request: Request) -> Any:
     body = await request.json()
-    resp = await http_client.post(
-        f"{AUTH_SERVICE_URL}/api/v1/users/recovery", json=body
-    )
+    resp = await http_client.post(f"{AUTH_SERVICE_URL}/api/v1/users/recovery", json=body)
     return Response(content=resp.content, status_code=resp.status_code)
 
 
 @app.post("/api/v1/auth/password-reset/confirm")
 async def bff_password_reset_confirm(request: Request) -> Any:
     body = await request.json()
-    resp = await http_client.post(
-        f"{AUTH_SERVICE_URL}/api/v1/users/recovery/confirm", json=body
-    )
+    resp = await http_client.post(f"{AUTH_SERVICE_URL}/api/v1/users/recovery/confirm", json=body)
     return Response(content=resp.content, status_code=resp.status_code)
 
 
@@ -1523,9 +1451,7 @@ async def bff_create_invitation(request: Request) -> Any:
 @app.post("/api/v1/auth/invitations/accept")
 async def bff_accept_invitation(request: Request) -> Any:
     body = await request.json()
-    resp = await http_client.post(
-        f"{AUTH_SERVICE_URL}/api/v1/invitations/accept", json=body
-    )
+    resp = await http_client.post(f"{AUTH_SERVICE_URL}/api/v1/invitations/accept", json=body)
     return Response(
         content=resp.content,
         status_code=resp.status_code,
@@ -1537,9 +1463,7 @@ async def bff_accept_invitation(request: Request) -> Any:
 async def bff_mfa_enroll(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     headers = {"Authorization": f"Bearer {session['jwt']}"}
-    resp = await http_client.post(
-        f"{AUTH_SERVICE_URL}/api/v1/users/me/mfa/enroll", headers=headers
-    )
+    resp = await http_client.post(f"{AUTH_SERVICE_URL}/api/v1/users/me/mfa/enroll", headers=headers)
     return Response(
         content=resp.content,
         status_code=resp.status_code,
@@ -1614,9 +1538,7 @@ async def bff_refresh_tokens(request: Request, response: Response) -> Any:
             roles=data.get("roles", []),
             old_session_id=session["session_id"],
         )
-        response.set_cookie(
-            key=SESSION_COOKIE_NAME, value=new_sid, httponly=True, samesite="lax"
-        )
+        response.set_cookie(key=SESSION_COOKIE_NAME, value=new_sid, httponly=True, samesite="lax")
         return {"status": "refreshed", "csrf_token": new_csrf}
     raise HTTPException(status_code=resp.status_code, detail="Token refresh failed")
 
@@ -1625,9 +1547,7 @@ async def bff_refresh_tokens(request: Request, response: Response) -> Any:
 async def bff_list_orgs(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     headers = {"Authorization": f"Bearer {session['jwt']}"}
-    resp = await http_client.get(
-        f"{AUTH_SERVICE_URL}/api/v1/users/me/orgs", headers=headers
-    )
+    resp = await http_client.get(f"{AUTH_SERVICE_URL}/api/v1/users/me/orgs", headers=headers)
     return Response(
         content=resp.content,
         status_code=resp.status_code,
@@ -1654,9 +1574,7 @@ async def bff_switch_org(request: Request, response: Response) -> Any:
             roles=data.get("roles", []),
             old_session_id=session["session_id"],
         )
-        response.set_cookie(
-            key=SESSION_COOKIE_NAME, value=new_sid, httponly=True, samesite="lax"
-        )
+        response.set_cookie(key=SESSION_COOKIE_NAME, value=new_sid, httponly=True, samesite="lax")
         return {
             "status": "switched",
             "csrf_token": new_csrf,
@@ -1672,9 +1590,7 @@ async def bff_switch_org(request: Request, response: Response) -> Any:
 @app.post("/api/v1/auth/sso/discover")
 async def bff_sso_discover(request: Request) -> Any:
     body = await request.json()
-    resp = await http_client.post(
-        f"{AUTH_SERVICE_URL}/api/v1/auth/sso/discover", json=body
-    )
+    resp = await http_client.post(f"{AUTH_SERVICE_URL}/api/v1/auth/sso/discover", json=body)
     return Response(
         content=resp.content,
         status_code=resp.status_code,
@@ -1707,9 +1623,7 @@ async def bff_saml_acs(request: Request) -> Any:
         )
         target_url = (
             relay_state
-            if relay_state
-            and relay_state.startswith("/")
-            and not relay_state.startswith("//")
+            if relay_state and relay_state.startswith("/") and not relay_state.startswith("//")
             else "/"
         )
         redirect_resp = RedirectResponse(url=target_url, status_code=302)

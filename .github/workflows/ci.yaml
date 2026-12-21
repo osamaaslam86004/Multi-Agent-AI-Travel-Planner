@@ -24,7 +24,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install uv ruff mypy pytest pytest-asyncio email-validator pydantic pydantic-settings
           if [ -f pyproject.toml ]; then
-            uv pip install --system -e . || pip install -e .
+            uv pip install --system -e . "[google,test]" || pip install -e . "[google,test]"
           fi
       - name: Run Ruff Linter
         shell: bash

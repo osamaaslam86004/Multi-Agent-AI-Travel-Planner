@@ -37,10 +37,7 @@ class ProviderResult(BaseModel):
     cached: bool = False
     schema_version: str = "1.0"
     status: (
-        Literal[
-            "LIVE", "CACHED", "ESTIMATED", "FALLBACK", "STALE", "UNAVAILABLE", "ERROR"
-        ]
-        | None
+        Literal["LIVE", "CACHED", "ESTIMATED", "FALLBACK", "STALE", "UNAVAILABLE", "ERROR"] | None
     ) = None
     adapter_version: str | None = None
     freshness_seconds: int | None = None
@@ -68,9 +65,7 @@ class ProviderResult(BaseModel):
         if self.status is not None:
             return self
         if self.error:
-            self.status = (
-                "UNAVAILABLE" if "unavailable" in self.error.lower() else "ERROR"
-            )
+            self.status = "UNAVAILABLE" if "unavailable" in self.error.lower() else "ERROR"
         elif self.is_stale:
             self.status = "STALE"
         elif self.cached:
@@ -291,11 +286,11 @@ class IntelligenceEvidence(BaseModel):
     jurisdiction: str | None = None
     effective_date: str | None = None
     expiry_date: str | None = None
-    retrieval_timestamp: str = Field(
-        default_factory=lambda: datetime.now(UTC).isoformat()
-    )
+    retrieval_timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     confidence_score: float = 1.0
-    disclaimer: str = "Informational travel intelligence only; not official legal, visa, or health advice."
+    disclaimer: str = (
+        "Informational travel intelligence only; not official legal, visa, or health advice."
+    )
 
 
 class SafetyRequirementsProvenance(BaseModel):

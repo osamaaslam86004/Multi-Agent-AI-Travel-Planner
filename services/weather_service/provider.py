@@ -135,9 +135,7 @@ class WeatherProvider:
                 logger.debug("Ignoring Redis close error: %s", exc)
             self._redis = None
 
-    def _cache_key(
-        self, city: str, dates: str | None = None, tenant_id: str = "default"
-    ) -> str:
+    def _cache_key(self, city: str, dates: str | None = None, tenant_id: str = "default") -> str:
         dt = (dates or "").strip().lower()
         raw = f"{tenant_id}:{city.strip().lower()}:{dt}"
         h = hashlib.sha256(raw.encode()).hexdigest()[:16]
@@ -171,9 +169,7 @@ class WeatherProvider:
                     res.cached = True
                     if res.expires_at:
                         try:
-                            if datetime.now(UTC) > datetime.fromisoformat(
-                                res.expires_at
-                            ):
+                            if datetime.now(UTC) > datetime.fromisoformat(res.expires_at):
                                 res.is_stale = True
                         except Exception:  # noqa: BLE001
                             logger.debug("Suppressed exception in fallback handler")
@@ -190,18 +186,14 @@ class WeatherProvider:
                         res.cached = True
                         if res.expires_at:
                             try:
-                                if datetime.now(UTC) > datetime.fromisoformat(
-                                    res.expires_at
-                                ):
+                                if datetime.now(UTC) > datetime.fromisoformat(res.expires_at):
                                     res.is_stale = True
                             except Exception:  # noqa: BLE001
                                 logger.debug("Suppressed exception in fallback handler")
                         res.status = "STALE" if res.is_stale else "CACHED"
                         return res
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Weather cache re-read failed (%s): %s", cache_key, exc
-                    )
+                    logger.warning("Weather cache re-read failed (%s): %s", cache_key, exc)
             provider_context = context or ProviderContext(tenant_id=tenant_id)
             timeout = self._resolve_timeout()
 
@@ -231,9 +223,7 @@ class WeatherProvider:
                 fallback_func=fallback_weather,
                 deadline_config=ProviderDeadlineConfig(
                     overall_timeout_seconds=timeout,
-                    agent_deadline_seconds=max(
-                        timeout, provider_context.deadline_seconds
-                    ),
+                    agent_deadline_seconds=max(timeout, provider_context.deadline_seconds),
                 ),
                 query=query,
                 destination=destination,
@@ -248,18 +238,12 @@ class WeatherProvider:
             results.freshness_seconds = results.freshness_seconds or 21600
             if redis and not results.degraded:
                 try:
-                    await redis.setex(
-                        cache_key, 21600, json.dumps(results.model_dump())
-                    )
+                    await redis.setex(cache_key, 21600, json.dumps(results.model_dump()))
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Weather cache write failed (%s): %s", cache_key, exc
-                    )
+                    logger.warning("Weather cache write failed (%s): %s", cache_key, exc)
             return results
 
-    async def _fetch_live_weather(
-        self, city: str, dates: str | None = None
-    ) -> ProviderResult:
+    async def _fetch_live_weather(self, city: str, dates: str | None = None) -> ProviderResult:
         if not self._resolve_api_key():
             raise RuntimeError("OpenWeather API key is not configured")
         if not city:
@@ -296,9 +280,7 @@ class WeatherProvider:
                 is_estimate=False,
             )
 
-    async def _fallback_weather(
-        self, city: str, dates: str | None = None
-    ) -> ProviderResult:
+    async def _fallback_weather(self, city: str, dates: str | None = None) -> ProviderResult:
         lines = [
             f"Weather Forecast for '{city}' [ESTIMATE / UNVERIFIED FALLBACK]:",
             "- Status: Live weather data unavailable (degraded fallback).",

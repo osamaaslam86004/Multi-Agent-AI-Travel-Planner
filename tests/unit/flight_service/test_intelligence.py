@@ -60,9 +60,7 @@ class TestFlightIntelligence(unittest.TestCase):
             stop_count=0,
             total_price=Money(amount=Decimal("500.00"), currency="USD"),
         )
-        filtered, _diag = rank_and_filter_flights(
-            [o1, o2], max_budget=Decimal("300.00")
-        )
+        filtered, _diag = rank_and_filter_flights([o1, o2], max_budget=Decimal("300.00"))
         self.assertEqual(len(filtered), 1)
         self.assertEqual(filtered[0].total_price.amount, Decimal("200.00"))
 

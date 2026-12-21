@@ -31,9 +31,7 @@ def calculate_haversine_distance(
     dlon = math.radians(lon2 - lon1)
     a = (
         math.sin(dlat / 2) ** 2
-        + math.cos(math.radians(lat1))
-        * math.cos(math.radians(lat2))
-        * math.sin(dlon / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
     )
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
     return r * c
@@ -79,9 +77,7 @@ def normalize_reservation_status(raw: Any) -> ReservationRequirement:
     return ReservationRequirement.UNKNOWN
 
 
-def normalize_indoor_outdoor(
-    raw: Any, category: str = ""
-) -> IndoorOutdoorClassification:
+def normalize_indoor_outdoor(raw: Any, category: str = "") -> IndoorOutdoorClassification:
     """Classify indoor/outdoor only from explicit provider metadata or OSM tags; unknown stays UNKNOWN."""
     combined = f"{raw or ''} {category}".lower().strip()
     if not combined:
@@ -93,12 +89,7 @@ def normalize_indoor_outdoor(
         or "aquarium" in combined
     ):
         return IndoorOutdoorClassification.INDOOR
-    if (
-        "outdoor" in combined
-        or "park" in combined
-        or "trail" in combined
-        or "hiking" in combined
-    ):
+    if "outdoor" in combined or "park" in combined or "trail" in combined or "hiking" in combined:
         return IndoorOutdoorClassification.OUTDOOR
     if "mixed" in combined or "theme_park" in combined:
         return IndoorOutdoorClassification.MIXED
@@ -161,10 +152,7 @@ def normalize_activity_entity(raw: dict[str, Any], provider_id: str) -> Activity
     """
     ext_id = raw.get("external_id") or raw.get("place_id") or raw.get("id")
     title = str(raw.get("title") or raw.get("name") or "Unnamed Activity").strip()
-    act_id = str(
-        raw.get("activity_id")
-        or f"act_{provider_id}_{ext_id or title.replace(' ', '_')}"
-    )
+    act_id = str(raw.get("activity_id") or f"act_{provider_id}_{ext_id or title.replace(' ', '_')}")
     family_suitable: bool | None = None
     if "family_suitable" in raw and raw["family_suitable"] is not None:
         family_suitable = bool(raw["family_suitable"])
@@ -193,9 +181,7 @@ def normalize_activity_entity(raw: dict[str, Any], provider_id: str) -> Activity
     opening_hours = parse_opening_hours(raw.get("opening_hours"))
     booking_url = validate_booking_url(raw.get("booking_url"))
     res_status = normalize_reservation_status(raw.get("reservation_status"))
-    in_out = normalize_indoor_outdoor(
-        raw.get("indoor_outdoor"), raw.get("category", "")
-    )
+    in_out = normalize_indoor_outdoor(raw.get("indoor_outdoor"), raw.get("category", ""))
     prov_ref = f"{provider_id}:{ext_id or title}"
     existing_refs = raw.get("provenance_refs", [])
     refs = list(existing_refs) if isinstance(existing_refs, list) else []
@@ -221,9 +207,7 @@ def normalize_activity_entity(raw: dict[str, Any], provider_id: str) -> Activity
         accessible=accessible,
         indoor_outdoor=in_out,
         rating=float(raw["rating"]) if raw.get("rating") is not None else None,
-        review_count=int(raw["review_count"])
-        if raw.get("review_count") is not None
-        else None,
+        review_count=int(raw["review_count"]) if raw.get("review_count") is not None else None,
         provenance_refs=refs,
         is_official=bool(raw.get("is_official", False)),
     )
@@ -265,16 +249,12 @@ def deduplicate_activities(activities: list[ActivityEntity]) -> list[ActivityEnt
                     "osm_overpass_mcp",
                     "us_nps_mcp",
                 )
-                is_exist_authoritative = (
-                    existing.is_official
-                    or existing.provider_id
-                    in (
-                        "viator_experiences_mcp",
-                        "peek_mcp",
-                        "google_places_new_mcp",
-                        "osm_overpass_mcp",
-                        "us_nps_mcp",
-                    )
+                is_exist_authoritative = existing.is_official or existing.provider_id in (
+                    "viator_experiences_mcp",
+                    "peek_mcp",
+                    "google_places_new_mcp",
+                    "osm_overpass_mcp",
+                    "us_nps_mcp",
                 )
                 if is_act_authoritative and not is_exist_authoritative:
                     primary = act
@@ -299,8 +279,7 @@ def deduplicate_activities(activities: list[ActivityEntity]) -> list[ActivityEnt
                     if primary.longitude is not None
                     else secondary.longitude,
                     local_timezone=primary.local_timezone or secondary.local_timezone,
-                    duration_minutes=primary.duration_minutes
-                    or secondary.duration_minutes,
+                    duration_minutes=primary.duration_minutes or secondary.duration_minutes,
                     opening_hours=primary.opening_hours or secondary.opening_hours,
                     ticket_prices=primary.ticket_prices or secondary.ticket_prices,
                     reservation_status=primary.reservation_status
@@ -317,9 +296,7 @@ def deduplicate_activities(activities: list[ActivityEntity]) -> list[ActivityEnt
                     if primary.indoor_outdoor != IndoorOutdoorClassification.UNKNOWN
                     else secondary.indoor_outdoor,
                     rating=primary.rating or secondary.rating,
-                    review_count=max(
-                        primary.review_count or 0, secondary.review_count or 0
-                    )
+                    review_count=max(primary.review_count or 0, secondary.review_count or 0)
                     or None,
                     provenance_refs=merged_refs,
                     is_official=primary.is_official or secondary.is_official,

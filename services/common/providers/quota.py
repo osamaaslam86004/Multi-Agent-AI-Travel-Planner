@@ -138,18 +138,11 @@ class QuotaManager:
                 if not active_set:
                     self._active_reservations.pop(tenant_id, None)
             record = self._processed_reservations.get(reservation_key)
-            if (
-                not success
-                and record
-                and record["allowed"]
-                and not record.get("refunded")
-            ):
+            if not success and record and record["allowed"] and not record.get("refunded"):
                 usage_key = record.get("usage_key") or self._get_usage_key(
                     tenant_id, provider_id, self._today(date_str)
                 )
-                self._daily_usage[usage_key] = max(
-                    0, self._daily_usage.get(usage_key, 0) - 1
-                )
+                self._daily_usage[usage_key] = max(0, self._daily_usage.get(usage_key, 0) - 1)
                 record["refunded"] = True
                 record["allowed"] = False
                 record["reason"] = "Reservation released after failed provider call"

@@ -34,9 +34,7 @@ def is_transient_error(exc: Exception) -> bool:
     Classifies errors into transient (network/timeout/5xx) vs non-transient (config/validation/4xx).
     Non-transient errors (e.g. ValueError, KeyError, bad API key config) MUST NOT trip circuit breakers.
     """
-    if isinstance(
-        exc, (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError)
-    ):
+    if isinstance(exc, (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError)):
         return False
     if (
         isinstance(exc, httpx.HTTPStatusError)
@@ -121,9 +119,7 @@ class CircuitBreaker:
             lc = float(results[3] or time.time())
             return CircuitState(st), fc, sc, lc
         except (OSError, RuntimeError, TimeoutError, ValueError) as e:
-            logger.debug(
-                "Redis state fetch exception for breaker '%s': %s", self.name, e
-            )
+            logger.debug("Redis state fetch exception for breaker '%s': %s", self.name, e)
             return (
                 self.state,
                 self.failure_count,
@@ -184,9 +180,7 @@ class CircuitBreaker:
             state, fail_cnt, succ_cnt, last_change = await self._get_redis_state()
             now = time.time()
             if state == CircuitState.OPEN:
-                effective_timeout = getattr(
-                    self, "dynamic_reset_timeout", self.reset_timeout
-                )
+                effective_timeout = getattr(self, "dynamic_reset_timeout", self.reset_timeout)
                 if now - last_change > effective_timeout:
                     await self._transition(CircuitState.HALF_OPEN)
                     state = CircuitState.HALF_OPEN
@@ -217,9 +211,7 @@ class CircuitBreaker:
         except Exception as exc:
             if is_transient_error(exc):
                 retry_after = parse_retry_after(exc)
-                custom_timeout = (
-                    max(self.reset_timeout, retry_after) if retry_after else None
-                )
+                custom_timeout = max(self.reset_timeout, retry_after) if retry_after else None
                 async with self._lock:
                     (
                         state,
@@ -235,9 +227,7 @@ class CircuitBreaker:
                             CircuitState.OPEN, custom_reset_timeout=custom_timeout
                         )
             else:
-                logger.debug(
-                    f"CircuitBreaker '{self.name}' ignoring non-transient error: {exc}"
-                )
+                logger.debug(f"CircuitBreaker '{self.name}' ignoring non-transient error: {exc}")
             raise
         finally:
             self._half_open_trial_active = False
@@ -285,9 +275,7 @@ async def resilient_execute(
     **kwargs: Any,
 ) -> Any:
     try:
-        return await breaker.call(
-            lambda: retry_with_backoff(primary_func, *args, **kwargs)
-        )
+        return await breaker.call(lambda: retry_with_backoff(primary_func, *args, **kwargs))
     except Exception as exc:
         logger.error(
             f"Execution failed under breaker '{breaker.name}': {exc}. Invoking fallback..."

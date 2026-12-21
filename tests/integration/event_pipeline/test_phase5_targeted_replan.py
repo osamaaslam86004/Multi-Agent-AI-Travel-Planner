@@ -14,7 +14,5 @@ class TestPhase5TargetedReplanIntegration(unittest.IsolatedAsyncioTestCase):
             "flight": {"origin": "SFO", "destination": "JFK"},
             "hotel": {"property_name": "Grand Hyatt"},
         }
-        res = await synth.synthesize_trip(
-            "trip_replan_1", results, tenant_id="tenant_a"
-        )
+        res = await synth.synthesize_trip("trip_replan_1", results, tenant_id="tenant_a")
         self.assertIsNotNone(res)

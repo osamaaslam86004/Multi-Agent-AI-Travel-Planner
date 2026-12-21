@@ -136,9 +136,7 @@ class TestFlightAgentExpansion(unittest.IsolatedAsyncioTestCase):
             total_duration_minutes=420,
             total_price=Money(amount=Decimal("250.00"), currency="USD"),
         )
-        ranked, diag = rank_and_filter_flights(
-            [off1, off2], max_budget=Decimal("300.00")
-        )
+        ranked, diag = rank_and_filter_flights([off1, off2], max_budget=Decimal("300.00"))
         self.assertEqual(len(ranked), 1)
         self.assertEqual(ranked[0].total_price.amount, Decimal("250.00"))
         self.assertEqual(diag.total_evaluated, 2)

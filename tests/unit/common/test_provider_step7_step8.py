@@ -26,9 +26,7 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
     """Test suite asserting acceptance criteria for Step 7 and Step 8 of Phase 5.0."""
 
     def setUp(self) -> None:
-        self._db_patcher = patch.object(
-            db, "init_db_pool", AsyncMock(return_value=None)
-        )
+        self._db_patcher = patch.object(db, "init_db_pool", AsyncMock(return_value=None))
         self._db_patcher.start()
         self.quality_evaluator = ProviderQualityEvaluator()
         self.cost_catalog = CostCatalog()
@@ -130,9 +128,7 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
             provider_id="aviationstack_mcp",
             request_params={"query": "Flight for john.doe@example.com to SFO"},
         )
-        self.assertTrue(
-            key_a.startswith("flight:cache:tenant_alpha:aviationstack_mcp:")
-        )
+        self.assertTrue(key_a.startswith("flight:cache:tenant_alpha:aviationstack_mcp:"))
         self.assertTrue(key_b.startswith("flight:cache:tenant_beta:aviationstack_mcp:"))
         self.assertNotEqual(key_a, key_b)
         self.assertNotIn("john.doe@example.com", key_a)  # PII redacted and hashed
@@ -140,9 +136,7 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.cache_key_manager.get_default_ttl("flight"), DomainTTL.FLIGHT
         )  # 86400s
-        self.assertEqual(
-            self.cache_key_manager.get_default_ttl("hotel"), DomainTTL.HOTEL
-        )  # 43200s
+        self.assertEqual(self.cache_key_manager.get_default_ttl("hotel"), DomainTTL.HOTEL)  # 43200s
         self.assertEqual(
             self.cache_key_manager.get_default_ttl("destination"), DomainTTL.DESTINATION
         )  # 604800s
@@ -176,9 +170,7 @@ class TestProviderStep7Step8(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(record.trip_id, "trip_prov_1")
         self.assertEqual(len(record.raw_payload_hash), 64)  # Valid SHA-256
-        self.assertNotIn(
-            "test@domain.com", record.bounded_source_reference
-        )  # PII redacted
+        self.assertNotIn("test@domain.com", record.bounded_source_reference)  # PII redacted
         self.assertIn("[REDACTED_EMAIL]", record.bounded_source_reference)
         # Record to DB helper
         pid = await self.provenance_tracker.record_provenance(record)

@@ -24,9 +24,7 @@ from services.transport_service.contracts import TransportSchedulingConstraint
 logger = logging.getLogger("travelbrain.transport_normalizer")
 
 
-def calculate_haversine_distance(
-    lat1: float, lon1: float, lat2: float, lon2: float
-) -> float:
+def calculate_haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Calculates the great-circle distance between two points on Earth in meters."""
     r = 6371000.0  # Earth radius in meters
     phi1 = math.radians(lat1)
@@ -45,9 +43,7 @@ def normalize_transport_route(
     raw: dict[str, Any], provider_id: str, default_mode: str = "public_transit"
 ) -> TransportRouteEntity:
     """Normalizes raw provider payload into a typed TransportRouteEntity (Step 20)."""
-    route_id = str(
-        raw.get("route_id") or f"route_{provider_id}_{hash(str(raw)) & 0xFFFFFFFF}"
-    )
+    route_id = str(raw.get("route_id") or f"route_{provider_id}_{hash(str(raw)) & 0xFFFFFFFF}")
     mode_str = str(raw.get("mode") or default_mode).lower()
     try:
         mode_enum = TransportMode(mode_str)
@@ -243,9 +239,7 @@ def deduplicate_transport_routes(
                 )
                 dest_match = dist_d <= 100.0
             else:
-                dest_match = (
-                    r.destination.lower().strip() == u.destination.lower().strip()
-                )
+                dest_match = r.destination.lower().strip() == u.destination.lower().strip()
             if not dest_match:
                 continue
             # 4. Departure time window (within 5 minutes)

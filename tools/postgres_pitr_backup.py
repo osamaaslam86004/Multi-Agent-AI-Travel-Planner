@@ -17,12 +17,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("tools.postgres_pitr_backup")
-DEFAULT_WAL_ARCHIVE_DIR = os.getenv(
-    "WAL_ARCHIVE_DIR", "/var/lib/postgresql/wal_archive"
-)
-DEFAULT_BASE_BACKUP_DIR = os.getenv(
-    "BASE_BACKUP_DIR", "/var/lib/postgresql/base_backups"
-)
+DEFAULT_WAL_ARCHIVE_DIR = os.getenv("WAL_ARCHIVE_DIR", "/var/lib/postgresql/wal_archive")
+DEFAULT_BASE_BACKUP_DIR = os.getenv("BASE_BACKUP_DIR", "/var/lib/postgresql/base_backups")
 DEFAULT_RETENTION_DAYS = int(os.getenv("BACKUP_RETENTION_DAYS", "30"))
 
 
@@ -64,9 +60,7 @@ def prune_old_backups_and_wal(
     wal_dir: str, backup_dir: str, retention_days: int, dry_run: bool = False
 ) -> tuple[int, int]:
     """Prune base backups and WAL archive segments older than retention_days (default 30 days)."""
-    cutoff = datetime.datetime.now(datetime.UTC) - datetime.timedelta(
-        days=retention_days
-    )
+    cutoff = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=retention_days)
     pruned_backups = 0
     pruned_wals = 0
     # Prune old base backup directories
@@ -74,9 +68,7 @@ def prune_old_backups_and_wal(
         for entry in os.listdir(backup_dir):
             epath = os.path.join(backup_dir, entry)
             if os.path.isdir(epath):
-                mtime = datetime.datetime.fromtimestamp(
-                    os.path.getmtime(epath), datetime.UTC
-                )
+                mtime = datetime.datetime.fromtimestamp(os.path.getmtime(epath), datetime.UTC)
                 if mtime < cutoff:
                     logger.info(
                         f"{'[DRY-RUN] Would remove' if dry_run else 'Removing'} expired base backup: {entry}"
@@ -89,9 +81,7 @@ def prune_old_backups_and_wal(
         for entry in os.listdir(wal_dir):
             epath = os.path.join(wal_dir, entry)
             if os.path.isfile(epath):
-                mtime = datetime.datetime.fromtimestamp(
-                    os.path.getmtime(epath), datetime.UTC
-                )
+                mtime = datetime.datetime.fromtimestamp(os.path.getmtime(epath), datetime.UTC)
                 if mtime < cutoff:
                     if not dry_run:
                         os.remove(epath)
@@ -147,9 +137,7 @@ To restore the PostgreSQL database to a specific point in time ({ts}):
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="PostgreSQL PITR Backup and Retention Tool"
-    )
+    parser = argparse.ArgumentParser(description="PostgreSQL PITR Backup and Retention Tool")
     parser.add_argument(
         "--action",
         choices=["full-backup", "prune-archives", "restore-instructions", "all"],
@@ -172,9 +160,7 @@ def main():
         default=os.getenv("POSTGRES_USER", "travelbrain"),
         help="PostgreSQL user",
     )
-    parser.add_argument(
-        "--wal-dir", default=DEFAULT_WAL_ARCHIVE_DIR, help="WAL archive directory"
-    )
+    parser.add_argument("--wal-dir", default=DEFAULT_WAL_ARCHIVE_DIR, help="WAL archive directory")
     parser.add_argument(
         "--backup-dir", default=DEFAULT_BASE_BACKUP_DIR, help="Base backup directory"
     )

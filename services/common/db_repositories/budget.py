@@ -125,9 +125,7 @@ async def db_get_budget_entries(
                             "trip_id": r[1],
                             "tenant_id": r[2],
                             "category": r[3],
-                            "allocated_amount": float(r[4])
-                            if r[4] is not None
-                            else 0.0,
+                            "allocated_amount": float(r[4]) if r[4] is not None else 0.0,
                             "actual_amount": float(r[5]) if r[5] is not None else 0.0,
                             "currency": r[6],
                             "notes": r[7],
@@ -210,16 +208,9 @@ async def db_update_budget_entry(
                         return True
                     return False
     for entry in _in_memory_db["budget_entries"]:
-        if (
-            entry.get("entry_id") == entry_id
-            and entry.get("tenant_id", "default") == tenant_id
-        ):
+        if entry.get("entry_id") == entry_id and entry.get("tenant_id", "default") == tenant_id:
             entry.update(
-                {
-                    k: v
-                    for k, v in effective_updates.items()
-                    if k in _BUDGET_UPDATABLE_COLS
-                }
+                {k: v for k, v in effective_updates.items() if k in _BUDGET_UPDATABLE_COLS}
             )
             entry["updated_at"] = datetime.now(UTC).isoformat()
             return True
@@ -273,8 +264,6 @@ async def db_delete_budget_entry(entry_id: str, tenant_id: str = "default") -> b
     _in_memory_db["budget_entries"] = [
         b
         for b in _in_memory_db["budget_entries"]
-        if not (
-            b.get("entry_id") == entry_id and b.get("tenant_id", "default") == tenant_id
-        )
+        if not (b.get("entry_id") == entry_id and b.get("tenant_id", "default") == tenant_id)
     ]
     return len(_in_memory_db["budget_entries"]) < before

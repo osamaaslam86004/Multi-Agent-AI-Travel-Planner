@@ -184,15 +184,9 @@ class TestPhase57Orchestration(unittest.IsolatedAsyncioTestCase):
             requested_domains=",".join(doms),
         )
         # Recording 3 domains should NOT claim synthesis when 7 are requested
-        await bm.record_agent_result(
-            "cor_7dom", "flight", "Flight OK", tenant_id="tenant_a"
-        )
-        await bm.record_agent_result(
-            "cor_7dom", "hotel", "Hotel OK", tenant_id="tenant_a"
-        )
-        await bm.record_agent_result(
-            "cor_7dom", "weather", "Weather OK", tenant_id="tenant_a"
-        )
+        await bm.record_agent_result("cor_7dom", "flight", "Flight OK", tenant_id="tenant_a")
+        await bm.record_agent_result("cor_7dom", "hotel", "Hotel OK", tenant_id="tenant_a")
+        await bm.record_agent_result("cor_7dom", "weather", "Weather OK", tenant_id="tenant_a")
         self.assertFalse(await bm.try_claim_synthesis("cor_7dom", tenant_id="tenant_a"))
         # Record remaining 4 domains
         for d in ["destination", "activities", "transport", "requirements"]:

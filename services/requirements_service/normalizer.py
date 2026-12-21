@@ -69,17 +69,11 @@ class RequirementsNormalizer:
         travel_dates: str | None = None,
     ) -> RequirementsResearchPayload:
         dest_code = normalize_jurisdiction(destination)
-        transit_code = (
-            normalize_jurisdiction(transit_country) if transit_country else None
-        )
-        origin_code = (
-            normalize_jurisdiction(origin_nationality) if origin_nationality else None
-        )
+        transit_code = normalize_jurisdiction(transit_country) if transit_country else None
+        origin_code = normalize_jurisdiction(origin_nationality) if origin_nationality else None
         nationality_supplied = bool(origin_nationality and origin_nationality.strip())
         initial_status = (
-            ResultStatus.LIVE
-            if nationality_supplied
-            else ResultStatus.NATIONALITY_NOT_SUPPLIED
+            ResultStatus.LIVE if nationality_supplied else ResultStatus.NATIONALITY_NOT_SUPPLIED
         )
         payload = RequirementsResearchPayload(
             destination=dest_code,
@@ -111,9 +105,7 @@ class RequirementsNormalizer:
         now_iso = datetime.now(UTC).isoformat()
         # Parse Entry Rules (Visa, Passport, Restrictions)
         raw_entry = (
-            data_dict.get("entry_rules")
-            or data_dict.get("visa_rules")
-            or data_dict.get("visa")
+            data_dict.get("entry_rules") or data_dict.get("visa_rules") or data_dict.get("visa")
         )
         if raw_entry:
             if isinstance(raw_entry, list):
@@ -162,9 +154,7 @@ class RequirementsNormalizer:
             )
             payload.entry_rules.append(rec)
         # Parse Transit Visa Rules
-        raw_transit = data_dict.get("transit_visa_rules") or data_dict.get(
-            "transit_visa"
-        )
+        raw_transit = data_dict.get("transit_visa_rules") or data_dict.get("transit_visa")
         if raw_transit:
             if isinstance(raw_transit, list):
                 for item in raw_transit:
@@ -309,9 +299,7 @@ class RequirementsNormalizer:
         for r in all_records:
             is_record_stale(r)
         # Detect conflicts and attach warning notes
-        all_entry_transit = (
-            payload.entry_rules + payload.transit_visa_rules + payload.advisories
-        )
+        all_entry_transit = payload.entry_rules + payload.transit_visa_rules + payload.advisories
         _, conflicts = detect_and_resolve_conflicts(all_entry_transit)
         payload.conflict_warnings = conflicts
         # Apply Legal/Medical Disclaimers

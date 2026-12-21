@@ -51,13 +51,9 @@ def calculate_cost_estimate(
     """Calculate estimated cost in USD based on provider pricing."""
     p_lower = provider_name.lower()
     if "groq" in p_lower:
-        return (prompt_tokens * 0.59 / 1_000_000.0) + (
-            completion_tokens * 0.79 / 1_000_000.0
-        )
+        return (prompt_tokens * 0.59 / 1_000_000.0) + (completion_tokens * 0.79 / 1_000_000.0)
     elif "gemini" in p_lower:
-        return (prompt_tokens * 0.15 / 1_000_000.0) + (
-            completion_tokens * 0.60 / 1_000_000.0
-        )
+        return (prompt_tokens * 0.15 / 1_000_000.0) + (completion_tokens * 0.60 / 1_000_000.0)
     return 0.0
 
 
@@ -120,15 +116,11 @@ class ResilientLLMChain:
                 provider_name = provider.provider_name
                 model_name = provider.model_name
                 if not provider.is_available():
-                    logger.info(
-                        f"Skipping provider {provider_name} (unreachable or unconfigured)."
-                    )
+                    logger.info(f"Skipping provider {provider_name} (unreachable or unconfigured).")
                     continue
                 breaker = self.circuit_breakers.get(provider_name)
                 start_time = time.perf_counter()
-                with tracer.start_as_current_span(
-                    f"llm.provider.{provider_name}"
-                ) as span:
+                with tracer.start_as_current_span(f"llm.provider.{provider_name}") as span:
                     span.set_attribute("llm.provider", provider_name)
                     span.set_attribute("llm.model", model_name)
                     span.set_attribute("llm.tier_priority", index)
@@ -150,9 +142,7 @@ class ResilientLLMChain:
                                 **kwargs,
                             )
                         prompt_tokens = result.token_usage.get("prompt_tokens", 0)
-                        completion_tokens = result.token_usage.get(
-                            "completion_tokens", 0
-                        )
+                        completion_tokens = result.token_usage.get("completion_tokens", 0)
                         total_tokens = result.token_usage.get("total_tokens", 0)
                         cost_est = calculate_cost_estimate(
                             provider_name, model_name, prompt_tokens, completion_tokens
@@ -166,9 +156,7 @@ class ResilientLLMChain:
                             span.set_status(StatusCode.OK)
                         root_span.set_attribute("llm.selected_provider", provider_name)
                         root_span.set_attribute("llm.selected_model", model_name)
-                        root_span.set_attribute(
-                            "llm.total_latency_ms", result.latency_ms
-                        )
+                        root_span.set_attribute("llm.total_latency_ms", result.latency_ms)
                         root_span.set_attribute("llm.tokens.total", total_tokens)
                         if root_span and hasattr(root_span, "set_status"):
                             root_span.set_status(StatusCode.OK)
@@ -214,12 +202,8 @@ class ResilientLLMChain:
                             f"Failing over to next available provider..."
                         )
             if root_span and hasattr(root_span, "set_status"):
-                root_span.set_status(
-                    StatusCode.ERROR, "All LLM providers in fallback chain failed"
-                )
-            summary = "; ".join(
-                f"{a['provider']}: {a['error']}" for a in attempt_history
-            )
+                root_span.set_status(StatusCode.ERROR, "All LLM providers in fallback chain failed")
+            summary = "; ".join(f"{a['provider']}: {a['error']}" for a in attempt_history)
             raise RuntimeError(
                 f"ResilientLLMChain exhausted all providers without success. Attempt summary: [{summary}]"
             ) from last_error
@@ -268,9 +252,7 @@ class ResilientLLMChain:
                                 **kwargs,
                             )
                         prompt_tokens = result.token_usage.get("prompt_tokens", 0)
-                        completion_tokens = result.token_usage.get(
-                            "completion_tokens", 0
-                        )
+                        completion_tokens = result.token_usage.get("completion_tokens", 0)
                         total_tokens = result.token_usage.get("total_tokens", 0)
                         cost_est = calculate_cost_estimate(
                             provider_name, model_name, prompt_tokens, completion_tokens
@@ -301,9 +283,7 @@ class ResilientLLMChain:
                         TimeoutError,
                     ) as exc:
                         last_error = exc
-                        attempt_history.append(
-                            {"provider": provider_name, "error": str(exc)}
-                        )
+                        attempt_history.append({"provider": provider_name, "error": str(exc)})
                         if span and hasattr(span, "record_exception"):
                             span.record_exception(exc)
                         if span and hasattr(span, "set_status"):
@@ -312,12 +292,8 @@ class ResilientLLMChain:
                             f"[Tier {index} Structured FAILED] {provider_name} error: {exc}. Failing over..."
                         )
             if root_span and hasattr(root_span, "set_status"):
-                root_span.set_status(
-                    StatusCode.ERROR, "All structured providers failed"
-                )
-            summary = "; ".join(
-                f"{a['provider']}: {a['error']}" for a in attempt_history
-            )
+                root_span.set_status(StatusCode.ERROR, "All structured providers failed")
+            summary = "; ".join(f"{a['provider']}: {a['error']}" for a in attempt_history)
             raise RuntimeError(
                 f"ResilientLLMChain structured generation exhausted all providers: [{summary}]"
             ) from last_error

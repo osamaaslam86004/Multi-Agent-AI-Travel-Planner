@@ -72,9 +72,7 @@ class ActivitySearchPayload(BaseModel):
     destination: str
     activities: list[ActivityEntity] = Field(default_factory=list)
     rain_alternatives: list[ActivityEntity] = Field(default_factory=list)
-    scheduling_constraints: list[ActivitySchedulingConstraint] = Field(
-        default_factory=list
-    )
+    scheduling_constraints: list[ActivitySchedulingConstraint] = Field(default_factory=list)
     flags: list[str] = Field(
         default_factory=list
     )  # RAIN_ALTERNATIVE_UNVERIFIED, ACTIVITY_AVAILABILITY_UNVERIFIED, etc.

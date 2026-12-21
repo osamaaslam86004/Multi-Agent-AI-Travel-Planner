@@ -98,9 +98,7 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent[Any]) ->
     set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
     # Domain filtering check
     req_domains = getattr(planning_payload, "requested_domains", None) or []
-    if req_domains and not any(
-        d in req_domains for d in ("requirements", "safety", "visa", "all")
-    ):
+    if req_domains and not any(d in req_domains for d in ("requirements", "safety", "visa", "all")):
         logger.info(
             "Skipping requirements worker for trip %s - requested domains %s",
             trip_id,
@@ -109,14 +107,10 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent[Any]) ->
         return
     # Check Idempotency & Fencing
     if await db_is_event_processed(tenant_id, event_id, CONSUMER_GROUP):
-        logger.info(
-            "Event %s already processed by consumer group %s", event_id, CONSUMER_GROUP
-        )
+        logger.info("Event %s already processed by consumer group %s", event_id, CONSUMER_GROUP)
         return
     if await db_is_workflow_cancelled(tenant_id, correlation_id):
-        logger.warning(
-            "Workflow cancelled for trip %s - aborting requirements search", trip_id
-        )
+        logger.warning("Workflow cancelled for trip %s - aborting requirements search", trip_id)
         await db_mark_event_processed(tenant_id, event_id, CONSUMER_GROUP)
         return
     if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
@@ -140,18 +134,14 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent[Any]) ->
         try:
             req_dto = RequirementsSearchRequest(
                 destination=planning_payload.destination or "Japan",
-                origin_nationality=getattr(
-                    planning_payload, "origin_nationality", None
-                ),
+                origin_nationality=getattr(planning_payload, "origin_nationality", None),
                 origin_residency=getattr(planning_payload, "origin_residency", None),
                 transit_country=getattr(planning_payload, "transit_country", None),
                 travel_dates=planning_payload.dates,
             )
             domain_timeout = get_settings().workflow.timeout_for("requirements")
             async with asyncio.timeout(domain_timeout):
-                payload = await provider.search_requirements(
-                    request=req_dto, tenant_id=tenant_id
-                )
+                payload = await provider.search_requirements(request=req_dto, tenant_id=tenant_id)
             result_event = RequirementsResultPayload(
                 correlation_id=correlation_id,
                 trip_id=trip_id,
@@ -177,9 +167,7 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent[Any]) ->
                 structured_data=payload.model_dump(mode="json"),
                 quality_score=getattr(payload, "confidence_score", 0.7),
                 payload_hash=hashlib.sha256(
-                    json.dumps(payload.model_dump(mode="json"), sort_keys=True).encode(
-                        "utf-8"
-                    )
+                    json.dumps(payload.model_dump(mode="json"), sort_keys=True).encode("utf-8")
                 ).hexdigest(),
                 domain="requirements",
                 fetched_at=payload.retrieved_at,

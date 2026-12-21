@@ -68,11 +68,7 @@ class OpenWeatherMCPAdapter(BaseProviderAdapter):
         key = self.provider._resolve_api_key()
         valid = bool(key)
         st = CredentialStatus.VALID if valid else CredentialStatus.NOT_CONFIGURED
-        msg = (
-            "OpenWeather API key configured"
-            if valid
-            else "OPENWEATHER_API_KEY is not configured"
-        )
+        msg = "OpenWeather API key configured" if valid else "OPENWEATHER_API_KEY is not configured"
         return CredentialValidationResult(
             status=st,
             provider_id=self.provider_id,

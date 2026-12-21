@@ -56,9 +56,7 @@ class FakeProviderAdapter(BaseProviderAdapter):
             capabilities=caps,
             health_state=health_state,
         )
-        self.response_payload = response_payload or {
-            "results": [f"{domain}_sample_item"]
-        }
+        self.response_payload = response_payload or {"results": [f"{domain}_sample_item"]}
         self.raise_exception = raise_exception
         self.latency_ms = latency_ms
         self.cost_per_req = cost_per_req

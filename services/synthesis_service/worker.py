@@ -144,23 +144,15 @@ async def execute_synthesis(
             return
         raw_tenant_id = data.get("tenant_id")
         trip_id = data.get("trip_id")
-        if (
-            not isinstance(raw_tenant_id, str)
-            or not raw_tenant_id.strip()
-            or not trip_id
-        ):
-            raise ValueError(
-                "Durable synthesis barrier is missing tenant_id or trip_id"
-            )
+        if not isinstance(raw_tenant_id, str) or not raw_tenant_id.strip() or not trip_id:
+            raise ValueError("Durable synthesis barrier is missing tenant_id or trip_id")
         tenant_id = raw_tenant_id.strip()
         set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
         logger.info(f"Executing off-loop synthesis for trip '{correlation_id}'")
         if data.get("status") == "CANCELLED" or await db_is_workflow_cancelled(
             tenant_id, correlation_id
         ):
-            logger.warning(
-                f"Workflow {correlation_id} cancelled; skipping synthesis execution."
-            )
+            logger.warning(f"Workflow {correlation_id} cancelled; skipping synthesis execution.")
             return
         if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
             logger.warning(
@@ -262,23 +254,18 @@ async def execute_synthesis(
         workflow_mode = data.get("workflow_mode") or data.get("mode") or "full"
         target_day = (
             int(data["target_day"])
-            if data.get("target_day") is not None
-            and str(data.get("target_day")).isdigit()
+            if data.get("target_day") is not None and str(data.get("target_day")).isdigit()
             else None
         )
         target_section = data.get("target_section")
-        preserve_user_edits = (
-            str(data.get("preserve_user_edits", "true")).lower() == "true"
-        )
+        preserve_user_edits = str(data.get("preserve_user_edits", "true")).lower() == "true"
         expected_version = (
             int(data["expected_version_number"])
             if data.get("expected_version_number") is not None
             and str(data.get("expected_version_number")).isdigit()
             else None
         )
-        gen_items, gen_budgets = normalize_synthesis_output(
-            clean_query, itinerary, final_response
-        )
+        gen_items, gen_budgets = normalize_synthesis_output(clean_query, itinerary, final_response)
         out_payload = SynthesisCompletedPayload(
             correlation_id=correlation_id,
             user_id=user_id,
@@ -349,9 +336,7 @@ async def execute_synthesis(
             (itinerary + "\n" + final_response).encode("utf-8")
         ).hexdigest()
         workflow_cancelled = await db_is_workflow_cancelled(tenant_id, correlation_id)
-        workflow_current = await db_is_workflow_current(
-            tenant_id, trip_id, correlation_id
-        )
+        workflow_current = await db_is_workflow_current(tenant_id, trip_id, correlation_id)
         generation_status = (
             "CANCELLED"
             if workflow_cancelled
@@ -376,15 +361,11 @@ async def execute_synthesis(
                     "itinerary_items": gen_items,
                     "budget_entries": gen_budgets,
                 },
-                "prompt_tokens": (
-                    last_llm.token_usage.get("prompt_tokens", 0) if last_llm else 0
-                ),
+                "prompt_tokens": (last_llm.token_usage.get("prompt_tokens", 0) if last_llm else 0),
                 "completion_tokens": (
                     last_llm.token_usage.get("completion_tokens", 0) if last_llm else 0
                 ),
-                "total_tokens": (
-                    last_llm.token_usage.get("total_tokens", 0) if last_llm else 0
-                ),
+                "total_tokens": (last_llm.token_usage.get("total_tokens", 0) if last_llm else 0),
                 "latency_ms": last_llm.latency_ms if last_llm else None,
                 "idempotency_key": f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_generation",
                 "completed_at": out_payload.completed_at,
@@ -446,9 +427,7 @@ def _spawn_synthesis_task(
     def _on_done(t: asyncio.Task[Any]) -> None:
         _background_tasks.discard(t)
         if not t.cancelled() and t.exception():
-            logger.error(
-                f"Synthesis task failed for '{correlation_id}': {t.exception()}"
-            )
+            logger.error(f"Synthesis task failed for '{correlation_id}': {t.exception()}")
 
     task.add_done_callback(_on_done)
 
@@ -459,16 +438,14 @@ async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
     tenant_id = data.get("tenant_id")
     trip_id = data.get("trip_id")
     if not cid or not tenant_id or not str(tenant_id).strip() or not trip_id:
-        raise ValueError(
-            "Planning event is missing correlation_id, tenant_id, or trip_id"
-        )
+        raise ValueError("Planning event is missing correlation_id, tenant_id, or trip_id")
     tenant_id = str(tenant_id).strip()
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         return
-    if await db_is_workflow_cancelled(
-        tenant_id, cid
-    ) or not await db_is_workflow_current(tenant_id, trip_id, cid):
+    if await db_is_workflow_cancelled(tenant_id, cid) or not await db_is_workflow_current(
+        tenant_id, trip_id, cid
+    ):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
@@ -490,9 +467,7 @@ async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
         )
         claimed = await barrier_sm.try_claim_synthesis(cid, tenant_id=tenant_id)
         if claimed:
-            _spawn_synthesis_task(
-                cid, tenant_id=tenant_id, traceparent=event.traceparent
-            )
+            _spawn_synthesis_task(cid, tenant_id=tenant_id, traceparent=event.traceparent)
     if event.id:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
 
@@ -503,16 +478,14 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
     tenant_id = data.get("tenant_id")
     trip_id = data.get("trip_id")
     if not cid or not tenant_id or not str(tenant_id).strip() or not trip_id:
-        raise ValueError(
-            "Domain result event is missing correlation_id, tenant_id, or trip_id"
-        )
+        raise ValueError("Domain result event is missing correlation_id, tenant_id, or trip_id")
     tenant_id = str(tenant_id).strip()
     set_log_context(correlation_id=cid, tenant_id=tenant_id)
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
         return
-    if await db_is_workflow_cancelled(
-        tenant_id, cid
-    ) or not await db_is_workflow_current(tenant_id, trip_id, cid):
+    if await db_is_workflow_cancelled(tenant_id, cid) or not await db_is_workflow_current(
+        tenant_id, trip_id, cid
+    ):
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
@@ -531,9 +504,7 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
             expires_at=data.get("expires_at") or provider_meta.get("expires_at"),
             is_stale=bool(data.get("is_stale", False)),
             is_estimate=bool(data.get("is_estimate", False)),
-            latency_ms=float(
-                data.get("latency_ms") or provider_meta.get("latency_ms") or 0.0
-            ),
+            latency_ms=float(data.get("latency_ms") or provider_meta.get("latency_ms") or 0.0),
             quality_score=float(
                 data.get("quality_score") or provider_meta.get("quality_score") or 1.0
             ),
@@ -548,8 +519,7 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
             or provider_failed
             or provider_result.is_stale
             or provider_result.is_estimate
-            or reported_status
-            in {"FALLBACK", "STALE", "ESTIMATED", "UNAVAILABLE", "ERROR"}
+            or reported_status in {"FALLBACK", "STALE", "ESTIMATED", "UNAVAILABLE", "ERROR"}
         )
         provider_metadata = {
             **provider_meta,
@@ -581,11 +551,9 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
                 for key, component in quality_evaluation.component_scores.items()
             },
             "quality_reason_codes": [
-                component.reason_code
-                for component in quality_evaluation.component_scores.values()
+                component.reason_code for component in quality_evaluation.component_scores.values()
             ],
-            "raw_payload_hash": data.get("payload_hash")
-            or provider_meta.get("raw_payload_hash"),
+            "raw_payload_hash": data.get("payload_hash") or provider_meta.get("raw_payload_hash"),
             "source_url": provider_meta.get("source_url"),
             "retry_count": provider_meta.get("retry_count", 0),
             "operation": provider_meta.get("operation", "search"),
@@ -679,9 +647,7 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
         )
         claimed = await barrier_sm.try_claim_synthesis(cid, tenant_id=tenant_id)
         if claimed:
-            _spawn_synthesis_task(
-                cid, tenant_id=tenant_id, traceparent=event.traceparent
-            )
+            _spawn_synthesis_task(cid, tenant_id=tenant_id, traceparent=event.traceparent)
     if event.id:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
 

@@ -98,9 +98,7 @@ class ProvenanceTracker:
         return await db_record_provider_provenance(prov_record.to_db_dict())
 
     @staticmethod
-    async def get_trip_provenance(
-        trip_id: str, tenant_id: str = "default"
-    ) -> list[dict[str, Any]]:
+    async def get_trip_provenance(trip_id: str, tenant_id: str = "default") -> list[dict[str, Any]]:
         """Retrieves historical provider provenance rows for a trip (Step 8)."""
         from services.common.db import db_list_trip_provenance
 

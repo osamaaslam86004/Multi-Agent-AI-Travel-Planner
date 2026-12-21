@@ -104,8 +104,7 @@ async def relay_outbox(event_bus: Any) -> int:
 
             payload = item["payload"]
             if isinstance(payload, dict) and all(
-                key in payload
-                for key in ("specversion", "id", "source", "type", "data")
+                key in payload for key in ("specversion", "id", "source", "type", "data")
             ):
                 ce = CloudEvent[Any](**payload)
             else:
@@ -131,9 +130,7 @@ async def db_purge_expired_outbox(
 ) -> int:
     """Purges processed outbox records older than retention threshold across all tenants in bounded batches."""
     if days < 0 or batch_size < 1:
-        raise ValueError(
-            "Retention days must be non-negative and batch_size must be positive"
-        )
+        raise ValueError("Retention days must be non-negative and batch_size must be positive")
     pool = await init_db_pool(service_name="trip_store")
     if pool is not None:
         if dry_run:
@@ -178,7 +175,5 @@ async def db_purge_expired_outbox(
         )
     ]
     if not dry_run:
-        _in_memory_db["outbox"] = [
-            o for o in _in_memory_db["outbox"] if o not in matched
-        ]
+        _in_memory_db["outbox"] = [o for o in _in_memory_db["outbox"] if o not in matched]
     return len(matched)

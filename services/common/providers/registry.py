@@ -132,14 +132,10 @@ class ProviderRegistry:
         self.selection_engine = global_selection_engine
         self.execution_engine = global_execution_engine
 
-    def register(
-        self, adapter: BaseProviderAdapter, allow_override: bool = False
-    ) -> None:
+    def register(self, adapter: BaseProviderAdapter, allow_override: bool = False) -> None:
         key = f"{adapter.domain}:{adapter.provider_id}"
         if key in self._adapters and not allow_override:
-            raise ValueError(
-                f"Duplicate provider registration rejected for key '{key}'"
-            )
+            raise ValueError(f"Duplicate provider registration rejected for key '{key}'")
         self._adapters[key] = adapter
         logger.info(
             "Registered provider adapter '%s' for domain '%s' with capabilities %s",
@@ -172,9 +168,7 @@ class ProviderRegistry:
         self.register(adapter, allow_override=allow_override)
         return adapter
 
-    def is_enabled(
-        self, domain: str, provider_id: str, tenant_id: str = "default"
-    ) -> bool:
+    def is_enabled(self, domain: str, provider_id: str, tenant_id: str = "default") -> bool:
         """
         Evaluates platform safety disable feature flags (Step 6).
         Deterministic Precedence: Platform Safety Disable > Tenant Policy > Provider Config > Request Preference.

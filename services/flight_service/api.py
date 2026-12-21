@@ -89,9 +89,7 @@ async def rank_flights(
     """
     tenant = user.tenant_id if hasattr(user, "tenant_id") else "default"
     offers = normalize_raw_flight_text(raw_text, tenant_id=tenant)
-    ranked, diag = rank_and_filter_flights(
-        offers, max_budget=max_budget, direct_only=direct_only
-    )
+    ranked, diag = rank_and_filter_flights(offers, max_budget=max_budget, direct_only=direct_only)
     risks = [assess_connection_risk(off).model_dump() for off in ranked]
     return {
         "ranked_offers": [off.model_dump() for off in ranked],

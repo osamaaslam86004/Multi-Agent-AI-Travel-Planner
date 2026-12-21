@@ -17,13 +17,9 @@ def calculate_cost(
 ) -> float:
     p_lower = provider_name.lower()
     if "groq" in p_lower:
-        return (prompt_tokens * 0.59 / 1_000_000.0) + (
-            completion_tokens * 0.79 / 1_000_000.0
-        )
+        return (prompt_tokens * 0.59 / 1_000_000.0) + (completion_tokens * 0.79 / 1_000_000.0)
     elif "gemini" in p_lower:
-        return (prompt_tokens * 0.15 / 1_000_000.0) + (
-            completion_tokens * 0.60 / 1_000_000.0
-        )
+        return (prompt_tokens * 0.15 / 1_000_000.0) + (completion_tokens * 0.60 / 1_000_000.0)
     return 0.0
 
 
@@ -49,8 +45,7 @@ async def record_llm_usage(
 ) -> str:
     usage_id = f"usg_{uuid.uuid4().hex[:12]}"
     idempotency_key = (
-        idempotency_key
-        or f"{correlation_id}:{agent_name or 'llm'}:{task_name or model}"
+        idempotency_key or f"{correlation_id}:{agent_name or 'llm'}:{task_name or model}"
     )
     cost = (
         cost_estimate

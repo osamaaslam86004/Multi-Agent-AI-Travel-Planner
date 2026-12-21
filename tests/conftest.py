@@ -43,9 +43,7 @@ class FakeHTTPTransport:
         self.responses = responses or {}
         self.requests_made: list[dict[str, Any]] = []
 
-    def register_response(
-        self, url_pattern: str, status_code: int = 200, json_body: Any = None
-    ):
+    def register_response(self, url_pattern: str, status_code: int = 200, json_body: Any = None):
         self.responses[url_pattern] = {
             "status_code": status_code,
             "body": json_body or {},
@@ -54,9 +52,7 @@ class FakeHTTPTransport:
     async def handle_request(
         self, method: str, url: str, headers: dict | None = None, json: Any = None
     ):
-        self.requests_made.append(
-            {"method": method, "url": url, "headers": headers, "json": json}
-        )
+        self.requests_made.append({"method": method, "url": url, "headers": headers, "json": json})
         for pattern, resp in self.responses.items():
             if pattern in url:
                 return resp["status_code"], resp["body"]

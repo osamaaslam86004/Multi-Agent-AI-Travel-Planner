@@ -182,9 +182,7 @@ class ProviderExecutionEngine:
         ctx = context or ProviderContext(tenant_id=kwargs.get("tenant_id", "default"))
         cfg = deadline_config or ProviderDeadlineConfig()
         agent_deadline = (
-            ctx.deadline_seconds
-            if ctx.deadline_seconds > 0
-            else cfg.agent_deadline_seconds
+            ctx.deadline_seconds if ctx.deadline_seconds > 0 else cfg.agent_deadline_seconds
         )
         start_time = time.perf_counter()
         attempted_providers: set[str] = set()
@@ -278,8 +276,7 @@ class ProviderExecutionEngine:
                     res.adapter_version = target_adapter.adapter_version
                     res.retry_count = max(0, len(attempts_history) - 1)
                     res.provider_attempts = [
-                        record.model_dump(mode="json")
-                        for record in attempts_history[-8:]
+                        record.model_dump(mode="json") for record in attempts_history[-8:]
                     ]
                     if res.structured_data is None:
                         res.structured_data = {}
@@ -307,9 +304,7 @@ class ProviderExecutionEngine:
                     if is_transient and retry_count < max_retries:
                         retry_count += 1
                         delay = (
-                            retry_after
-                            if retry_after
-                            else min(1.0 * (2 ** (retry_count - 1)), 5.0)
+                            retry_after if retry_after else min(1.0 * (2 ** (retry_count - 1)), 5.0)
                         )
                         curr_rem = agent_deadline - (time.perf_counter() - start_time)
                         if curr_rem > delay:
@@ -320,9 +315,7 @@ class ProviderExecutionEngine:
         final_diagnostics = (
             diagnostics
             if "diagnostics" in locals()
-            else SelectionDiagnostics(
-                domain=domain, operation=operation, tenant_id=ctx.tenant_id
-            )
+            else SelectionDiagnostics(domain=domain, operation=operation, tenant_id=ctx.tenant_id)
         )
         report = ProviderExecutionReport(
             domain=domain,
@@ -355,8 +348,7 @@ class ProviderExecutionEngine:
                     fb_res.status = "FALLBACK"
                     fb_res.retry_count = len(attempts_history)
                     fb_res.provider_attempts = [
-                        record.model_dump(mode="json")
-                        for record in attempts_history[-8:]
+                        record.model_dump(mode="json") for record in attempts_history[-8:]
                     ]
                     if fb_res.structured_data is None:
                         fb_res.structured_data = {}

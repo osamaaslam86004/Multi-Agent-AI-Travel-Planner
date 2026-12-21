@@ -35,9 +35,7 @@ class FeatureFlagManager:
             redis_client = await get_redis_client()
             if redis_client:
                 if tenant_id:
-                    tenant_val = await redis_client.get(
-                        f"tb:ff:tenant:{tenant_id}:{flag_name}"
-                    )
+                    tenant_val = await redis_client.get(f"tb:ff:tenant:{tenant_id}:{flag_name}")
                     if tenant_val is not None:
                         return tenant_val.lower() in ("true", "1", "yes", "on")
                 global_val = await redis_client.get(f"tb:ff:global:{flag_name}")

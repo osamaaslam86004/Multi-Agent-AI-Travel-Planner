@@ -52,9 +52,7 @@ class BoundedLockManager:
                         if len(self._entries) < self.max_locks:
                             break
                 if len(self._entries) >= self.max_locks:
-                    raise LockCapacityError(
-                        f"keyed lock capacity ({self.max_locks}) exhausted"
-                    )
+                    raise LockCapacityError(f"keyed lock capacity ({self.max_locks}) exhausted")
                 entry = _LockEntry(lock=asyncio.Lock())
                 self._entries[key] = entry
             entry.users += 1
@@ -65,11 +63,7 @@ class BoundedLockManager:
         async with self._guard:
             entry.users -= 1
             # Identity check avoids deleting a replacement entry
-            if (
-                entry.users <= 0
-                and not entry.lock.locked()
-                and self._entries.get(key) is entry
-            ):
+            if entry.users <= 0 and not entry.lock.locked() and self._entries.get(key) is entry:
                 self._entries.pop(key, None)
 
     async def acquire(self, key: Hashable) -> None:

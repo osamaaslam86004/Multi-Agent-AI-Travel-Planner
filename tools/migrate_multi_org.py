@@ -34,13 +34,9 @@ async def migrate_multi_org_memberships():
             roles = roles_raw if isinstance(roles_raw, list) else []
             role = roles[0] if roles else "member"
             await db_add_org_membership(user_id, org_id, role)
-            await db_assign_role(
-                user_id, role, "organization", org_id, "migration_backfill"
-            )
+            await db_assign_role(user_id, role, "organization", org_id, "migration_backfill")
             count += 1
-    logger.info(
-        f"Multi-Org Migration complete. Backfilled {count} organization memberships."
-    )
+    logger.info(f"Multi-Org Migration complete. Backfilled {count} organization memberships.")
 
 
 if __name__ == "__main__":

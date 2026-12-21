@@ -49,18 +49,14 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         self.registry = ProviderRegistry()
-        self.health_monitor = ProviderHealthMonitor(
-            cache_ttl_seconds=1.0, cooldown_seconds=2.0
-        )
+        self.health_monitor = ProviderHealthMonitor(cache_ttl_seconds=1.0, cooldown_seconds=2.0)
         self.rate_limiter = RateLimiter(max_bounded_keys=100)
         self.quota_manager = QuotaManager(max_concurrent_per_tenant=2)
         self.selection_engine = SelectionEngine()
 
     async def test_secret_redaction_and_safe_credential_validation(self) -> None:
         """Step 5 Acceptance: Invalid credentials produce a safe status and no secret leakage."""
-        raw_err = (
-            "Failed with gsk_abcdef1234567890secret and AIzaSy1234567890secret key"
-        )
+        raw_err = "Failed with gsk_abcdef1234567890secret and AIzaSy1234567890secret key"
         redacted = redact_secrets(raw_err)
         self.assertNotIn("1234567890secret", redacted)
         self.assertIn("gsk_abcd***REDACTED***", redacted)
@@ -122,9 +118,7 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         allowed_b, _ = await self.rate_limiter.check_rate_limit(
             domain, pid, tenant_id="tenant_B", limit_rpm=2
         )
-        self.assertTrue(
-            allowed_b, "Tenant B must not be rate limited by Tenant A usage"
-        )
+        self.assertTrue(allowed_b, "Tenant B must not be rate limited by Tenant A usage")
         # 2. Quota Manager check
         res_a1 = await self.quota_manager.reserve_quota(
             tenant_id="tenant_A", provider_id=pid, domain=domain, request_id="req_a1"
@@ -142,9 +136,7 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         res_b1 = await self.quota_manager.reserve_quota(
             tenant_id="tenant_B", provider_id=pid, domain=domain, request_id="req_b1"
         )
-        self.assertTrue(
-            res_b1.allowed, "Tenant B quota reservation must succeed independently"
-        )
+        self.assertTrue(res_b1.allowed, "Tenant B quota reservation must succeed independently")
         # Reconcile / release
         await self.quota_manager.reconcile_quota(
             tenant_id="tenant_A",
@@ -162,13 +154,9 @@ class TestProviderStep5Step6(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         """Step 6 Acceptance: Disabling a provider prevents all calls even when named or pinned."""
-        self.registry.register_fake(
-            provider_id="pinned_disabled_prov", domain="weather"
-        )
+        self.registry.register_fake(provider_id="pinned_disabled_prov", domain="weather")
         # Enablement check before disable
-        self.assertTrue(
-            self.registry.is_enabled("weather", "pinned_disabled_prov", "tenant_a")
-        )
+        self.assertTrue(self.registry.is_enabled("weather", "pinned_disabled_prov", "tenant_a"))
         # Disable via feature flags mock
         with unittest.mock.patch(
             "services.common.providers.registry.get_settings"

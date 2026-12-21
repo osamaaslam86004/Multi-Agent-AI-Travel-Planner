@@ -92,9 +92,7 @@ class SessionManager:
     @staticmethod
     def _require_tenant(tenant_id: str | None) -> str:
         if not isinstance(tenant_id, str) or not tenant_id.strip() or "|" in tenant_id:
-            raise HTTPException(
-                status_code=403, detail="A trusted tenant_id is required"
-            )
+            raise HTTPException(status_code=403, detail="A trusted tenant_id is required")
         return tenant_id.strip()
 
     async def create_session(
@@ -111,9 +109,7 @@ class SessionManager:
         tenant_id = self._require_tenant(tenant_id)
         r = await self.get_redis()
         if r is None and not self._dev_fallback_allowed():
-            raise HTTPException(
-                status_code=503, detail="Distributed session storage unavailable"
-            )
+            raise HTTPException(status_code=503, detail="Distributed session storage unavailable")
         if old_session_id:
             try:
                 await self.destroy_session(old_session_id)
@@ -183,9 +179,7 @@ class SessionManager:
             return None
         return data
 
-    async def destroy_session(
-        self, session_id: str, tenant_id: str | None = None
-    ) -> None:
+    async def destroy_session(self, session_id: str, tenant_id: str | None = None) -> None:
         session_tenant = self._tenant_from_session_id(session_id)
         if tenant_id and tenant_id != "default" and tenant_id != session_tenant:
             raise HTTPException(status_code=403, detail="Session tenant mismatch")
@@ -242,9 +236,7 @@ class SessionManager:
                 import hashlib
 
                 sid_digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
-                if await r.get(
-                    f"tenant:{session_tenant}:auth:revoked:sid:{sid_digest}"
-                ):
+                if await r.get(f"tenant:{session_tenant}:auth:revoked:sid:{sid_digest}"):
                     raise HTTPException(
                         status_code=status.HTTP_401_UNAUTHORIZED,
                         detail="Session has been revoked",
@@ -253,16 +245,14 @@ class SessionManager:
                 tokens_valid_after = await r.get(
                     f"tenant:{session_tenant}:auth:user_tokens_valid_after:{user_id}"
                 )
-                if tokens_valid_after and float(
-                    session_data.get("created_at", 0)
-                ) < float(tokens_valid_after):
+                if tokens_valid_after and float(session_data.get("created_at", 0)) < float(
+                    tokens_valid_after
+                ):
                     raise HTTPException(
                         status_code=status.HTTP_401_UNAUTHORIZED,
                         detail="Session invalidated due to user logout-all",
                     )
-                user_status = await r.get(
-                    f"tenant:{session_tenant}:auth:user_status:{user_id}"
-                )
+                user_status = await r.get(f"tenant:{session_tenant}:auth:user_status:{user_id}")
                 if user_status and user_status.lower() in (
                     "suspended",
                     "deactivated",
@@ -287,9 +277,7 @@ class SessionManager:
                 )
         return session_data
 
-    async def revoke_session(
-        self, session_id: str, tenant_id: str | None = None
-    ) -> bool:
+    async def revoke_session(self, session_id: str, tenant_id: str | None = None) -> bool:
         await self.destroy_session(session_id, tenant_id=tenant_id)
         return True
 
@@ -305,10 +293,7 @@ class SessionManager:
                 )
             output = []
             for session in _in_memory_sessions.values():
-                if (
-                    session.get("user_id") != user_id
-                    or session.get("tenant_id") != tenant_id
-                ):
+                if session.get("user_id") != user_id or session.get("tenant_id") != tenant_id:
                     continue
                 data = session.copy()
                 if not include_tokens:
@@ -333,9 +318,7 @@ class SessionManager:
         tenant_id = self._require_tenant(tenant_id)
         r = await self.get_redis()
         if r is None and not self._dev_fallback_allowed():
-            raise HTTPException(
-                status_code=503, detail="Distributed session storage unavailable"
-            )
+            raise HTTPException(status_code=503, detail="Distributed session storage unavailable")
         index = f"tenant:{tenant_id}:auth:user_sessions:{user_id}"
         if r:
             session_ids = await r.smembers(index)
@@ -357,9 +340,7 @@ class SessionManager:
     async def _set_user_tokens_valid_after(self, user_id: str, tenant_id: str) -> None:
         r = await self.get_redis()
         if r is None and not self._dev_fallback_allowed():
-            raise HTTPException(
-                status_code=503, detail="Distributed revocation state unavailable"
-            )
+            raise HTTPException(status_code=503, detail="Distributed revocation state unavailable")
         if r:
             await r.set(
                 f"tenant:{tenant_id}:auth:user_tokens_valid_after:{user_id}",

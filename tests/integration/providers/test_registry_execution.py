@@ -25,8 +25,6 @@ class TestRegistryExecutionIntegration(unittest.IsolatedAsyncioTestCase):
             mock_response_text="Secondary Flight OK",
         )
         # Execute search operation
-        res = await self.registry.execute_operation(
-            "flight", "search", tenant_id="tenant_a"
-        )
+        res = await self.registry.execute_operation("flight", "search", tenant_id="tenant_a")
         self.assertIsNotNone(res)
         self.assertIn("Flight OK", res.text)

@@ -37,9 +37,7 @@ def redact_secrets(text: str) -> str:
             if val.lower().startswith("secret"):
                 return "***REDACTED***"
             prefix = match.group(1) if match.groups() else ""
-            if prefix.lower().startswith("api_key=") or prefix.lower().startswith(
-                "apikey="
-            ):
+            if prefix.lower().startswith("api_key=") or prefix.lower().startswith("apikey="):
                 return f"{prefix}***REDACTED***"
             if prefix.lower().startswith("bearer"):
                 return "bearer ***REDACTED***"
@@ -57,9 +55,7 @@ class CredentialValidator:
         return redact_secrets(secret)
 
     @staticmethod
-    def validate_env_var(
-        var_name: str, provider_id: str = "unknown"
-    ) -> CredentialValidationResult:
+    def validate_env_var(var_name: str, provider_id: str = "unknown") -> CredentialValidationResult:
         val = os.getenv(var_name)
         if not val:
             return CredentialValidationResult(

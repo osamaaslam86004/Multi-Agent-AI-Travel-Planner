@@ -16,8 +16,6 @@ class TestCredentialValidation(unittest.TestCase):
         self.assertTrue(redacted.startswith("***"))
 
     def test_missing_credential(self):
-        res = CredentialValidator.validate_env_var(
-            "NON_EXISTENT_API_KEY", provider_id="test_p"
-        )
+        res = CredentialValidator.validate_env_var("NON_EXISTENT_API_KEY", provider_id="test_p")
         self.assertFalse(res.is_valid)
         self.assertEqual(res.status, CredentialStatus.NOT_CONFIGURED)

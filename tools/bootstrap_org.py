@@ -47,12 +47,8 @@ async def bootstrap_org(
         "email_verified": True,
     }
     await db_upsert_user_profile(profile_dict)
-    await db_assign_role(
-        user_id, "platform_owner", "platform", None, "system_bootstrap"
-    )
-    await db_assign_role(
-        user_id, "organization_owner", "organization", org_id, "system_bootstrap"
-    )
+    await db_assign_role(user_id, "platform_owner", "platform", None, "system_bootstrap")
+    await db_assign_role(user_id, "organization_owner", "organization", org_id, "system_bootstrap")
     logger.info(
         f"Successfully bootstrapped platform owner '{user_id}' ({owner_email}) for org '{org_id}'"
     )

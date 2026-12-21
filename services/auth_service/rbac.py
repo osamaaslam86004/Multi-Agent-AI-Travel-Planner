@@ -213,9 +213,7 @@ class AuthorizationPolicyRegistry:
         shared_permissions: dict[str, str] | None = None,
         required_action: str = "read",
     ) -> bool:
-        if self.has_permission(user_roles, "*") or self.has_permission(
-            user_roles, "trips:manage"
-        ):
+        if self.has_permission(user_roles, "*") or self.has_permission(user_roles, "trips:manage"):
             return True
         if user_id == trip_owner_id:
             return True

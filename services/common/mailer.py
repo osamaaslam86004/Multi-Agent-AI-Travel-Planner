@@ -55,9 +55,7 @@ class MailerInterface(abc.ABC):
         pass
 
     @abc.abstractmethod
-    async def send_invitation(
-        self, email: str, token_or_url: str, org_id: str, role: str
-    ) -> bool:
+    async def send_invitation(self, email: str, token_or_url: str, org_id: str, role: str) -> bool:
         pass
 
 
@@ -85,9 +83,7 @@ class LogMailer(MailerInterface):
         )
         return True
 
-    async def send_invitation(
-        self, email: str, token_or_url: str, org_id: str, role: str
-    ) -> bool:
+    async def send_invitation(self, email: str, token_or_url: str, org_id: str, role: str) -> bool:
         abs_url = build_absolute_url(token_or_url)
         logger.info(
             f"[LogMailer] Dispatching Organization Invitation ({org_id}/{role}) to '{email}': {_mask_token_in_url(abs_url)}"
@@ -113,12 +109,8 @@ class SMTPMailer(MailerInterface):
             or "smtp.travelbrain.ai"
         )
         self.port: int = int(port or getattr(settings.auth, "smtp_port", 587) or 587)
-        self.username: str | None = (
-            username or getattr(settings.auth, "smtp_username", "") or None
-        )
-        self.password: str | None = (
-            password or getattr(settings.auth, "smtp_password", "") or None
-        )
+        self.username: str | None = username or getattr(settings.auth, "smtp_username", "") or None
+        self.password: str | None = password or getattr(settings.auth, "smtp_password", "") or None
         self.sender_email: str = str(
             sender_email
             or getattr(
@@ -176,9 +168,7 @@ class SMTPMailer(MailerInterface):
         body = f"A password reset request was initiated for your account.\n\nUse the link below to set a new password:\n\n{abs_url}\n\nThis link expires in 30 minutes."
         return await asyncio.to_thread(self._send_email_sync, email, subject, body)
 
-    async def send_invitation(
-        self, email: str, token_or_url: str, org_id: str, role: str
-    ) -> bool:
+    async def send_invitation(self, email: str, token_or_url: str, org_id: str, role: str) -> bool:
         abs_url = build_absolute_url(token_or_url)
         subject = f"Invitation to Join Organization {org_id} on TravelBrain"
         body = f"You have been invited to join organization '{org_id}' with role '{role}'.\n\nUse the following link to accept your invitation:\n{abs_url}\n\nThis invitation expires in 7 days."
@@ -199,8 +189,6 @@ def get_mailer() -> MailerInterface:
     return _mailer_instance
 
 
-async def send_invitation_email(
-    email: str, token_or_url: str, org_id: str, role: str
-) -> bool:
+async def send_invitation_email(email: str, token_or_url: str, org_id: str, role: str) -> bool:
     mailer = get_mailer()
     return await mailer.send_invitation(email, token_or_url, org_id, role)

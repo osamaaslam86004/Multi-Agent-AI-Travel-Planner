@@ -50,12 +50,8 @@ class ProviderTier(str, Enum):
 class CapabilityMetadata(BaseModel):
     """Metadata describing a single domain capability in the provider catalog (Step 1)."""
 
-    capability_id: str = Field(
-        description="Unique capability string e.g. 'flight.search'"
-    )
-    domain: str = Field(
-        description="Governing domain e.g. 'flight', 'hotel', 'weather'"
-    )
+    capability_id: str = Field(description="Unique capability string e.g. 'flight.search'")
+    domain: str = Field(description="Governing domain e.g. 'flight', 'hotel', 'weather'")
     description: str = Field(description="Human-readable operation summary")
     status: CapabilityStatus = Field(default=CapabilityStatus.SUPPORTED)
     required_inputs: list[str] = Field(default_factory=list)

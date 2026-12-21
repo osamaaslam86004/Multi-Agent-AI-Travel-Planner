@@ -12,7 +12,5 @@ class TestProviderPolicy(unittest.IsolatedAsyncioTestCase):
         self.registry = ProviderRegistry()
 
     def test_provider_enable_disable_check(self):
-        enabled = self.registry.is_enabled(
-            "flight", "amadeus_flight_mcp", tenant_id="tenant_a"
-        )
+        enabled = self.registry.is_enabled("flight", "amadeus_flight_mcp", tenant_id="tenant_a")
         self.assertTrue(enabled)

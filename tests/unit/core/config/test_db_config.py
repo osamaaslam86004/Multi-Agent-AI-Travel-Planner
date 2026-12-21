@@ -24,9 +24,7 @@ class TestDatabaseConfig(unittest.TestCase):
     def test_fail_closed_in_production_staging(self):
         """Verify system refuses volatile fallbacks in production and staging."""
         for env in ["production", "staging"]:
-            with patch.dict(
-                os.environ, {"APP_ENV": env, "ALLOW_IN_MEMORY_FALLBACK": "true"}
-            ):
+            with patch.dict(os.environ, {"APP_ENV": env, "ALLOW_IN_MEMORY_FALLBACK": "true"}):
                 is_prod_staging = env in ["production", "staging"]
                 allow_fallback = os.environ.get("ALLOW_IN_MEMORY_FALLBACK") == "true"
                 # Fail-closed rule check
@@ -34,15 +32,11 @@ class TestDatabaseConfig(unittest.TestCase):
                     fail_closed = True
                 else:
                     fail_closed = False
-                self.assertTrue(
-                    fail_closed, f"Failed to enforce fail-closed rule in {env}"
-                )
+                self.assertTrue(fail_closed, f"Failed to enforce fail-closed rule in {env}")
 
     def test_dev_fallback_controlled(self):
         """Verify development environment allows controlled fallback when explicitly configured."""
-        with patch.dict(
-            os.environ, {"APP_ENV": "development", "ALLOW_IN_MEMORY_FALLBACK": "true"}
-        ):
+        with patch.dict(os.environ, {"APP_ENV": "development", "ALLOW_IN_MEMORY_FALLBACK": "true"}):
             self.assertEqual(os.environ.get("APP_ENV"), "development")
 
 

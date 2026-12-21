@@ -133,9 +133,7 @@ async def db_list_travel_documents(
                             "title": r[5],
                             "file_path": r[6],
                             "expiration_date": str(r[7]) if r[7] else None,
-                            "metadata": json.loads(r[8])
-                            if isinstance(r[8], str)
-                            else r[8],
+                            "metadata": json.loads(r[8]) if isinstance(r[8], str) else r[8],
                             "created_at": str(r[9]) if r[9] else None,
                         }
                         for r in rows
@@ -143,14 +141,11 @@ async def db_list_travel_documents(
     return [
         d
         for d in _in_memory_db["travel_documents"]
-        if d.get("user_id") == user_id
-        and (trip_id is None or d.get("trip_id") == trip_id)
+        if d.get("user_id") == user_id and (trip_id is None or d.get("trip_id") == trip_id)
     ]
 
 
-async def db_delete_travel_document(
-    doc_id: str, user_id: str, tenant_id: str = "default"
-) -> bool:
+async def db_delete_travel_document(doc_id: str, user_id: str, tenant_id: str = "default") -> bool:
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -203,9 +198,7 @@ async def db_list_user_notifications(
                             "title": r[4],
                             "body": r[5],
                             "is_read": r[6],
-                            "payload": json.loads(r[7])
-                            if isinstance(r[7], str)
-                            else r[7],
+                            "payload": json.loads(r[7]) if isinstance(r[7], str) else r[7],
                             "created_at": str(r[8]) if r[8] else None,
                         }
                         for r in rows
@@ -213,8 +206,7 @@ async def db_list_user_notifications(
     return [
         n
         for n in _in_memory_db["notifications"]
-        if n.get("user_id") == user_id
-        and (not unread_only or not n.get("is_read", False))
+        if n.get("user_id") == user_id and (not unread_only or not n.get("is_read", False))
     ]
 
 
@@ -272,7 +264,5 @@ async def db_list_trip_feedback(
                         for r in rows
                     ]
     return [
-        f
-        for f in _in_memory_db["user_feedback"]
-        if trip_id is None or f.get("trip_id") == trip_id
+        f for f in _in_memory_db["user_feedback"] if trip_id is None or f.get("trip_id") == trip_id
     ]

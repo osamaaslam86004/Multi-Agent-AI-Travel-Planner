@@ -206,9 +206,7 @@ class TestProviderPlatformFoundation(unittest.IsolatedAsyncioTestCase):
             async def execute(self, **kwargs):
                 raise asyncio.CancelledError("User cancelled workflow")
 
-        cancelling_adapter = CancellingAdapter(
-            provider_id="cancelling_provider", domain="weather"
-        )
+        cancelling_adapter = CancellingAdapter(provider_id="cancelling_provider", domain="weather")
         self.registry.register(cancelling_adapter)
         ctx = ProviderContext(tenant_id="default")
         with self.assertRaises(asyncio.CancelledError):

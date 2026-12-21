@@ -33,9 +33,7 @@ try:
     except ImportError:
         xmlsec = None
 except ImportError:
-    raise RuntimeError(
-        "SAML support requires defusedxml and lxml; refusing unsafe parser fallback"
-    )
+    raise RuntimeError("SAML support requires defusedxml and lxml; refusing unsafe parser fallback")
 logger = logging.getLogger("travelbrain.auth.adapters")
 
 
@@ -44,9 +42,7 @@ def validate_url_ssrf(url: str, allow_http: bool = False) -> None:
     if not url:
         raise ValueError("URL cannot be empty")
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("https",) and not (
-        allow_http and parsed.scheme in ("http",)
-    ):
+    if parsed.scheme not in ("https",) and not (allow_http and parsed.scheme in ("http",)):
         raise ValueError(
             f"SSRF protection: URL scheme '{parsed.scheme}' not allowed. HTTPS required."
         )
@@ -56,9 +52,7 @@ def validate_url_ssrf(url: str, allow_http: bool = False) -> None:
     try:
         addr_info = socket.getaddrinfo(hostname, None)
     except Exception as exc:
-        raise ValueError(
-            f"SSRF protection: DNS resolution failed for host '{hostname}'"
-        ) from exc
+        raise ValueError(f"SSRF protection: DNS resolution failed for host '{hostname}'") from exc
     for item in addr_info:
         ip_str = item[4][0]
         try:
@@ -199,21 +193,15 @@ class MicrosoftEntraAdapter(BaseAuthProviderAdapter):
 
     provider_name = "entra"
 
-    def __init__(
-        self, client_id: str = "", client_secret: str = "", tenant_id: str = "common"
-    ):
+    def __init__(self, client_id: str = "", client_secret: str = "", tenant_id: str = "common"):
         self.client_id = client_id or os.getenv("ENTRA_CLIENT_ID", "")
         self.client_secret = client_secret or os.getenv("ENTRA_CLIENT_SECRET", "")
         self.tenant_id = tenant_id or os.getenv("ENTRA_TENANT_ID", "common")
         self.auth_url_base = (
             f"https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/authorize"
         )
-        self.token_url = (
-            f"https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/token"
-        )
-        self.jwks_url = (
-            f"https://login.microsoftonline.com/{self.tenant_id}/discovery/v2.0/keys"
-        )
+        self.token_url = f"https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/token"
+        self.jwks_url = f"https://login.microsoftonline.com/{self.tenant_id}/discovery/v2.0/keys"
         self._jwks_client: PyJWKClient | None = None
 
     async def get_auth_url(
@@ -257,9 +245,7 @@ class MicrosoftEntraAdapter(BaseAuthProviderAdapter):
         async with httpx.AsyncClient() as client:
             resp = await client.post(self.token_url, data=data)
             if resp.status_code != 200:
-                raise RuntimeError(
-                    f"Microsoft Entra ID token exchange failed: {resp.text}"
-                )
+                raise RuntimeError(f"Microsoft Entra ID token exchange failed: {resp.text}")
             tokens = resp.json()
         id_token_raw = tokens.get("id_token")
         if not id_token_raw:
@@ -269,9 +255,7 @@ class MicrosoftEntraAdapter(BaseAuthProviderAdapter):
         signing_key = await asyncio.to_thread(
             self._jwks_client.get_signing_key_from_jwt, id_token_raw
         )
-        unverified_claims = jwt.decode(
-            id_token_raw, options={"verify_signature": False}
-        )
+        unverified_claims = jwt.decode(id_token_raw, options={"verify_signature": False})
         tid = unverified_claims.get("tid")
         configured_tenant = self.tenant_id or "common"
         effective_tenant = (
@@ -379,12 +363,8 @@ class GitHubOAuthAdapter(BaseAuthProviderAdapter):
             emails_resp = await client.get(self.emails_url, headers=auth_headers)
             if emails_resp.status_code != 200:
                 raise RuntimeError("Unable to verify GitHub email ownership")
-            verified_emails = [
-                item for item in emails_resp.json() if item.get("verified")
-            ]
-            primary = next(
-                (item for item in verified_emails if item.get("primary")), None
-            )
+            verified_emails = [item for item in emails_resp.json() if item.get("verified")]
+            primary = next((item for item in verified_emails if item.get("primary")), None)
             chosen = primary or (verified_emails[0] if verified_emails else None)
             if chosen:
                 email = chosen.get("email")
@@ -427,9 +407,7 @@ class GenericOIDCAdapter(BaseAuthProviderAdapter):
             )
             validate_url_ssrf(self.issuer, allow_http=allow_http)
             disc_url = f"{self.issuer}/.well-known/openid-configuration"
-            async with httpx.AsyncClient(
-                timeout=10.0, follow_redirects=False
-            ) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 response = await client.get(disc_url)
                 response.raise_for_status()
                 metadata = response.json()
@@ -591,10 +569,7 @@ class SAML2Adapter(BaseAuthProviderAdapter):
                 None,
             )
         )
-        if (
-            entity_descriptor is None
-            or entity_descriptor.attrib.get("entityID") != self.idp_issuer
-        ):
+        if entity_descriptor is None or entity_descriptor.attrib.get("entityID") != self.idp_issuer:
             raise ValueError("Trusted IdP metadata entityID mismatch")
         redirect_binding = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
         services = entity_descriptor.findall(f".//{{{md_ns}}}SingleSignOnService")
@@ -602,8 +577,7 @@ class SAML2Adapter(BaseAuthProviderAdapter):
             (
                 node.attrib.get("Location")
                 for node in services
-                if node.attrib.get("Binding") == redirect_binding
-                and node.attrib.get("Location")
+                if node.attrib.get("Binding") == redirect_binding and node.attrib.get("Location")
             ),
             None,
         )
@@ -615,9 +589,7 @@ class SAML2Adapter(BaseAuthProviderAdapter):
         )
         validate_url_ssrf(endpoint, allow_http=allow_http)
         request_id = "_" + secrets.token_hex(16)
-        issue_instant = (
-            datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
-        )
+        issue_instant = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
         root = lxml_etree.Element(
             "{urn:oasis:names:tc:SAML:2.0:protocol}AuthnRequest",
             nsmap={
@@ -633,9 +605,7 @@ class SAML2Adapter(BaseAuthProviderAdapter):
                 "AssertionConsumerServiceURL": self.acs_url,
             },
         )
-        issuer_elem = lxml_etree.SubElement(
-            root, "{urn:oasis:names:tc:SAML:2.0:assertion}Issuer"
-        )
+        issuer_elem = lxml_etree.SubElement(root, "{urn:oasis:names:tc:SAML:2.0:assertion}Issuer")
         issuer_elem.text = self.sp_entity_id
         xml_str = lxml_etree.tostring(root, encoding="utf-8")
         import zlib
@@ -679,8 +649,7 @@ class SAML2Adapter(BaseAuthProviderAdapter):
         status_code = root.find(".//samlp:StatusCode", ns)
         if (
             status_code is None
-            or status_code.attrib.get("Value")
-            != "urn:oasis:names:tc:SAML:2.0:status:Success"
+            or status_code.attrib.get("Value") != "urn:oasis:names:tc:SAML:2.0:status:Success"
         ):
             raise ValueError("SAML authentication status is not Success")
         issuer_elem = root.find("saml:Issuer", ns)
@@ -703,9 +672,9 @@ class SAML2Adapter(BaseAuthProviderAdapter):
                 issue_time = issue_time.astimezone(UTC)
         except ValueError as exc:
             raise ValueError("Invalid SAML Response IssueInstant") from exc
-        if issue_time > datetime.now(UTC) + timedelta(
-            minutes=5
-        ) or issue_time < datetime.now(UTC) - timedelta(minutes=5):
+        if issue_time > datetime.now(UTC) + timedelta(minutes=5) or issue_time < datetime.now(
+            UTC
+        ) - timedelta(minutes=5):
             raise ValueError("SAML Response IssueInstant outside allowed clock skew")
         if not self.idp_metadata_xml or not self.idp_issuer:
             raise ValueError("Trusted SAML IdP metadata is required")
@@ -736,17 +705,13 @@ class SAML2Adapter(BaseAuthProviderAdapter):
             raise ValueError("SAML Response/Assertion signature missing")
         target_id = signed_target.attrib.get("ID")
         if not target_id or not target_id.strip():
-            raise ValueError(
-                "SAML signature target element is missing required 'ID' attribute"
-            )
+            raise ValueError("SAML signature target element is missing required 'ID' attribute")
         ref_node = signature.find(".//ds:Reference", ns)
         if ref_node is None:
             raise ValueError("SAML Signature element missing ds:Reference node")
         ref_uri = ref_node.attrib.get("URI", "").strip()
         if not ref_uri:
-            raise ValueError(
-                "SAML Signature ds:Reference node missing required 'URI' attribute"
-            )
+            raise ValueError("SAML Signature ds:Reference node missing required 'URI' attribute")
         expected_ref_uri = f"#{target_id.strip()}"
         if ref_uri != expected_ref_uri:
             raise ValueError(
@@ -754,9 +719,7 @@ class SAML2Adapter(BaseAuthProviderAdapter):
             )
         if xmlsec is not None:
             try:
-                trusted_key = xmlsec.Key.from_memory(
-                    cert_pem, xmlsec.KeyFormat.CERT_PEM, None
-                )
+                trusted_key = xmlsec.Key.from_memory(cert_pem, xmlsec.KeyFormat.CERT_PEM, None)
                 try:
                     xmlsec.tree.add_ids(root, ["ID"])
                 except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
@@ -772,12 +735,8 @@ class SAML2Adapter(BaseAuthProviderAdapter):
                     "SAML Response cryptographic signature verification failed"
                 ) from exc
         else:
-            raise ValueError(
-                "SAML cryptographic verification requires the xmlsec package"
-            )
-        in_response_to = root.attrib.get("InResponseTo") or assertion.attrib.get(
-            "InResponseTo"
-        )
+            raise ValueError("SAML cryptographic verification requires the xmlsec package")
+        in_response_to = root.attrib.get("InResponseTo") or assertion.attrib.get("InResponseTo")
         if expected_in_response_to and in_response_to != expected_in_response_to:
             raise ValueError("SAML InResponseTo request ID mismatch")
         response_id = root.attrib.get("ID") or assertion.attrib.get("ID")
@@ -798,9 +757,7 @@ class SAML2Adapter(BaseAuthProviderAdapter):
             raise ValueError("SAML assertion expired or missing expiry")
         if not_before and now < parse_time(not_before):
             raise ValueError("SAML assertion is not yet valid")
-        audiences = [
-            n.text.strip() for n in conditions.findall(".//saml:Audience", ns) if n.text
-        ]
+        audiences = [n.text.strip() for n in conditions.findall(".//saml:Audience", ns) if n.text]
         if self.sp_entity_id not in audiences:
             raise ValueError("SAML assertion audience mismatch")
         confirmations = assertion.findall(".//saml:SubjectConfirmation", ns)
@@ -808,19 +765,13 @@ class SAML2Adapter(BaseAuthProviderAdapter):
         valid_bearer = any(
             c.attrib.get("Method") == bearer_method
             and c.find("saml:SubjectConfirmationData", ns) is not None
-            and c.find("saml:SubjectConfirmationData", ns).attrib.get("Recipient")
-            == self.acs_url
+            and c.find("saml:SubjectConfirmationData", ns).attrib.get("Recipient") == self.acs_url
             and c.find("saml:SubjectConfirmationData", ns).attrib.get("NotOnOrAfter")
-            and now
-            < parse_time(
-                c.find("saml:SubjectConfirmationData", ns).attrib["NotOnOrAfter"]
-            )
+            and now < parse_time(c.find("saml:SubjectConfirmationData", ns).attrib["NotOnOrAfter"])
             for c in confirmations
         )
         if not valid_bearer:
-            raise ValueError(
-                "SAML SubjectConfirmation recipient, method, or expiry is invalid"
-            )
+            raise ValueError("SAML SubjectConfirmation recipient, method, or expiry is invalid")
         nameid = assertion.find(".//saml:NameID", ns)
         if nameid is None or not nameid.text or not nameid.text.strip():
             raise ValueError("SAML NameID missing")

@@ -17,9 +17,7 @@ from services.common.db_repositories.connections import (
 logger = logging.getLogger("travelbrain.db")
 
 
-async def db_get_user_by_email(
-    email: str, tenant_id: str | None = None
-) -> dict[str, Any] | None:
+async def db_get_user_by_email(email: str, tenant_id: str | None = None) -> dict[str, Any] | None:
     email_clean = email.lower().strip()
     pool = await init_db_pool()
     if pool is not None:
@@ -54,9 +52,7 @@ async def db_get_user_by_email(
                             "timezone": row[7],
                             "preferred_currency": row[8],
                             "status": row[9],
-                            "roles": json.loads(row[10])
-                            if isinstance(row[10], str)
-                            else row[10],
+                            "roles": json.loads(row[10]) if isinstance(row[10], str) else row[10],
                             "email_verified": row[11],
                             "mfa_enabled": row[12],
                             "deletion_requested_at": str(row[13]) if row[13] else None,
@@ -73,9 +69,7 @@ async def db_get_user_by_email(
     return None
 
 
-async def db_get_user_by_id(
-    user_id: str, tenant_id: str | None = None
-) -> dict[str, Any] | None:
+async def db_get_user_by_id(user_id: str, tenant_id: str | None = None) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
         conn_ctx = get_tenant_conn(tenant_id) if tenant_id else get_admin_conn()
@@ -101,9 +95,7 @@ async def db_get_user_by_id(
                             "timezone": row[7],
                             "preferred_currency": row[8],
                             "status": row[9],
-                            "roles": json.loads(row[10])
-                            if isinstance(row[10], str)
-                            else row[10],
+                            "roles": json.loads(row[10]) if isinstance(row[10], str) else row[10],
                             "email_verified": row[11],
                             "mfa_enabled": row[12],
                             "deletion_requested_at": str(row[13]) if row[13] else None,
@@ -198,9 +190,7 @@ async def db_get_user_password(user_id: str) -> str | None:
                         return str(row[0])
                     return None
     credential = _in_memory_db["user_credentials"].get(user_id)
-    password_hash = (
-        credential.get("password_hash") if isinstance(credential, dict) else None
-    )
+    password_hash = credential.get("password_hash") if isinstance(credential, dict) else None
     return str(password_hash) if password_hash is not None else None
 
 
@@ -259,9 +249,7 @@ async def db_unlink_federated_identity(user_id: str, provider: str) -> int:
     return before - len(_in_memory_db["federated_identities"])
 
 
-async def db_get_federated_identity(
-    provider: str, issuer: str, sub: str
-) -> dict[str, Any] | None:
+async def db_get_federated_identity(provider: str, issuer: str, sub: str) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
         async with get_admin_conn() as conn:
@@ -356,9 +344,7 @@ async def db_assign_role(
     return assignment_id
 
 
-async def db_revoke_role(
-    user_id: str, role: str, scope_type: str, scope_id: str | None
-) -> int:
+async def db_revoke_role(user_id: str, role: str, scope_type: str, scope_id: str | None) -> int:
     pool = await init_db_pool()
     if pool is not None:
         async with get_admin_conn() as conn:
@@ -394,16 +380,11 @@ async def db_get_user_org_memberships(user_id: str) -> list[dict[str, Any]]:
                         (user_id,),
                     )
                     rows = await cur.fetchall()
-                    return [
-                        {"org_id": r[0], "role": r[1], "created_at": str(r[2])}
-                        for r in rows
-                    ]
+                    return [{"org_id": r[0], "role": r[1], "created_at": str(r[2])} for r in rows]
     return [m for m in _in_memory_db["org_memberships"] if m.get("user_id") == user_id]
 
 
-async def db_add_org_membership(
-    user_id: str, org_id: str, role: str = "member"
-) -> None:
+async def db_add_org_membership(user_id: str, org_id: str, role: str = "member") -> None:
     pool = await init_db_pool()
     if pool is not None:
         async with get_admin_conn() as conn:
@@ -674,9 +655,7 @@ async def db_list_all_idp_configs() -> list[dict[str, Any]]:
     return list(_in_memory_db["idp_configs"].values())
 
 
-async def db_save_scim_user(
-    user_data: dict[str, Any], org_id: str | None = None
-) -> None:
+async def db_save_scim_user(user_data: dict[str, Any], org_id: str | None = None) -> None:
     scim_id = user_data["id"]
     user_name = user_data["userName"]
     name_obj = user_data.get("name") or {}
@@ -708,9 +687,7 @@ async def db_save_scim_user(
     _in_memory_db["scim_users"][scim_id] = user_data
 
 
-async def db_get_scim_user(
-    scim_id: str, org_id: str | None = None
-) -> dict[str, Any] | None:
+async def db_get_scim_user(scim_id: str, org_id: str | None = None) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
         async with get_admin_conn() as conn:
@@ -728,9 +705,7 @@ async def db_get_scim_user(
                         )
                     row = await cur.fetchone()
                     if row:
-                        value = (
-                            json.loads(row[0]) if isinstance(row[0], str) else row[0]
-                        )
+                        value = json.loads(row[0]) if isinstance(row[0], str) else row[0]
                         return dict(value) if isinstance(value, dict) else None
                     return None
     user = _in_memory_db["scim_users"].get(scim_id)
@@ -749,9 +724,7 @@ async def db_delete_scim_user(scim_id: str, org_id: str | None = None) -> bool:
                             (scim_id, org_id),
                         )
                     else:
-                        await cur.execute(
-                            "DELETE FROM scim_users WHERE scim_id = %s;", (scim_id,)
-                        )
+                        await cur.execute("DELETE FROM scim_users WHERE scim_id = %s;", (scim_id,))
                 return True
     if scim_id in _in_memory_db["scim_users"]:
         del _in_memory_db["scim_users"][scim_id]
@@ -775,16 +748,12 @@ async def db_list_scim_users(org_id: str | None = None) -> list[dict[str, Any]]:
                         await cur.execute("SELECT raw_payload FROM scim_users;")
                     rows = await cur.fetchall()
                     for row in rows:
-                        users.append(
-                            json.loads(row[0]) if isinstance(row[0], str) else row[0]
-                        )
+                        users.append(json.loads(row[0]) if isinstance(row[0], str) else row[0])
                     return users
     return list(_in_memory_db["scim_users"].values())
 
 
-async def db_save_scim_group(
-    group_data: dict[str, Any], org_id: str | None = None
-) -> None:
+async def db_save_scim_group(group_data: dict[str, Any], org_id: str | None = None) -> None:
     grp_id = group_data["id"]
     display_name = group_data.get("displayName", "")
     members = json.dumps(group_data.get("members", []))
@@ -802,9 +771,7 @@ async def db_save_scim_group(
     _in_memory_db["scim_groups"][grp_id] = group_data
 
 
-async def db_get_scim_group(
-    group_id: str, org_id: str | None = None
-) -> dict[str, Any] | None:
+async def db_get_scim_group(group_id: str, org_id: str | None = None) -> dict[str, Any] | None:
     pool = await init_db_pool()
     if pool is not None:
         async with get_admin_conn() as conn:
@@ -825,9 +792,7 @@ async def db_get_scim_group(
                         return {
                             "id": row[0],
                             "displayName": row[1],
-                            "members": json.loads(row[2])
-                            if isinstance(row[2], str)
-                            else row[2],
+                            "members": json.loads(row[2]) if isinstance(row[2], str) else row[2],
                         }
                     return None
     group = _in_memory_db["scim_groups"].get(group_id)
@@ -917,9 +882,7 @@ async def db_save_trip_share(share_dict: dict[str, Any]) -> str:
     share_id = share_dict.get("id") or f"share_{uuid.uuid4().hex[:12]}"
     share_dict["id"] = share_id
     raw_trip_id = share_dict["trip_id"]
-    normalized_trip_id = (
-        raw_trip_id if raw_trip_id.startswith("trip_") else f"trip_{raw_trip_id}"
-    )
+    normalized_trip_id = raw_trip_id if raw_trip_id.startswith("trip_") else f"trip_{raw_trip_id}"
     tenant_id = share_dict.get("tenant_id")
     if not tenant_id:
         raise ValueError("tenant_id is required when saving a trip share")
@@ -1064,11 +1027,7 @@ async def db_get_active_sessions(user_id: str) -> list[dict[str, Any]]:
                             }
                         )
                     return sessions
-    return [
-        s
-        for s in _in_memory_db["active_sessions"].values()
-        if s.get("user_id") == user_id
-    ]
+    return [s for s in _in_memory_db["active_sessions"].values() if s.get("user_id") == user_id]
 
 
 async def db_delete_active_session(user_id: str, session_id: str) -> bool:
@@ -1100,9 +1059,7 @@ async def db_delete_all_sessions(user_id: str) -> int:
                     )
                 return 1
     to_del = [
-        sid
-        for sid, s in _in_memory_db["active_sessions"].items()
-        if s.get("user_id") == user_id
+        sid for sid, s in _in_memory_db["active_sessions"].items() if s.get("user_id") == user_id
     ]
     for sid in to_del:
         del _in_memory_db["active_sessions"][sid]
@@ -1150,11 +1107,7 @@ async def db_get_user_roles_for_org(
                     )
                     prof = await cur.fetchone()
                     if prof and prof[0]:
-                        prof_roles = (
-                            prof[0]
-                            if isinstance(prof[0], list)
-                            else json.loads(prof[0])
-                        )
+                        prof_roles = prof[0] if isinstance(prof[0], list) else json.loads(prof[0])
                         for pr in prof_roles:
                             if pr.lower() in (
                                 "platform_owner",
@@ -1327,16 +1280,12 @@ async def db_delete_mfa_factor(user_id: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
         async with get_admin_conn() as conn, conn.transaction(), conn.cursor() as cur:
-            await cur.execute(
-                "DELETE FROM user_mfa_factors WHERE user_id = %s;", (user_id,)
-            )
+            await cur.execute("DELETE FROM user_mfa_factors WHERE user_id = %s;", (user_id,))
     else:
         _in_memory_db.get("mfa_factors", {}).pop(user_id, None)
 
 
-async def db_save_cancellation_token(
-    token_hash: str, user_id: str, expires_at: str
-) -> None:
+async def db_save_cancellation_token(token_hash: str, user_id: str, expires_at: str) -> None:
     pool = await init_db_pool()
     if pool is not None:
         async with get_admin_conn() as conn, conn.transaction(), conn.cursor() as cur:
@@ -1389,15 +1338,8 @@ async def db_list_scim_tokens(org_id: str) -> list[dict[str, Any]]:
                 (org_id,),
             )
             rows = await cur.fetchall()
-            return [
-                {"token_id": r[0], "org_id": r[1], "created_at": str(r[2])}
-                for r in rows
-            ]
-    return [
-        t
-        for t in _in_memory_db.get("scim_tokens", {}).values()
-        if t.get("org_id") == org_id
-    ]
+            return [{"token_id": r[0], "org_id": r[1], "created_at": str(r[2])} for r in rows]
+    return [t for t in _in_memory_db.get("scim_tokens", {}).values() if t.get("org_id") == org_id]
 
 
 async def db_delete_scim_token(token_id: str, org_id: str) -> bool:
@@ -1427,9 +1369,7 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
     pool = await init_db_pool()
     cleaned_count = 0
     if pool is not None:
-        async with get_admin_conn(
-            service_name="trip_store", statement_timeout_ms=60000
-        ) as conn:
+        async with get_admin_conn(service_name="trip_store", statement_timeout_ms=60000) as conn:
             if not conn:
                 return 0
             async with conn.cursor() as cur:
@@ -1522,29 +1462,21 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
                         "role_assignments",
                         "deletion_cancellation_tokens",
                     ):
-                        await cur.execute(
-                            f"DELETE FROM {tbl} WHERE user_id = %s;", (uid,)
-                        )
+                        await cur.execute(f"DELETE FROM {tbl} WHERE user_id = %s;", (uid,))
                     await cur.execute(
                         "DELETE FROM trip_shares WHERE owner_id = %s OR grantee_id = %s;",
                         (uid, uid),
                     )
-                    await cur.execute(
-                        "DELETE FROM scim_users WHERE user_name = %s;", (_email,)
-                    )
+                    await cur.execute("DELETE FROM scim_users WHERE user_name = %s;", (_email,))
                     cleaned_count += 1
         return cleaned_count
     now_iso = datetime.now(UTC).isoformat()
     for uid, profile in list(_in_memory_db["user_profiles"].items()):
         status = (
-            profile.get("status")
-            if isinstance(profile, dict)
-            else getattr(profile, "status", None)
+            profile.get("status") if isinstance(profile, dict) else getattr(profile, "status", None)
         )
         status_val = (
-            status.value
-            if (status is not None and hasattr(status, "value"))
-            else str(status or "")
+            status.value if (status is not None and hasattr(status, "value")) else str(status or "")
         )
         sched = (
             profile.get("deletion_scheduled_at")

@@ -26,9 +26,7 @@ async def migrate_idp_secrets():
             cfg["client_secret"] = encrypted
             await db_save_idp_config(cfg)
             count += 1
-    logger.info(
-        f"IdP Client Secrets migration complete. Encrypted {count} plaintext records."
-    )
+    logger.info(f"IdP Client Secrets migration complete. Encrypted {count} plaintext records.")
 
 
 if __name__ == "__main__":

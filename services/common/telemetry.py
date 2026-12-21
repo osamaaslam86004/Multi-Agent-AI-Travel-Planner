@@ -34,9 +34,7 @@ except ImportError:
 correlation_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "correlation_id", default="none"
 )
-tenant_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "tenant_id", default="default"
-)
+tenant_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("tenant_id", default="default")
 # W3C traceparent regex: 00-{32 hex trace_id}-{16 hex parent_id}-{2 hex flags}
 TRACEPARENT_REGEX = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 
@@ -61,9 +59,7 @@ def extract_traceparent(headers: dict[str, Any]) -> str:
     return generate_traceparent()
 
 
-def inject_traceparent(
-    carrier: dict[str, Any], traceparent: str | None = None
-) -> dict[str, Any]:
+def inject_traceparent(carrier: dict[str, Any], traceparent: str | None = None) -> dict[str, Any]:
     """Inject W3C traceparent into carrier dictionary."""
     tp = traceparent or generate_traceparent()
     carrier["traceparent"] = tp
@@ -95,9 +91,7 @@ def setup_telemetry(service_name: str = "travelbrain", app: Any = None) -> Any:
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-        endpoint = os.getenv(
-            "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318/v1/traces"
-        )
+        endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318/v1/traces")
         resource = Resource.create(
             {
                 "service.name": service_name,
@@ -133,9 +127,7 @@ def setup_telemetry(service_name: str = "travelbrain", app: Any = None) -> Any:
                 pass
         return provider
     except Exception as e:  # noqa: BLE001
-        logging.getLogger("travelbrain.telemetry").warning(
-            f"Failed to setup OpenTelemetry: {e}"
-        )
+        logging.getLogger("travelbrain.telemetry").warning(f"Failed to setup OpenTelemetry: {e}")
         return None
 
 
@@ -186,15 +178,11 @@ class LogContextManager:
         self.correlation_id = correlation_id
         self.tenant_id = tenant_id
         self.traceparent = traceparent
-        self._tokens: list[
-            tuple[contextvars.ContextVar[Any], contextvars.Token[Any]]
-        ] = []
+        self._tokens: list[tuple[contextvars.ContextVar[Any], contextvars.Token[Any]]] = []
 
     def __enter__(self) -> Any:
         if self.correlation_id is not None:
-            self._tokens.append(
-                (correlation_id_var, correlation_id_var.set(self.correlation_id))
-            )
+            self._tokens.append((correlation_id_var, correlation_id_var.set(self.correlation_id)))
         if self.tenant_id is not None:
             self._tokens.append((tenant_id_var, tenant_id_var.set(self.tenant_id)))
         return self
@@ -246,11 +234,7 @@ class JSONFormatter(logging.Formatter):
         if OPENTELEMETRY_AVAILABLE and trace is not None:
             try:
                 span = trace.get_current_span()
-                if (
-                    span
-                    and hasattr(span, "get_span_context")
-                    and span.get_span_context().is_valid
-                ):
+                if span and hasattr(span, "get_span_context") and span.get_span_context().is_valid:
                     ctx = span.get_span_context()
                     trace_id = f"{ctx.trace_id:032x}"
                     span_id = f"{ctx.span_id:016x}"
@@ -271,9 +255,7 @@ class JSONFormatter(logging.Formatter):
         return json.dumps(log_obj)
 
 
-def configure_logging(
-    level: int = logging.INFO, service_name: str = "travelbrain"
-) -> Any:
+def configure_logging(level: int = logging.INFO, service_name: str = "travelbrain") -> Any:
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
     handler = logging.StreamHandler()
@@ -540,9 +522,9 @@ def record_llm_metrics(
     LLM_TOKENS_COUNTER.labels(
         tenant_id=clean_tenant, provider=clean_provider, model=clean_model, type="total"
     ).inc(total_tokens)
-    LLM_COST_COUNTER.labels(
-        tenant_id=clean_tenant, provider=clean_provider, model=clean_model
-    ).inc(cost_estimate)
+    LLM_COST_COUNTER.labels(tenant_id=clean_tenant, provider=clean_provider, model=clean_model).inc(
+        cost_estimate
+    )
 
 
 def record_provider_metrics(
@@ -607,9 +589,7 @@ def update_breaker_metric(provider_name: str, state_str: str) -> Any:
         return
     val_map = {"CLOSED": 0, "HALF_OPEN": 1, "OPEN": 2}
     val = val_map.get(state_str.upper(), 0)
-    CIRCUIT_BREAKER_STATE_GAUGE.labels(provider=(provider_name or "unknown")[:30]).set(
-        val
-    )
+    CIRCUIT_BREAKER_STATE_GAUGE.labels(provider=(provider_name or "unknown")[:30]).set(val)
 
 
 def get_metrics_payload() -> tuple[bytes, str]:

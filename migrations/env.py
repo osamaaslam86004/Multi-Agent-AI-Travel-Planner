@@ -18,12 +18,8 @@ def get_url() -> str | URL:
         from services.core.config import get_settings
 
         db_cfg = get_settings().db
-        user = getattr(db_cfg, "migration_user", None) or getattr(
-            db_cfg, "user", "travelbrain"
-        )
-        password = getattr(db_cfg, "password", None) or os.getenv(
-            "POSTGRES_PASSWORD", ""
-        )
+        user = getattr(db_cfg, "migration_user", None) or getattr(db_cfg, "user", "travelbrain")
+        password = getattr(db_cfg, "password", None) or os.getenv("POSTGRES_PASSWORD", "")
         host = getattr(db_cfg, "host", "localhost")
         port = int(getattr(db_cfg, "port", 5432))
         db_name = getattr(db_cfg, "db_name", "travelbrain")

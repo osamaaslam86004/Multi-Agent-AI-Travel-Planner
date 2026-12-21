@@ -23,12 +23,8 @@ def transition_trip_state(
 ) -> tuple[str, int]:
     allowed = ALLOWED_TRIP_TRANSITIONS.get(current_state, set())
     if target_state not in allowed:
-        raise ValueError(
-            f"Illegal state transition from {current_state} to {target_state}"
-        )
-    new_attempt_count = (
-        attempt_count + 1 if target_state == "PLANNING" else attempt_count
-    )
+        raise ValueError(f"Illegal state transition from {current_state} to {target_state}")
+    new_attempt_count = attempt_count + 1 if target_state == "PLANNING" else attempt_count
     return target_state, new_attempt_count
 
 

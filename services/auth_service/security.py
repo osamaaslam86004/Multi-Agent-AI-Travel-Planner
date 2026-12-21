@@ -122,9 +122,7 @@ def _initialize_rsa_keys() -> None:
                 ) from exc
         elif path_env:
             if not os.path.exists(path_env):
-                raise RuntimeError(
-                    f"Configured JWT_PRIVATE_KEY_PATH file not found: {path_env}"
-                )
+                raise RuntimeError(f"Configured JWT_PRIVATE_KEY_PATH file not found: {path_env}")
             try:
                 with open(path_env, "rb") as f:
                     _primary_private_key = serialization.load_pem_private_key(
@@ -225,9 +223,7 @@ def _encode_jwt(
         ttl_seconds
         if ttl_seconds is not None
         else (
-            ACCESS_TOKEN_EXPIRE_SECONDS
-            if token_use == "access"
-            else REFRESH_TOKEN_EXPIRE_SECONDS
+            ACCESS_TOKEN_EXPIRE_SECONDS if token_use == "access" else REFRESH_TOKEN_EXPIRE_SECONDS
         )
     )
     payload = {
@@ -456,9 +452,7 @@ def generate_magic_link_token(email: str, ttl_seconds: int = 900) -> str:
     expires = now + ttl_seconds
     nonce = secrets.token_hex(8)
     payload = f"magic:{email.lower().strip()}:{now}:{expires}:{nonce}"
-    sig = hmac.new(
-        _SECRET_HMAC_KEY, payload.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
+    sig = hmac.new(_SECRET_HMAC_KEY, payload.encode("utf-8"), hashlib.sha256).hexdigest()
     raw = f"{payload}:{sig}"
     return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii")
 

@@ -98,18 +98,14 @@ def classify_source_authority(source_ref: str | None) -> SourceAuthority:
     return SourceAuthority.COMMUNITY_SEARCH
 
 
-def calculate_haversine_distance(
-    lat1: float, lon1: float, lat2: float, lon2: float
-) -> float:
+def calculate_haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Calculates distance in kilometers between two coordinates."""
     R = 6371.0  # Earth radius in kilometers
     dlat = math.radians(lat2 - lat1)
     dlon = math.radians(lon2 - lon1)
     a = (
         math.sin(dlat / 2) ** 2
-        + math.cos(math.radians(lat1))
-        * math.cos(math.radians(lat2))
-        * math.sin(dlon / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
     )
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
     return R * c
@@ -171,9 +167,7 @@ def deduplicate_attractions(
                             attr_tokens
                             and normalize_name_token_set(existing.name)
                             and len(
-                                attr_tokens.intersection(
-                                    normalize_name_token_set(existing.name)
-                                )
+                                attr_tokens.intersection(normalize_name_token_set(existing.name))
                             )
                             / min(
                                 len(attr_tokens),
@@ -193,9 +187,7 @@ def deduplicate_attractions(
                 intersection = attr_tokens.intersection(existing_tokens)
                 min_len = min(len(attr_tokens), len(existing_tokens))
                 sim = len(intersection) / len(attr_tokens.union(existing_tokens))
-                if (
-                    min_len >= 2 and (len(intersection) / min_len) >= 0.8
-                ) or sim >= 0.88:
+                if (min_len >= 2 and (len(intersection) / min_len) >= 0.8) or sim >= 0.88:
                     duplicate_found = True
                     if attr.is_official and not existing.is_official:
                         deduped[idx] = attr
@@ -220,9 +212,7 @@ def format_evidence_based_caution(
             "advisable",
         ]
     ):
-        cleaned_text = (
-            f"Visitors should use caution regarding {topic.lower()}: {cleaned_text}"
-        )
+        cleaned_text = f"Visitors should use caution regarding {topic.lower()}: {cleaned_text}"
     cid = f"caution_{re.sub(r'[^a-z0-9]', '_', topic.lower())}"
     return TouristCaution(
         caution_id=cid,
@@ -243,9 +233,7 @@ def calculate_quality_score(
     )
     comp["attraction_density"] = min(len(result.attractions) / 3.0, 1.0)
     comp["transit_coverage"] = (
-        1.0
-        if result.transit_overview and result.transit_overview.transit_summary
-        else 0.5
+        1.0 if result.transit_overview and result.transit_overview.transit_summary else 0.5
     )
     comp["authority_tier"] = (
         1.0
@@ -272,9 +260,7 @@ def parse_raw_destination_text(
     if raw_text and raw_text.strip().startswith("{"):
         try:
             raw_dict = json.loads(raw_text)
-            if isinstance(raw_dict, dict) and (
-                "overview" in raw_dict or "attractions" in raw_dict
-            ):
+            if isinstance(raw_dict, dict) and ("overview" in raw_dict or "attractions" in raw_dict):
                 overview_data = raw_dict.get("overview") or {}
                 overview = DestinationOverview(
                     destination_id=overview_data.get(
@@ -293,9 +279,7 @@ def parse_raw_destination_text(
                     etiquette_tips=cultural_data.get("etiquette_tips", []),
                     dress_code=cultural_data.get("dress_code"),
                     tipping_customs=cultural_data.get("tipping_customs"),
-                    seasonal_considerations=cultural_data.get(
-                        "seasonal_considerations"
-                    ),
+                    seasonal_considerations=cultural_data.get("seasonal_considerations"),
                     language_notes=cultural_data.get("language_notes"),
                 )
                 transit_data = raw_dict.get("transit_overview") or {}
@@ -303,9 +287,7 @@ def parse_raw_destination_text(
                     transit_summary=transit_data.get("transit_summary", ""),
                     available_modes=transit_data.get("available_modes", []),
                     ticketing_info=transit_data.get("ticketing_info"),
-                    airport_connection_overview=transit_data.get(
-                        "airport_connection_overview"
-                    ),
+                    airport_connection_overview=transit_data.get("airport_connection_overview"),
                 )
                 json_attractions = [
                     AttractionEntity(**a) if isinstance(a, dict) else a
@@ -350,9 +332,7 @@ def parse_raw_destination_text(
                     ugc_signals=json_ugc_signals,
                     caution_flags=json_caution_flags,
                     retrieved_at=raw_dict.get("retrieved_at", retrieved_now),
-                    source_published_at=raw_dict.get(
-                        "source_published_at", "2026-01-15T00:00:00Z"
-                    ),
+                    source_published_at=raw_dict.get("source_published_at", "2026-01-15T00:00:00Z"),
                     primary_source_authority=classify_source_authority(provider_id),
                     data_status=raw_dict.get("data_status", "verified"),
                     is_estimate=raw_dict.get("is_estimate", is_search_snippet),

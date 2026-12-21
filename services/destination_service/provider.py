@@ -43,12 +43,8 @@ from services.destination_service.contracts import (
 )
 
 logger = logging.getLogger("travelbrain.destination_service")
-tavily_breaker = CircuitBreaker(
-    "TavilyDestinationBreaker", fail_max=3, reset_timeout=30.0
-)
-mcp_breaker = CircuitBreaker(
-    "DuckDuckGoDestinationMCPBreaker", fail_max=3, reset_timeout=20.0
-)
+tavily_breaker = CircuitBreaker("TavilyDestinationBreaker", fail_max=3, reset_timeout=30.0)
+mcp_breaker = CircuitBreaker("DuckDuckGoDestinationMCPBreaker", fail_max=3, reset_timeout=20.0)
 APPROVED_DESTINATION_TOOLS = {
     "duckduckgo_search",
     "ddg_search",
@@ -171,7 +167,9 @@ class DestinationProvider:
     ) -> ProviderResult:
         """Executes destination research with 3-tier fallback and lock deduplication (Step 15 & 16)."""
         target = destination.strip() or "Global Destination"
-        cache_key = f"dest_cache:{tenant_id}:{hashlib.sha256(target.lower().encode()).hexdigest()[:16]}"
+        cache_key = (
+            f"dest_cache:{tenant_id}:{hashlib.sha256(target.lower().encode()).hexdigest()[:16]}"
+        )
         # Strict Safety Fallback Rule
         if operation == DestinationCapability.SAFETY.value:
             return await self._execute_safety_research(target, tenant_id)
@@ -199,16 +197,12 @@ class DestinationProvider:
             result = await self._execute_tiered_research(target, tenant_id)
             if redis_client is not None and result and not result.degraded:
                 try:
-                    await redis_client.setex(
-                        cache_key, 86400, json.dumps(result.model_dump())
-                    )
+                    await redis_client.setex(cache_key, 86400, json.dumps(result.model_dump()))
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Destination cache write error: %s", exc)
             return result
 
-    async def _execute_safety_research(
-        self, target_dest: str, tenant_id: str
-    ) -> ProviderResult:
+    async def _execute_safety_research(self, target_dest: str, tenant_id: str) -> ProviderResult:
         """Strict OFFICIAL-only safety advisory resolution. NEVER falls back to UGC or web search."""
         for adapter_id in ["official_tourism_web_mcp", "us_nps_mcp"]:
             if not self.registry_wrapper.is_enabled(adapter_id):
@@ -216,13 +210,9 @@ class DestinationProvider:
             adapter = global_provider_registry.get_adapter("destination", adapter_id)
             if adapter:
                 try:
-                    return await adapter.execute(
-                        destination=target_dest, tenant_id=tenant_id
-                    )
+                    return await adapter.execute(destination=target_dest, tenant_id=tenant_id)
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Official safety provider %s failed: %s", adapter_id, exc
-                    )
+                    logger.warning("Official safety provider %s failed: %s", adapter_id, exc)
         # Fail closed for safety
         now_utc = datetime.now(UTC)
         return ProviderResult(
@@ -239,18 +229,14 @@ class DestinationProvider:
             error="SAFETY_OFFICIAL_SOURCE_UNAVAILABLE",
         )
 
-    async def _execute_tiered_research(
-        self, target_dest: str, tenant_id: str
-    ) -> ProviderResult:
+    async def _execute_tiered_research(self, target_dest: str, tenant_id: str) -> ProviderResult:
         # Tier 1: Tavily MCP Adapter
         adapter_tavily = global_provider_registry.select_adapter(
             "destination", "destination.research", tenant_id
         )
         if adapter_tavily:
             try:
-                return await adapter_tavily.execute(
-                    destination=target_dest, tenant_id=tenant_id
-                )
+                return await adapter_tavily.execute(destination=target_dest, tenant_id=tenant_id)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "Tier 1 (Tavily MCP Destination) failed for '%s': %s. Failing over to Tier 2...",
@@ -263,9 +249,7 @@ class DestinationProvider:
         )
         if adapter_ddg:
             try:
-                return await adapter_ddg.execute(
-                    destination=target_dest, tenant_id=tenant_id
-                )
+                return await adapter_ddg.execute(destination=target_dest, tenant_id=tenant_id)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "Tier 2 (DuckDuckGo MCP Destination) failed for '%s': %s. Failing over to Tier 3...",
@@ -284,14 +268,10 @@ class DestinationProvider:
             if not tools:
                 raise RuntimeError("No tools discovered from Tavily MCP server")
             matching = [
-                t
-                for t in tools
-                if getattr(t, "name", "").lower() in APPROVED_DESTINATION_TOOLS
+                t for t in tools if getattr(t, "name", "").lower() in APPROVED_DESTINATION_TOOLS
             ]
             if not matching:
-                raise RuntimeError(
-                    "No approved Tavily destination search tool found in allowlist"
-                )
+                raise RuntimeError("No approved Tavily destination search tool found in allowlist")
             search_tool = matching[0]
             raw_res = await search_tool.ainvoke({"query": search_query})
             return str(raw_res).strip()
@@ -305,14 +285,10 @@ class DestinationProvider:
             if not tools:
                 raise RuntimeError("No tools discovered from DuckDuckGo MCP server")
             matching = [
-                t
-                for t in tools
-                if getattr(t, "name", "").lower() in APPROVED_DESTINATION_TOOLS
+                t for t in tools if getattr(t, "name", "").lower() in APPROVED_DESTINATION_TOOLS
             ]
             if not matching:
-                raise RuntimeError(
-                    "No approved destination search tool found in allowlist"
-                )
+                raise RuntimeError("No approved destination search tool found in allowlist")
             search_tool = matching[0]
             raw_res = await search_tool.ainvoke({"query": search_query})
             return str(raw_res).strip()
@@ -363,6 +339,4 @@ try:
     global_provider_registry.register(TripAdvisorContentMCPAdapter())
     global_provider_registry.register(WebResearchFallbackMCPAdapter())
 except Exception as _e:  # noqa: BLE001
-    logger.debug(
-        "Registry auto-registration skipped for DestinationProvider adapters: %s", _e
-    )
+    logger.debug("Registry auto-registration skipped for DestinationProvider adapters: %s", _e)

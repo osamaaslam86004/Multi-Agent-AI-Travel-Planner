@@ -56,9 +56,7 @@ def _validate_production(settings: "Settings") -> None:
         if settings.auth.enable_dev_login:
             errors.append("ENABLE_DEV_LOGIN cannot be True in production profile.")
         priv_pem = settings.auth.jwt_private_key_pem or os.getenv("JWT_PRIVATE_KEY_PEM")
-        priv_path = settings.auth.jwt_private_key_path or os.getenv(
-            "JWT_PRIVATE_KEY_PATH"
-        )
+        priv_path = settings.auth.jwt_private_key_path or os.getenv("JWT_PRIVATE_KEY_PATH")
         if not priv_pem and not priv_path:
             errors.append(
                 "RSA private key (JWT_PRIVATE_KEY_PEM or JWT_PRIVATE_KEY_PATH) is required in production profile."

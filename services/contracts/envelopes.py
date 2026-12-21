@@ -12,15 +12,11 @@ T = TypeVar("T")
 
 
 class ErrorDetail(BaseModel):
-    code: str = Field(
-        default="INTERNAL_ERROR", description="Machine-readable error code"
-    )
+    code: str = Field(default="INTERNAL_ERROR", description="Machine-readable error code")
     message: str = Field(
         default="An error occurred", description="Human-readable error description"
     )
-    target: str | None = Field(
-        default=None, description="Field or resource that caused error"
-    )
+    target: str | None = Field(default=None, description="Field or resource that caused error")
     details: list[dict[str, Any]] | None = Field(
         default=None, description="Additional context or validation errors"
     )
@@ -39,9 +35,7 @@ class ApiResponse(BaseModel, Generic[T]):
     meta: dict[str, Any] = Field(default_factory=dict)
 
     @classmethod
-    def success_response(
-        cls, data: T, meta: dict[str, Any] | None = None
-    ) -> "ApiResponse[T]":
+    def success_response(cls, data: T, meta: dict[str, Any] | None = None) -> "ApiResponse[T]":
         meta_dict = meta or {}
         if "request_id" not in meta_dict:
             meta_dict["request_id"] = f"req_{uuid.uuid4().hex[:12]}"

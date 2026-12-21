@@ -9,9 +9,7 @@ from services.core.config.base import BaseDomainSettings
 
 class AuthSettings(BaseDomainSettings):
     # Core JWT Settings
-    jwt_secret_key: str = Field(
-        default="dev-jwt-key-change-in-production-32chars", min_length=16
-    )
+    jwt_secret_key: str = Field(default="dev-jwt-key-change-in-production-32chars", min_length=16)
     jwt_algorithm: str = "RS256"
     jwt_issuer: str = "https://auth.travelbrain.ai"
     jwt_audience: str = "https://api.travelbrain.ai"

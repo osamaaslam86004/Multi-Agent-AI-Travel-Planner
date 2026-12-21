@@ -43,9 +43,7 @@ class DatabaseSettings(BaseDomainSettings):
         default=None,
         description="Dedicated BYPASSRLS admin/maintenance PostgreSQL password",
     )
-    migration_user: str | None = Field(
-        default=None, description="PostgreSQL owner/migration user"
-    )
+    migration_user: str | None = Field(default=None, description="PostgreSQL owner/migration user")
     # Connection Pool Settings
     pool_min_size: int = Field(default=2, ge=1, description="Minimum pool size")
     pool_max_size: int = Field(default=10, ge=1, description="Maximum pool size")
@@ -65,15 +63,9 @@ class DatabaseSettings(BaseDomainSettings):
         description="Allow controlled in-memory fallback in development profile only",
     )
     # Read Replica Routing Settings
-    read_replica_host: str | None = Field(
-        default=None, description="PostgreSQL read replica host"
-    )
-    read_replica_port: int = Field(
-        default=5432, description="PostgreSQL read replica port"
-    )
-    replica_enabled: bool = Field(
-        default=True, description="Enable read replica query routing"
-    )
+    read_replica_host: str | None = Field(default=None, description="PostgreSQL read replica host")
+    read_replica_port: int = Field(default=5432, description="PostgreSQL read replica port")
+    replica_enabled: bool = Field(default=True, description="Enable read replica query routing")
     replica_fallback_to_primary: bool = Field(
         default=True,
         description="Explicitly fall back to primary pool if read replica is unavailable",
@@ -82,12 +74,8 @@ class DatabaseSettings(BaseDomainSettings):
         default=10.0, description="Maximum acceptable replication lag in seconds"
     )
     # PgBouncer Transaction Pooler Settings
-    pgbouncer_host: str | None = Field(
-        default=None, description="PgBouncer connection pooler host"
-    )
-    pgbouncer_port: int = Field(
-        default=6432, description="PgBouncer connection pooler port"
-    )
+    pgbouncer_host: str | None = Field(default=None, description="PgBouncer connection pooler host")
+    pgbouncer_port: int = Field(default=6432, description="PgBouncer connection pooler port")
     use_pgbouncer: bool = Field(
         default=False, description="Enable routing through PgBouncer connection pooler"
     )
@@ -101,9 +89,7 @@ class DatabaseSettings(BaseDomainSettings):
             or self.statement_timeout_seconds <= 0
             or self.statement_timeout_ms <= 0
         ):
-            raise ValueError(
-                "Database connection and statement timeouts must be positive"
-            )
+            raise ValueError("Database connection and statement timeouts must be positive")
         return self
 
     def _build_dsn(
@@ -129,25 +115,19 @@ class DatabaseSettings(BaseDomainSettings):
             self.port,
             self.db_name,
             user=self.admin_user or self.user,
-            password=self.admin_password
-            if self.admin_password is not None
-            else self.password,
+            password=self.admin_password if self.admin_password is not None else self.password,
         )
 
     @property
     def read_replica_dsn(self) -> str:
         if self.read_replica_host:
-            return self._build_dsn(
-                self.read_replica_host, self.read_replica_port, self.db_name
-            )
+            return self._build_dsn(self.read_replica_host, self.read_replica_port, self.db_name)
         return self.dsn
 
     @property
     def pgbouncer_dsn(self) -> str:
         if self.pgbouncer_host:
-            return self._build_dsn(
-                self.pgbouncer_host, self.pgbouncer_port, self.db_name
-            )
+            return self._build_dsn(self.pgbouncer_host, self.pgbouncer_port, self.db_name)
         return self.dsn
 
     @property
@@ -161,21 +141,15 @@ class DatabaseSettings(BaseDomainSettings):
         if self.replica_enabled and self.read_replica_host:
             return self.read_replica_dsn
         if self.use_pgbouncer and self.pgbouncer_host:
-            return self._build_dsn(
-                self.pgbouncer_host, self.pgbouncer_port, f"{self.db_name}_read"
-            )
+            return self._build_dsn(self.pgbouncer_host, self.pgbouncer_port, f"{self.db_name}_read")
         return self.effective_write_dsn
 
-    def get_service_pool_config(
-        self, service_name: str | None = None
-    ) -> dict[str, float | int]:
+    def get_service_pool_config(self, service_name: str | None = None) -> dict[str, float | int]:
         svc = service_name or os.getenv("SERVICE_NAME") or os.getenv("APP_NAME") or ""
         svc_key = svc.lower().strip()
         profile = SERVICE_POOL_PROFILES.get(svc_key)
         if profile:
-            default_min, default_max, default_conn_timeout, default_stmt_timeout = (
-                profile
-            )
+            default_min, default_max, default_conn_timeout, default_stmt_timeout = profile
         else:
             default_min = self.pool_min_size
             default_max = self.pool_max_size

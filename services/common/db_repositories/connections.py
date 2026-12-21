@@ -118,9 +118,7 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
     effective_svc = service_name or _active_service_name
     db_cfg = _get_db_settings()
     app_cfg = get_settings().app
-    env = os.getenv(
-        "APP_ENV", os.getenv("APP_ENVIRONMENT", app_cfg.environment)
-    ).lower()
+    env = os.getenv("APP_ENV", os.getenv("APP_ENVIRONMENT", app_cfg.environment)).lower()
     in_test_runner = "pytest" in sys.modules or "unittest" in sys.modules
     pool_cfg = db_cfg.get_service_pool_config(effective_svc)
     allow_fallback = (
@@ -155,9 +153,7 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
             return None
         pool_inst = None
         try:
-            conn_str = (
-                db_cfg.effective_read_dsn if replica else db_cfg.effective_write_dsn
-            )
+            conn_str = db_cfg.effective_read_dsn if replica else db_cfg.effective_write_dsn
             pool_kwargs = {"prepare_threshold": None} if db_cfg.use_pgbouncer else None
             pool_inst = AsyncConnectionPool(
                 conninfo=conn_str,
@@ -168,9 +164,7 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
                 open=False,
             )
             try:
-                await pool_inst.open(
-                    wait=True, timeout=float(pool_cfg["pool_timeout_seconds"])
-                )
+                await pool_inst.open(wait=True, timeout=float(pool_cfg["pool_timeout_seconds"]))
             except PoolTimeout as exc:
                 raise DatabasePoolExhaustedError(
                     f"PostgreSQL connection pool acquisition timeout ({'read-replica' if replica else 'primary'})"
@@ -263,9 +257,7 @@ async def _init_primary_pool_unlocked(
             open=False,
         )
         await pool_inst.open(wait=True, timeout=float(pool_cfg["pool_timeout_seconds"]))
-        async with pool_inst.connection(
-            timeout=float(pool_cfg["pool_timeout_seconds"])
-        ) as conn:
+        async with pool_inst.connection(timeout=float(pool_cfg["pool_timeout_seconds"])) as conn:
             await conn.execute("SELECT 1;")
         _write_pool = pool_inst
         _pool = pool_inst
@@ -320,14 +312,10 @@ async def init_admin_pool(service_name: str | None = None) -> Any:
         env = get_settings().app.environment.lower()
         if env in ("production", "staging"):
             async with (
-                pool_inst.connection(
-                    timeout=float(pool_cfg["pool_timeout_seconds"])
-                ) as conn,
+                pool_inst.connection(timeout=float(pool_cfg["pool_timeout_seconds"])) as conn,
                 conn.cursor() as cur,
             ):
-                await cur.execute(
-                    "SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user;"
-                )
+                await cur.execute("SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user;")
                 role = await cur.fetchone()
                 if not role or not role[0]:
                     raise ServiceUnavailableError(
@@ -335,9 +323,7 @@ async def init_admin_pool(service_name: str | None = None) -> Any:
                     )
     except PoolTimeout as exc:
         await pool_inst.close()
-        raise DatabasePoolExhaustedError(
-            "PostgreSQL admin pool exhausted during startup"
-        ) from exc
+        raise DatabasePoolExhaustedError("PostgreSQL admin pool exhausted during startup") from exc
     except Exception:
         await pool_inst.close()
         raise
@@ -402,9 +388,7 @@ async def get_tenant_conn(
         and not await _is_replica_lag_acceptable(service_name)
     ):
         use_replica = False
-    env = os.getenv(
-        "APP_ENV", os.getenv("APP_ENVIRONMENT", get_settings().app.environment)
-    ).lower()
+    env = os.getenv("APP_ENV", os.getenv("APP_ENVIRONMENT", get_settings().app.environment)).lower()
     in_test_runner = "pytest" in sys.modules or "unittest" in sys.modules
     allow_fallback = (
         env in ("testing", "test")
@@ -433,9 +417,7 @@ async def get_tenant_conn(
                 raise ServiceUnavailableError(f"Database unavailable: {exc}") from exc
     if pool is None:
         if not allow_fallback:
-            raise ServiceUnavailableError(
-                "Database pool unavailable; refusing in-memory fallback"
-            )
+            raise ServiceUnavailableError("Database pool unavailable; refusing in-memory fallback")
         yield None
         return
     pool_cfg = db_cfg.get_service_pool_config(service_name or _active_service_name)
@@ -456,9 +438,7 @@ async def get_tenant_conn(
                     "Primary database connection pool exhausted after replica fallback"
                 ) from primary_exc
         else:
-            raise DatabasePoolExhaustedError(
-                "Database connection pool exhausted"
-            ) from exc
+            raise DatabasePoolExhaustedError("Database connection pool exhausted") from exc
     try:
         async with conn.transaction(), conn.cursor() as cur:
             if isolation_level:
@@ -530,9 +510,7 @@ async def get_admin_conn(
         await conn_cm.__aexit__(None, None, None)
 
 
-async def db_health_check(
-    timeout_seconds: float = 2.0, service_name: str | None = None
-) -> bool:
+async def db_health_check(timeout_seconds: float = 2.0, service_name: str | None = None) -> bool:
     """Async database health check executing 'SELECT 1' against primary pool with timeout."""
     import asyncio
 
@@ -627,11 +605,7 @@ def get_db_metrics() -> dict[str, Any]:
     replica_status = (
         "connected"
         if _read_pool is not None
-        else (
-            "fallback_to_primary"
-            if db_cfg.replica_fallback_to_primary
-            else "disconnected"
-        )
+        else ("fallback_to_primary" if db_cfg.replica_fallback_to_primary else "disconnected")
     )
     primary_stats = {}
     if _write_pool is not None:

@@ -113,20 +113,12 @@ async def handle_planning_initiated(
         or event.subject
         or "corr_fl"
     )
-    trip_id = (
-        data.get("trip_id")
-        if isinstance(data, dict)
-        else getattr(data, "trip_id", None)
-    )
+    trip_id = data.get("trip_id") if isinstance(data, dict) else getattr(data, "trip_id", None)
     tenant_id = (
-        data.get("tenant_id")
-        if isinstance(data, dict)
-        else getattr(data, "tenant_id", "default")
+        data.get("tenant_id") if isinstance(data, dict) else getattr(data, "tenant_id", "default")
     ) or "default"
     user_id = (
-        data.get("user_id")
-        if isinstance(data, dict)
-        else getattr(data, "user_id", "unknown")
+        data.get("user_id") if isinstance(data, dict) else getattr(data, "user_id", "unknown")
     ) or "unknown"
     set_log_context(
         correlation_id=correlation_id,
@@ -146,9 +138,7 @@ async def handle_planning_initiated(
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return True
     if event.id and await db_is_event_processed(tenant_id, event.id, CONSUMER_GROUP):
-        logger.info(
-            f"Event {event.id} already processed by group {CONSUMER_GROUP}. Skipping."
-        )
+        logger.info(f"Event {event.id} already processed by group {CONSUMER_GROUP}. Skipping.")
         return True
     if await db_is_workflow_cancelled(tenant_id, correlation_id):
         if event.id:
@@ -158,24 +148,16 @@ async def handle_planning_initiated(
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return True
-    query = (
-        data.get("user_query")
-        if isinstance(data, dict)
-        else getattr(data, "user_query", "")
-    )
+    query = data.get("user_query") if isinstance(data, dict) else getattr(data, "user_query", "")
     departure_city = (
         data.get("departure_city")
         if isinstance(data, dict)
         else getattr(data, "departure_city", None)
     )
     destination = (
-        data.get("destination")
-        if isinstance(data, dict)
-        else getattr(data, "destination", None)
+        data.get("destination") if isinstance(data, dict) else getattr(data, "destination", None)
     )
-    dates = (
-        data.get("dates") if isinstance(data, dict) else getattr(data, "dates", None)
-    )
+    dates = data.get("dates") if isinstance(data, dict) else getattr(data, "dates", None)
     logger.info(f"Processing flight search for trip {correlation_id}")
     await db_update_domain_attempt_state(
         tenant_id=tenant_id,
@@ -240,14 +222,10 @@ async def handle_planning_initiated(
                     degraded=provider_res.degraded,
                     cached=provider_res.cached,
                     provider_id=provider_res.provider_id,
-                    provider_metadata=provider_res.model_dump(
-                        mode="json", exclude={"raw_payload"}
-                    ),
+                    provider_metadata=provider_res.model_dump(mode="json", exclude={"raw_payload"}),
                     structured_data=provider_res.structured_data,
                     quality_score=provider_res.quality_score,
-                    payload_hash=hashlib.sha256(
-                        provider_res.text.encode("utf-8")
-                    ).hexdigest(),
+                    payload_hash=hashlib.sha256(provider_res.text.encode("utf-8")).hexdigest(),
                     domain="flight",
                     fetched_at=provider_res.fetched_at,
                     expires_at=provider_res.expires_at,
@@ -257,9 +235,7 @@ async def handle_planning_initiated(
             )
             if await db_is_workflow_cancelled(
                 tenant_id, correlation_id
-            ) or not await db_is_workflow_current(
-                tenant_id, trip_id or "", correlation_id
-            ):
+            ) or not await db_is_workflow_current(tenant_id, trip_id or "", correlation_id):
                 if event.id:
                     await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
                 return True

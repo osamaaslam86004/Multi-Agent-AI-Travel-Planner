@@ -49,18 +49,10 @@ class TestCrossRoadmapPrerequisites(unittest.IsolatedAsyncioTestCase):
             },
         )
         with (
-            patch.object(
-                flight_worker, "db_is_event_processed", AsyncMock(return_value=False)
-            ),
-            patch.object(
-                flight_worker, "db_is_workflow_cancelled", AsyncMock(return_value=True)
-            ),
-            patch.object(
-                flight_worker, "db_mark_event_processed", AsyncMock()
-            ) as mock_mark,
-            patch.object(
-                flight_worker.provider, "search_flights", AsyncMock()
-            ) as mock_search,
+            patch.object(flight_worker, "db_is_event_processed", AsyncMock(return_value=False)),
+            patch.object(flight_worker, "db_is_workflow_cancelled", AsyncMock(return_value=True)),
+            patch.object(flight_worker, "db_mark_event_processed", AsyncMock()) as mock_mark,
+            patch.object(flight_worker.provider, "search_flights", AsyncMock()) as mock_search,
         ):
             await flight_worker.handle_planning_initiated(evt)
             mock_search.assert_not_called()

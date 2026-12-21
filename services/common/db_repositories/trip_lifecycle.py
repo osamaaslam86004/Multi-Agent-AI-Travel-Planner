@@ -73,14 +73,10 @@ async def transition_trip(
         source_states = list(ALLOWED_TRIP_TRANSITIONS.keys())
     # Validate against state transition matrix
     invalid_sources = [
-        s
-        for s in source_states
-        if target_new_status not in ALLOWED_TRIP_TRANSITIONS.get(s, set())
+        s for s in source_states if target_new_status not in ALLOWED_TRIP_TRANSITIONS.get(s, set())
     ]
     if invalid_sources:
-        raise ValueError(
-            f"Invalid trip transition from {source_states} to '{target_new_status}'"
-        )
+        raise ValueError(f"Invalid trip transition from {source_states} to '{target_new_status}'")
     target_correlation_id = correlation_id or active_correlation_id
     target_actor = actor_id if actor_id is not None else actor_user_id
     payload = event_payload or {}
@@ -180,9 +176,7 @@ async def transition_trip(
                     (
                         evt_id,
                         tenant_id,
-                        t_dict["active_correlation_id"]
-                        or t_dict["correlation_id"]
-                        or trip_id,
+                        t_dict["active_correlation_id"] or t_dict["correlation_id"] or trip_id,
                         event_type,
                         json.dumps(event_data),
                     ),
@@ -208,9 +202,7 @@ async def transition_trip(
                         """,
                         (
                             tenant_id,
-                            t_dict["active_correlation_id"]
-                            or t_dict["correlation_id"]
-                            or trip_id,
+                            t_dict["active_correlation_id"] or t_dict["correlation_id"] or trip_id,
                             ob_stream,
                             ob_event_type,
                             json.dumps(ce_payload),
@@ -221,8 +213,7 @@ async def transition_trip(
                         tenant_id=tenant_id,
                         trip_id=t_dict["trip_id"],
                         created_by=target_actor,
-                        change_summary=version_summary
-                        or f"Transition to {target_new_status}",
+                        change_summary=version_summary or f"Transition to {target_new_status}",
                         conn=c,
                         source_kind=version_source_kind or "status_change",
                     )
@@ -441,8 +432,7 @@ async def db_start_trip_planning(
                             idem_key,
                             mode,
                             json.dumps(
-                                requested_domains
-                                or ["flight", "hotel", "weather", "synthesis"]
+                                requested_domains or ["flight", "hotel", "weather", "synthesis"]
                             ),
                             attempt_count,
                             user_id,
@@ -470,9 +460,9 @@ async def db_start_trip_planning(
                 "lock_version": 1,
             }
     for t in _in_memory_db["trips"].values():
-        if (
-            t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id
-        ) and t.get("tenant_id") == tenant_id:
+        if (t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id) and t.get(
+            "tenant_id"
+        ) == tenant_id:
             if t.get("status") not in (
                 "DRAFT",
                 "PARTIAL",
@@ -588,17 +578,17 @@ async def db_cancel_trip_planning(
                     }
     # In-memory fallback
     for t in _in_memory_db["trips"].values():
-        if (
-            t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id
-        ) and t.get("tenant_id") == tenant_id:
+        if (t.get("trip_id") == trip_id or t.get("correlation_id") == trip_id) and t.get(
+            "tenant_id"
+        ) == tenant_id:
             if t.get("status") not in ("PLANNING", "EDITING", "DRAFT"):
                 raise TripStateConflictError(
                     f"Trip '{trip_id}' cannot be cancelled in status {t.get('status')}"
                 )
             t["status"] = "CANCELLED"
-            t["last_cancelled_correlation_id"] = t.get(
-                "active_correlation_id"
-            ) or t.get("correlation_id")
+            t["last_cancelled_correlation_id"] = t.get("active_correlation_id") or t.get(
+                "correlation_id"
+            )
             t["active_correlation_id"] = None
             t["cancelled_at"] = datetime.now(UTC).isoformat()
             t["lock_version"] = t.get("lock_version", 0) + 1
@@ -655,12 +645,8 @@ async def db_get_planning_status(tenant_id: str, trip_id: str) -> dict[str, Any]
                             "attempt_number": attempt[6],
                             "started_at": str(attempt[7]) if attempt[7] else None,
                             "deadline_at": str(attempt[8]) if attempt[8] else None,
-                            "last_heartbeat_at": str(attempt[9])
-                            if attempt[9]
-                            else None,
-                            "domains": attempt[5]
-                            if isinstance(attempt[5], dict)
-                            else {},
+                            "last_heartbeat_at": str(attempt[9]) if attempt[9] else None,
+                            "domains": attempt[5] if isinstance(attempt[5], dict) else {},
                             "cancellation_requested": trip.get("status") == "CANCELLED",
                             "last_error_code": attempt[10],
                             "current_version_number": version_num,

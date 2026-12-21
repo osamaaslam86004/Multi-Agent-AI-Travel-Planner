@@ -60,6 +60,10 @@ where = ["."]
 include = ["services*", "migrations*", "tools*"]
 exclude = ["k8s*", "frontend*", "tests*"]
 
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
 # ==============================================================================
 # Mypy Type Checking Configuration & Phased Strictness Strategy
 # ==============================================================================

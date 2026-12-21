@@ -30,15 +30,11 @@ class QualityComponentScore(BaseModel):
     """Explainable component score with dimension, score (0.0-1.0), weight, reason code, and notes (Step 7)."""
 
     dimension: QualityDimension
-    score: float = Field(
-        ge=0.0, le=1.0, description="Component score between 0.0 and 1.0"
-    )
+    score: float = Field(ge=0.0, le=1.0, description="Component score between 0.0 and 1.0")
     weight: float = Field(
         ge=0.0, le=1.0, default=1.0, description="Weight factor for overall calculation"
     )
-    reason_code: str = Field(
-        description="Structured reason code explaining score derivation"
-    )
+    reason_code: str = Field(description="Structured reason code explaining score derivation")
     notes: str | None = Field(default=None, description="Safe diagnostic summary")
 
 
@@ -49,9 +45,7 @@ class QualityEvaluationResult(BaseModel):
 
     provider_id: str
     domain: str
-    overall_score: float = Field(
-        ge=0.0, le=1.0, description="Weighted average quality score"
-    )
+    overall_score: float = Field(ge=0.0, le=1.0, description="Weighted average quality score")
     component_scores: dict[str, QualityComponentScore] = Field(default_factory=dict)
     evaluated_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 

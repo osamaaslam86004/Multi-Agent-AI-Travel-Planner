@@ -112,9 +112,9 @@ async def upsert_trip_result(
                                 real_trip_id,
                             )
                             return None
-                    if expected_version_number is None or int(
-                        expected_version_number
-                    ) != int(current_lock):
+                    if expected_version_number is None or int(expected_version_number) != int(
+                        current_lock
+                    ):
                         logger.warning(
                             "Rejecting stale synthesis completion for trip %s: expected lock version %s, current lock version %s.",
                             real_trip_id,
@@ -243,9 +243,7 @@ async def upsert_trip_result(
                         if mode == "day" and target_day is not None:
                             item_day = target_day
                         if mode == "section" and target_section:
-                            cats = sec_cat_map.get(
-                                target_section.lower(), [target_section]
-                            )
+                            cats = sec_cat_map.get(target_section.lower(), [target_section])
                             if item_cat not in cats:
                                 continue
                         item_id = f"item_{uuid.uuid4().hex[:12]}"
@@ -375,9 +373,7 @@ async def upsert_trip_result(
                                     cat,
                                     alloc,
                                     b_item.get("currency", "USD"),
-                                    b_item.get(
-                                        "notes", f"Initial allocation for {cat}"
-                                    ),
+                                    b_item.get("notes", f"Initial allocation for {cat}"),
                                 ),
                             )
                     # Persist only provider metadata carried through the synthesis barrier.
@@ -386,20 +382,15 @@ async def upsert_trip_result(
                     for dom, metadata in provider_results_metadata.items():
                         provider_id = metadata.get("provider_id") or "unknown"
                         provider_name = (
-                            metadata.get("provider_name")
-                            or metadata.get("source")
-                            or provider_id
+                            metadata.get("provider_name") or metadata.get("source") or provider_id
                         )
                         fetch_status = (
-                            metadata.get("status")
-                            or metadata.get("fetch_status")
-                            or "unknown"
+                            metadata.get("status") or metadata.get("fetch_status") or "unknown"
                         )
                         event_id = metadata.get("event_id")
                         attempt_id = metadata.get("attempt_id")
                         stable_key = (
-                            metadata.get("idempotency_key")
-                            or f"{event_id or correlation_id}:{dom}"
+                            metadata.get("idempotency_key") or f"{event_id or correlation_id}:{dom}"
                         )
                         prov_id = f"prov_{uuid.uuid4().hex[:12]}"
                         await cur.execute(
@@ -421,8 +412,7 @@ async def upsert_trip_result(
                                 dom,
                                 fetch_status,
                                 metadata.get("latency_ms"),
-                                metadata.get("raw_payload_hash")
-                                or metadata.get("payload_hash"),
+                                metadata.get("raw_payload_hash") or metadata.get("payload_hash"),
                                 metadata.get("fetched_at"),
                                 correlation_id,
                                 attempt_id,
@@ -617,8 +607,7 @@ async def upsert_trip_result(
             or f"{metadata.get('event_id') or correlation_id}:{domain_name}"
         )
         if not any(
-            row.get("tenant_id") == tenant_id
-            and row.get("idempotency_key") == stable_key
+            row.get("tenant_id") == tenant_id and row.get("idempotency_key") == stable_key
             for row in _in_memory_db["provider_provenance"]
         ):
             _in_memory_db["provider_provenance"].append(
@@ -643,8 +632,7 @@ async def upsert_trip_result(
                 }
             )
         if not any(
-            row.get("tenant_id") == tenant_id
-            and row.get("idempotency_key") == stable_key
+            row.get("tenant_id") == tenant_id and row.get("idempotency_key") == stable_key
             for row in _in_memory_db["provider_usage"]
         ):
             _in_memory_db["provider_usage"].append(
@@ -656,8 +644,7 @@ async def upsert_trip_result(
                     "attempt_id": metadata.get("attempt_id"),
                     "event_id": metadata.get("event_id"),
                     "provider_id": metadata.get("provider_id") or "unknown",
-                    "provider_name": metadata.get("provider_name")
-                    or metadata.get("source"),
+                    "provider_name": metadata.get("provider_name") or metadata.get("source"),
                     "domain": domain_name,
                     "operation": metadata.get("operation", "search"),
                     "outcome": metadata.get("status", "unknown"),
@@ -744,9 +731,7 @@ async def db_can_access_trip(
                         (user_id, canonical_trip_id, trip_id),
                     )
                     for row in await cur.fetchall():
-                        permissions = (
-                            row[0] if isinstance(row[0], list) else json.loads(row[0])
-                        )
+                        permissions = row[0] if isinstance(row[0], list) else json.loads(row[0])
                         if (
                             action in permissions
                             or (action == "read" and "write" in permissions)
@@ -1022,9 +1007,7 @@ async def db_get_trip_collaborators(
                         }
                         for r in rows
                     ]
-    return [
-        c for c in _in_memory_db["trip_collaborators"] if c.get("trip_id") == trip_id
-    ]
+    return [c for c in _in_memory_db["trip_collaborators"] if c.get("trip_id") == trip_id]
 
 
 async def db_remove_trip_collaborator(
@@ -1268,10 +1251,7 @@ async def require_trip_permission(
         else:
             # Fallback check in memory
             for c in _in_memory_db.get("trip_collaborators", []):
-                if (
-                    c.get("trip_id") == canonical_trip_id
-                    and c.get("user_id") == user_id
-                ):
+                if c.get("trip_id") == canonical_trip_id and c.get("user_id") == user_id:
                     role = c.get("role")
                     break
     if role is None:
@@ -1318,9 +1298,7 @@ async def db_archive_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[st
                         raise KeyError(f"Trip '{trip_id}' not found")
                     real_trip_id, current_status = row[0], row[1]
                     if current_status in ("PLANNING", "EDITING"):
-                        raise ValueError(
-                            f"Cannot archive trip while in state '{current_status}'"
-                        )
+                        raise ValueError(f"Cannot archive trip while in state '{current_status}'")
                     res = await transition_trip(
                         tenant_id=tenant_id,
                         trip_id=real_trip_id,
@@ -1403,9 +1381,7 @@ async def db_restore_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[st
                         raise KeyError(f"Trip '{trip_id}' not found")
                     real_trip_id, curr_status, archived_from = row[0], row[1], row[2]
                     if curr_status != "ARCHIVED":
-                        raise ValueError(
-                            f"Trip is not archived (current status: '{curr_status}')"
-                        )
+                        raise ValueError(f"Trip is not archived (current status: '{curr_status}')")
                     restore_status = archived_from or "DRAFT"
                     if restore_status in ("PLANNING", "EDITING"):
                         restore_status = "PARTIAL"
@@ -1461,9 +1437,7 @@ async def db_restore_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[st
     raise KeyError(f"Trip '{trip_id}' not found")
 
 
-async def db_duplicate_trip(
-    tenant_id: str, trip_id: str, user_id: str
-) -> dict[str, Any]:
+async def db_duplicate_trip(tenant_id: str, trip_id: str, user_id: str) -> dict[str, Any]:
     """
     Deep clones a trip as a new DRAFT within a single transaction (Section 3.5).
     Clones metadata, itinerary items, budget entries, creates version 1 snapshot, writes event and outbox.
@@ -1672,8 +1646,7 @@ async def db_update_trip_metadata(
                     )
                     if expected_lock is None:
                         raise ValueError(
-                            "expected_lock_version is required for "
-                            "trip metadata updates"
+                            "expected_lock_version is required for trip metadata updates"
                         )
                     if int(expected_lock) != int(current_lock):
                         raise ValueError(
@@ -1917,9 +1890,7 @@ async def db_soft_delete_trip(tenant_id: str, trip_id: str, user_id: str) -> boo
     return False
 
 
-async def db_get_trip_detail(
-    trip_id: str, tenant_id: str, replica: bool = False
-) -> dict[str, Any]:
+async def db_get_trip_detail(trip_id: str, tenant_id: str, replica: bool = False) -> dict[str, Any]:
     """
     Hydrates full trip details including itinerary_items, budget_entries,
     collaborators, provider_provenance, and current_version_number.
@@ -1961,9 +1932,7 @@ async def db_get_trip_detail(
                                 "location_name": r[7],
                                 "latitude": r[8],
                                 "longitude": r[9],
-                                "estimated_cost": float(r[10])
-                                if r[10] is not None
-                                else 0.0,
+                                "estimated_cost": float(r[10]) if r[10] is not None else 0.0,
                                 "currency": r[11] or "USD",
                                 "booking_reference": r[12],
                                 "metadata": r[13]
@@ -1983,12 +1952,8 @@ async def db_get_trip_detail(
                             {
                                 "entry_id": r[0],
                                 "category": r[1],
-                                "allocated_amount": float(r[2])
-                                if r[2] is not None
-                                else 0.0,
-                                "actual_amount": float(r[3])
-                                if r[3] is not None
-                                else 0.0,
+                                "allocated_amount": float(r[2]) if r[2] is not None else 0.0,
+                                "actual_amount": float(r[3]) if r[3] is not None else 0.0,
                                 "currency": r[4] or "USD",
                                 "notes": r[5],
                             }

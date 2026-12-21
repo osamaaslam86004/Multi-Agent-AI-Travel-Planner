@@ -54,9 +54,7 @@ REDIS_TTL_RULES = [
 EXCLUDED_REDIS_KEYS = frozenset({"barrier:deadlines"})
 
 
-async def audit_and_enforce_redis_ttls(
-    redis_client: Any, dry_run: bool = False
-) -> dict[str, int]:
+async def audit_and_enforce_redis_ttls(redis_client: Any, dry_run: bool = False) -> dict[str, int]:
     """
     Audits transient Redis keys to ensure mandatory expiration TTLs are set.
     Keys without expiration (TTL == -1) receive default policy TTLs.
@@ -69,9 +67,7 @@ async def audit_and_enforce_redis_ttls(
         for pattern, default_ttl in REDIS_TTL_RULES:
             cursor = 0
             while True:
-                cursor, keys = await redis_client.scan(
-                    cursor=cursor, match=pattern, count=100
-                )
+                cursor, keys = await redis_client.scan(cursor=cursor, match=pattern, count=100)
                 for k in keys:
                     if k in EXCLUDED_REDIS_KEYS or str(k).endswith(":deadlines"):
                         continue
@@ -80,15 +76,11 @@ async def audit_and_enforce_redis_ttls(
                     if ttl == -1:  # Key exists with no TTL
                         if dry_run:
                             results["dry_run_keys"] += 1
-                            logger.info(
-                                f"[DRY-RUN] Would set TTL {default_ttl}s on key '{k}'"
-                            )
+                            logger.info(f"[DRY-RUN] Would set TTL {default_ttl}s on key '{k}'")
                         else:
                             await redis_client.expire(k, default_ttl)
                             results["keys_updated"] += 1
-                            logger.debug(
-                                f"Enforced TTL {default_ttl}s on unexpiring key '{k}'"
-                            )
+                            logger.debug(f"Enforced TTL {default_ttl}s on unexpiring key '{k}'")
                 if cursor == 0:
                     break
     except (OSError, RuntimeError, TimeoutError, ValueError, AttributeError) as exc:
@@ -151,18 +143,14 @@ async def run_data_cleanup(
                 logger.error(f"Database retention step '{key}' failed: {exc}")
                 metrics["errors"].append(f"{key}: {exc}")
         r_client = await get_redis_client()
-        metrics["redis_metrics"] = await audit_and_enforce_redis_ttls(
-            r_client, dry_run=dry_run
-        )
+        metrics["redis_metrics"] = await audit_and_enforce_redis_ttls(r_client, dry_run=dry_run)
         cache_url = os.getenv("REDIS_CACHE_URL")
         if cache_url:
             try:
                 import redis.asyncio as aioredis
 
                 c_client = aioredis.from_url(cache_url, decode_responses=True)
-                c_metrics = await audit_and_enforce_redis_ttls(
-                    c_client, dry_run=dry_run
-                )
+                c_metrics = await audit_and_enforce_redis_ttls(c_client, dry_run=dry_run)
                 for mk in ("keys_scanned", "keys_updated", "dry_run_keys"):
                     metrics["redis_metrics"][mk] = metrics["redis_metrics"].get(
                         mk, 0

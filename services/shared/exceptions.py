@@ -33,16 +33,12 @@ class ConfigurationError(TravelBrainError):
 
 
 class AuthenticationError(TravelBrainError):
-    def __init__(
-        self, message: str = "Authentication failed", code: str = "AUTH_UNAUTHORIZED"
-    ):
+    def __init__(self, message: str = "Authentication failed", code: str = "AUTH_UNAUTHORIZED"):
         super().__init__(message, code=code, status_code=401)
 
 
 class AuthorizationError(TravelBrainError):
-    def __init__(
-        self, message: str = "Permission denied", code: str = "AUTH_FORBIDDEN"
-    ):
+    def __init__(self, message: str = "Permission denied", code: str = "AUTH_FORBIDDEN"):
         super().__init__(message, code=code, status_code=403)
 
 
@@ -52,16 +48,12 @@ class NotFoundError(TravelBrainError):
 
 
 class RateLimitExceededError(TravelBrainError):
-    def __init__(
-        self, message: str = "Rate limit exceeded", code: str = "RATE_LIMIT_EXCEEDED"
-    ):
+    def __init__(self, message: str = "Rate limit exceeded", code: str = "RATE_LIMIT_EXCEEDED"):
         super().__init__(message, code=code, status_code=429)
 
 
 class ServiceUnavailableError(TravelBrainError):
-    def __init__(
-        self, message: str = "Service unavailable", code: str = "SERVICE_UNAVAILABLE"
-    ):
+    def __init__(self, message: str = "Service unavailable", code: str = "SERVICE_UNAVAILABLE"):
         super().__init__(message, code=code, status_code=503)
 
 
@@ -87,12 +79,8 @@ class OptimisticLockError(TravelBrainError):
 
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(TravelBrainError)
-    async def travelbrain_error_handler(
-        request: Request, exc: TravelBrainError
-    ) -> JSONResponse:
-        logger.warning(
-            f"Domain exception [{exc.code}] on {request.url.path}: {exc.message}"
-        )
+    async def travelbrain_error_handler(request: Request, exc: TravelBrainError) -> JSONResponse:
+        logger.warning(f"Domain exception [{exc.code}] on {request.url.path}: {exc.message}")
         envelope: Any = ApiResponse.error_response(
             code=exc.code,
             message=exc.message,
@@ -123,9 +111,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def unhandled_exception_handler(
-        request: Request, exc: Exception
-    ) -> JSONResponse:
+    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         logger.exception(f"Unhandled exception on {request.url.path}: {exc}")
         envelope: Any = ApiResponse.error_response(
             code="INTERNAL_SERVER_ERROR",

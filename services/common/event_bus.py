@@ -31,9 +31,7 @@ class EventBus:
     def _allow_dummy_mode(self) -> bool:
         settings = get_settings()
         env = settings.app.environment.lower()
-        return (env in ("development", "testing")) or bool(
-            settings.db.allow_dev_fallback
-        )
+        return (env in ("development", "testing")) or bool(settings.db.allow_dev_fallback)
 
     @property
     def is_connected(self) -> bool:
@@ -55,9 +53,7 @@ class EventBus:
                     "Redis client unavailable; explicit development-only dummy mode enabled."
                 )
                 return
-            raise RuntimeError(
-                "Redis client unavailable; refusing volatile event-bus fallback"
-            )
+            raise RuntimeError("Redis client unavailable; refusing volatile event-bus fallback")
         if not self.client:
             client = aioredis.from_url(
                 self.redis_url,
@@ -89,9 +85,7 @@ class EventBus:
             await self.connect()
         if self.client:
             try:
-                await self.client.xgroup_create(
-                    stream_name, group_name, id="0", mkstream=True
-                )
+                await self.client.xgroup_create(stream_name, group_name, id="0", mkstream=True)
             except Exception:  # noqa: BLE001, S110
                 pass
 
@@ -131,9 +125,7 @@ class EventBus:
             self.client = None
             logger.info("Closed EventBus connection.")
 
-    async def publish(
-        self, stream_name: str, event: CloudEvent[Any], maxlen: int = 10000
-    ) -> str:
+    async def publish(self, stream_name: str, event: CloudEvent[Any], maxlen: int = 10000) -> str:
         if not self.client:
             await self.connect()
         if not self.client:
@@ -242,9 +234,7 @@ class EventBus:
                         msg_id, fields = msg[0], msg[1]
                         claimed_msgs.append((msg_id, fields))
         except (AttributeError, aioredis.RedisError, RuntimeError) as exc:
-            logger.debug(
-                f"XAUTOCLAIM fallback check on {stream_name}/{group_name}: {exc}"
-            )
+            logger.debug(f"XAUTOCLAIM fallback check on {stream_name}/{group_name}: {exc}")
         return claimed_msgs
 
     async def consume(
@@ -259,17 +249,11 @@ class EventBus:
             await self.connect()
         if not self.client:
             if self._allow_dummy_mode:
-                logger.warning(
-                    "Redis client unavailable; development-only consume loop exiting."
-                )
+                logger.warning("Redis client unavailable; development-only consume loop exiting.")
                 return
-            raise RuntimeError(
-                "Redis unavailable; consumer cannot start in fail-closed mode"
-            )
+            raise RuntimeError("Redis unavailable; consumer cannot start in fail-closed mode")
         try:
-            await self.client.xgroup_create(
-                stream_name, group_name, id="0", mkstream=True
-            )
+            await self.client.xgroup_create(stream_name, group_name, id="0", mkstream=True)
         except (aioredis.RedisError, RuntimeError, ValueError, AttributeError) as exc:
             logger.debug(
                 "Redis consumer group '%s' creation skipped or already exists: %s",
@@ -297,10 +281,7 @@ class EventBus:
                                     if isinstance(raw_event, str)
                                     else raw_event
                                 )
-                                if (
-                                    isinstance(event_dict, dict)
-                                    and "specversion" in event_dict
-                                ):
+                                if isinstance(event_dict, dict) and "specversion" in event_dict:
                                     ce = CloudEvent[Any](**event_dict)
                                 else:
                                     ce = CloudEvent[Any](
@@ -350,10 +331,7 @@ class EventBus:
                                     if isinstance(raw_event, str)
                                     else raw_event
                                 )
-                                if (
-                                    isinstance(event_dict, dict)
-                                    and "specversion" in event_dict
-                                ):
+                                if isinstance(event_dict, dict) and "specversion" in event_dict:
                                     ce = CloudEvent[Any](**event_dict)
                                 else:
                                     ce = CloudEvent[Any](
@@ -371,9 +349,7 @@ class EventBus:
                             AttributeError,
                             OSError,
                         ) as exc:
-                            logger.error(
-                                f"Error handling message {msg_id} on {stream_name}: {exc}"
-                            )
+                            logger.error(f"Error handling message {msg_id} on {stream_name}: {exc}")
                             await self.client.xadd(
                                 DLQ_STREAM,
                                 {

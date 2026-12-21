@@ -19,9 +19,7 @@ async def db_archive_expired_trips(
 ) -> int:
     """Archive old completed/partial trips through the lifecycle CAS and audit path."""
     if active_years < 0 or batch_size < 1:
-        raise ValueError(
-            "Retention years must be non-negative and batch_size must be positive"
-        )
+        raise ValueError("Retention years must be non-negative and batch_size must be positive")
     pool = await init_db_pool(service_name="trip_store")
     if pool is not None:
         if dry_run:
@@ -70,9 +68,7 @@ async def db_archive_expired_trips(
                         prior_status,
                         correlation_id,
                     ) in candidates:
-                        await cur.execute(
-                            "SELECT set_tenant_context(%s);", (tenant_id,)
-                        )
+                        await cur.execute("SELECT set_tenant_context(%s);", (tenant_id,))
                         try:
                             await transition_trip(
                                 tenant_id=tenant_id,
@@ -105,9 +101,7 @@ async def db_archive_expired_trips(
     cutoff = datetime.now(UTC) - timedelta(days=active_years * 365)
     archived_count = 0
     for trip in _in_memory_db["trips"].values():
-        if trip.get("status") in ("COMPLETED", "PARTIAL") and not trip.get(
-            "deleted_at"
-        ):
+        if trip.get("status") in ("COMPLETED", "PARTIAL") and not trip.get("deleted_at"):
             upd = trip.get("updated_at") or trip.get("created_at")
             if upd and str(upd) < cutoff.isoformat():
                 if not dry_run:

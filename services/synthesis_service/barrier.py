@@ -86,9 +86,7 @@ class BarrierStateMachine:
     @staticmethod
     def _deadline_member(correlation_id: str, tenant_id: str) -> str:
         if not isinstance(tenant_id, str) or not tenant_id.strip():
-            raise ValueError(
-                "Barrier deadline operations require a non-empty tenant_id"
-            )
+            raise ValueError("Barrier deadline operations require a non-empty tenant_id")
         return f"{tenant_id.strip()}:{correlation_id}"
 
     async def init_barrier(
@@ -175,9 +173,7 @@ class BarrierStateMachine:
         if provider_metadata:
             import json
 
-            mapping[f"{domain}_metadata"] = json.dumps(
-                provider_metadata, separators=(",", ":")
-            )
+            mapping[f"{domain}_metadata"] = json.dumps(provider_metadata, separators=(",", ":"))
         await self.redis.hset(barrier_key, mapping=mapping)
         await self.redis.expire(barrier_key, 3600)
 
@@ -207,9 +203,7 @@ class BarrierStateMachine:
         )
         return bool(res == 1)
 
-    async def get_barrier_data(
-        self, correlation_id: str, tenant_id: str
-    ) -> dict[str, str]:
+    async def get_barrier_data(self, correlation_id: str, tenant_id: str) -> dict[str, str]:
         """Returns full barrier state data."""
         if not self.redis:
             return {}
@@ -225,9 +219,7 @@ class BarrierStateMachine:
         if not self.redis:
             return []
         now = time.time()
-        expired_members = await self.redis.zrangebyscore(
-            self.deadline_zset, min=0, max=now
-        )
+        expired_members = await self.redis.zrangebyscore(self.deadline_zset, min=0, max=now)
         ready_for_synthesis: list[tuple[str, str]] = []
         for member in expired_members:
             if ":" not in member:
@@ -257,29 +249,21 @@ class BarrierStateMachine:
                 continue
             req_doms_raw = data.get("requested_domains")
             if req_doms_raw:
-                domains_to_check = [
-                    d.strip() for d in req_doms_raw.split(",") if d.strip()
-                ]
+                domains_to_check = [d.strip() for d in req_doms_raw.split(",") if d.strip()]
             else:
                 domains_to_check = ["flight", "hotel", "weather"]
             updates = {}
             for dom in domains_to_check:
                 field = f"{dom}_results"
                 if field not in data:
-                    updates[field] = (
-                        f"{dom.capitalize()} data unavailable (deadline timeout)."
-                    )
+                    updates[field] = f"{dom.capitalize()} data unavailable (deadline timeout)."
                     updates[f"{dom}_degraded"] = "true"
                     updates[f"{dom}_source"] = "timeout_fallback"
             if updates:
                 await self.redis.hset(barrier_key, mapping=updates)
-            claimed = await self.try_claim_synthesis(
-                cid, force_partial=True, tenant_id=tenant_id
-            )
+            claimed = await self.try_claim_synthesis(cid, force_partial=True, tenant_id=tenant_id)
             if claimed:
-                logger.warning(
-                    f"Janitor triggered partial synthesis for timed-out trip '{cid}'"
-                )
+                logger.warning(f"Janitor triggered partial synthesis for timed-out trip '{cid}'")
                 ready_for_synthesis.append((tenant_id, cid))
         return ready_for_synthesis
 
@@ -289,9 +273,7 @@ class BarrierStateMachine:
             return
         barrier_key = self._barrier_key(correlation_id, tenant_id)
         await self.redis.hset(barrier_key, "status", "DONE")
-        await self.redis.zrem(
-            self.deadline_zset, self._deadline_member(correlation_id, tenant_id)
-        )
+        await self.redis.zrem(self.deadline_zset, self._deadline_member(correlation_id, tenant_id))
         await self.redis.expire(barrier_key, 86400)
 
     async def cancel_barrier(
@@ -299,9 +281,7 @@ class BarrierStateMachine:
     ) -> str:
         return await self.cancel(correlation_id, tenant_id, reason)
 
-    async def cancel(
-        self, correlation_id: str, tenant_id: str, reason: str | None = None
-    ) -> str:
+    async def cancel(self, correlation_id: str, tenant_id: str, reason: str | None = None) -> str:
         """Atomically cancels barrier state via Lua script."""
         if not self.redis:
             return "CANCELLED"

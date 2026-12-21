@@ -53,18 +53,14 @@ class Trip(BaseModel):
         None, description="Active execution fence correlation ID"
     )
     user_query: str = Field(default="", description="Initial user planning query")
-    status: TripStatus = Field(
-        default="DRAFT", description="Authoritative Phase 4 lifecycle state"
-    )
+    status: TripStatus = Field(default="DRAFT", description="Authoritative Phase 4 lifecycle state")
     title: str | None = Field(None, description="Trip title")
     destination: str | None = Field(None, description="Primary destination")
     departure_city: str | None = Field(None, description="Departure origin city")
     start_date: date | str | None = None
     end_date: date | str | None = None
     currency: str = Field(default="USD", description="Base currency code")
-    metadata: dict[str, Any] = Field(
-        default_factory=dict, description="Metadata dictionary"
-    )
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Metadata dictionary")
     planning_attempt_count: int = Field(
         default=0, ge=0, description="Total planning execution attempts"
     )
@@ -78,9 +74,7 @@ class Trip(BaseModel):
     deleted_by: str | None = None
     last_error_code: str | None = None
     last_error_message: str | None = None
-    lock_version: int = Field(
-        default=0, ge=0, description="Optimistic concurrency lock version"
-    )
+    lock_version: int = Field(default=0, ge=0, description="Optimistic concurrency lock version")
     updated_by: str | None = None
     created_at: datetime | str | None = None
     updated_at: datetime | str | None = None
@@ -169,9 +163,7 @@ class ItineraryItem(BaseModel):
     sort_order: int = Field(default=1, ge=1, description="Sort order within day")
     title: str = Field(..., max_length=255)
     description: str | None = None
-    category: Literal["flight", "hotel", "activity", "transit", "meal"] = Field(
-        default="activity"
-    )
+    category: Literal["flight", "hotel", "activity", "transit", "meal"] = Field(default="activity")
     start_time: datetime | str | None = None
     end_time: datetime | str | None = None
     location_name: str | None = Field(default=None, max_length=255)
@@ -267,9 +259,7 @@ class ProviderProvenance(BaseModel):
     provenance_id: str = Field(..., description="Unique provenance record identifier")
     trip_id: str = Field(..., description="Foreign key referencing trips")
     tenant_id: str = Field(default="default", description="Tenant isolation key")
-    provider_name: str = Field(
-        ..., max_length=64, description="Provider name e.g. aviationstack"
-    )
+    provider_name: str = Field(..., max_length=64, description="Provider name e.g. aviationstack")
     domain: Literal["flight", "hotel", "weather"]
     fetch_status: Literal["live", "cached", "fallback", "error"] = Field(default="live")
     latency_ms: float | None = Field(None, ge=0.0)

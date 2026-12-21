@@ -42,12 +42,8 @@ async def replay_dlq(
     if not tenant_id or not tenant_id.strip():
         raise ValueError("A non-empty tenant_id is required for DLQ replay")
     if limit < 1 or limit > 1000 or max_replays < 1 or max_replays > 10:
-        raise ValueError(
-            "DLQ replay bounds must be limit 1..1000 and max_replays 1..10"
-        )
-    r = aioredis.from_url(
-        REDIS_URL, password=REDIS_PASSWORD or None, decode_responses=True
-    )
+        raise ValueError("DLQ replay bounds must be limit 1..1000 and max_replays 1..10")
+    r = aioredis.from_url(REDIS_URL, password=REDIS_PASSWORD or None, decode_responses=True)
     try:
         await r.ping()
     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
@@ -71,18 +67,14 @@ async def replay_dlq(
             continue
         try:
             event_dict = (
-                json.loads(raw_event_data)
-                if isinstance(raw_event_data, str)
-                else raw_event_data
+                json.loads(raw_event_data) if isinstance(raw_event_data, str) else raw_event_data
             )
             # Extract replay count
             curr_replay_count = 0
             if isinstance(event_dict, dict):
                 prior_data = event_dict.get("data", {})
                 replay_meta = (
-                    prior_data.get("_dlq_replay", {})
-                    if isinstance(prior_data, dict)
-                    else {}
+                    prior_data.get("_dlq_replay", {}) if isinstance(prior_data, dict) else {}
                 )
                 curr_replay_count = int(
                     replay_meta.get("replay_count", event_dict.get("replay_count", 0))
@@ -112,21 +104,13 @@ async def replay_dlq(
                     await r.xdel(DLQ_STREAM, msg_id)
                 continue
             # Extract and validate immutable event identity before considering replay.
-            msg_data = (
-                event_dict.get("data", {}) if isinstance(event_dict, dict) else {}
-            )
-            msg_cid = (
-                event_dict.get("subject") if isinstance(event_dict, dict) else None
-            )
+            msg_data = event_dict.get("data", {}) if isinstance(event_dict, dict) else {}
+            msg_cid = event_dict.get("subject") if isinstance(event_dict, dict) else None
             msg_cid = msg_cid or (
                 msg_data.get("correlation_id") if isinstance(msg_data, dict) else None
             )
-            event_tenant = (
-                msg_data.get("tenant_id") if isinstance(msg_data, dict) else None
-            )
-            event_trip_id = (
-                msg_data.get("trip_id") if isinstance(msg_data, dict) else None
-            )
+            event_tenant = msg_data.get("tenant_id") if isinstance(msg_data, dict) else None
+            event_trip_id = msg_data.get("trip_id") if isinstance(msg_data, dict) else None
             if not event_tenant or str(event_tenant) != tenant_id:
                 logger.warning(
                     "Skipping DLQ message %s: tenant identity missing or mismatched",
@@ -146,20 +130,15 @@ async def replay_dlq(
                 )
                 continue
             if eligibility_check:
-                trip = await get_trip_by_id(
-                    str(event_trip_id), tenant_id=tenant_id, replica=False
-                )
+                trip = await get_trip_by_id(str(event_trip_id), tenant_id=tenant_id, replica=False)
                 if not trip or trip.get("deleted_at") is not None:
-                    logger.warning(
-                        "Skipping DLQ message %s: trip is missing or deleted", msg_id
-                    )
+                    logger.warning("Skipping DLQ message %s: trip is missing or deleted", msg_id)
                     continue
-                if trip.get("active_correlation_id") != msg_cid or trip.get(
-                    "status"
-                ) not in ("PLANNING", "EDITING"):
-                    logger.warning(
-                        "Skipping DLQ message %s: workflow is no longer active", msg_id
-                    )
+                if trip.get("active_correlation_id") != msg_cid or trip.get("status") not in (
+                    "PLANNING",
+                    "EDITING",
+                ):
+                    logger.warning("Skipping DLQ message %s: workflow is no longer active", msg_id)
                     continue
                 attempt = await db_get_workflow_attempt(tenant_id, msg_cid)
                 if (
@@ -195,9 +174,7 @@ async def replay_dlq(
             ce = (
                 CloudEvent[Any](**event_dict)
                 if isinstance(event_dict, dict) and "specversion" in event_dict
-                else CloudEvent[Any](
-                    data=event_dict, source="/services/dlq-replay", type="custom"
-                )
+                else CloudEvent[Any](data=event_dict, source="/services/dlq-replay", type="custom")
             )
             # Record persistent audit event in PostgreSQL
             if msg_cid:
@@ -243,9 +220,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="TravelBrain AI Dead Letter Queue (DLQ) Replay Utility"
     )
-    parser.add_argument(
-        "--limit", type=int, default=100, help="Max messages to scan from DLQ"
-    )
+    parser.add_argument("--limit", type=int, default=100, help="Max messages to scan from DLQ")
     parser.add_argument(
         "--dry-run",
         action="store_true",

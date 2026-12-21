@@ -45,9 +45,7 @@ class TestDlqReplay(unittest.TestCase):
     def test_dlq_filter_by_tenant(self):
         """Verify DLQ replay filters messages by tenant_id."""
         filtered = filter_dlq_messages(self.dlq_messages, tenant_id="t1")
-        self.assertEqual(
-            len(filtered), 1
-        )  # dlq_1 only because dlq_2 exceeded max_retries
+        self.assertEqual(len(filtered), 1)  # dlq_1 only because dlq_2 exceeded max_retries
         self.assertEqual(filtered[0]["dlq_id"], "dlq_1")
 
     def test_dlq_max_retry_threshold_exceeded(self):

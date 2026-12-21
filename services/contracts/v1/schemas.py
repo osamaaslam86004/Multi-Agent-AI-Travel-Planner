@@ -8,9 +8,7 @@ from pydantic import BaseModel, Field
 
 
 class TripPlanRequestV1(BaseModel):
-    message: str = Field(
-        default="", max_length=2000, description="User query for trip planning"
-    )
+    message: str = Field(default="", max_length=2000, description="User query for trip planning")
 
 
 class TripResponseV1(BaseModel):

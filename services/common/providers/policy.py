@@ -67,9 +67,7 @@ class ProviderPolicyManager:
         policy = self.get_policy(tenant_id)
         if policy.disallowed_providers and provider_id in policy.disallowed_providers:
             return False
-        return not (
-            policy.allowed_providers and provider_id not in policy.allowed_providers
-        )
+        return not (policy.allowed_providers and provider_id not in policy.allowed_providers)
 
 
 global_policy_manager = ProviderPolicyManager()

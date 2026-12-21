@@ -33,9 +33,7 @@ logger = logging.getLogger("travelbrain.requirements_adapters")
 class RequirementsProviderAdapter(BaseProviderAdapter):
     """Base Adapter for Requirements & Destination Safety Providers."""
 
-    def __init__(
-        self, provider_id: str, provider_name: str, authority: SourceAuthority
-    ):
+    def __init__(self, provider_id: str, provider_name: str, authority: SourceAuthority):
         self._provider_id = provider_id
         self._provider_name = provider_name
         self._authority = authority
@@ -78,9 +76,7 @@ class OriznVisaMCPAdapter(RequirementsProviderAdapter):
     """Adapter for Orizn Visa MCP Server (39,585 passport-destination pairs)."""
 
     def __init__(self) -> None:
-        super().__init__(
-            "orizn_visa_mcp", "Orizn Visa MCP", SourceAuthority.COMMERCIAL_API
-        )
+        super().__init__("orizn_visa_mcp", "Orizn Visa MCP", SourceAuthority.COMMERCIAL_API)
 
     def get_capabilities(self) -> dict[str, CapabilityMetadata]:
         return {
@@ -163,9 +159,7 @@ class DepartiMCPAdapter(RequirementsProviderAdapter):
     """Adapter for Departi MCP Server (406 origins / 42 EU destinations / 90/180-day calculator)."""
 
     def __init__(self) -> None:
-        super().__init__(
-            "departi_mcp", "Departi Compliance MCP", SourceAuthority.COMMERCIAL_API
-        )
+        super().__init__("departi_mcp", "Departi Compliance MCP", SourceAuthority.COMMERCIAL_API)
 
     def get_capabilities(self) -> dict[str, CapabilityMetadata]:
         return {
@@ -223,9 +217,7 @@ class SabreVisaMCPAdapter(RequirementsProviderAdapter):
     """Adapter for Sabre Enterprise GDS Visa & Compliance MCP Server."""
 
     def __init__(self) -> None:
-        super().__init__(
-            "sabre_visa_mcp", "Sabre Enterprise Visa MCP", SourceAuthority.OFFICIAL
-        )
+        super().__init__("sabre_visa_mcp", "Sabre Enterprise Visa MCP", SourceAuthority.OFFICIAL)
 
     def get_capabilities(self) -> dict[str, CapabilityMetadata]:
         return {
@@ -282,9 +274,7 @@ class TravelAdvisoryMCPAdapter(RequirementsProviderAdapter):
     """Adapter for Travel Advisory MCP Server (US State Department & CDC aggregated advisories)."""
 
     def __init__(self) -> None:
-        super().__init__(
-            "travel_advisory_mcp", "Travel Advisory MCP", SourceAuthority.OFFICIAL
-        )
+        super().__init__("travel_advisory_mcp", "Travel Advisory MCP", SourceAuthority.OFFICIAL)
 
     def get_capabilities(self) -> dict[str, CapabilityMetadata]:
         return {
@@ -523,9 +513,7 @@ def register_requirements_adapters() -> None:
     global_provider_registry.register(SabreVisaMCPAdapter(), allow_override=True)
     global_provider_registry.register(TravelAdvisoryMCPAdapter(), allow_override=True)
     global_provider_registry.register(OfficialGovWebMCPAdapter(), allow_override=True)
-    global_provider_registry.register(
-        WebResearchFallbackMCPAdapter(), allow_override=True
-    )
+    global_provider_registry.register(WebResearchFallbackMCPAdapter(), allow_override=True)
     logger.info(
         "Registered all 6 Requirements & Destination Safety adapters with global_provider_registry"
     )

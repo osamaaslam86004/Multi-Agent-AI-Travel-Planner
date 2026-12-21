@@ -46,9 +46,7 @@ async def readiness() -> Any:
 
 
 @app.post("/api/v1/requirements/search", response_model=RequirementsResearchPayload)
-async def search_requirements(
-    request: RequirementsSearchRequest, user: CurrentUser
-) -> Any:
+async def search_requirements(request: RequirementsSearchRequest, user: CurrentUser) -> Any:
     """Authenticated REST request for travel requirements and safety advisories (Step 21)."""
     tenant_id = getattr(user, "tenant_id", "default")
     return await provider.search_requirements(request=request, tenant_id=tenant_id)

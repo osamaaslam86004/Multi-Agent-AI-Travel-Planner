@@ -85,9 +85,7 @@ async def handle_synthesis_completed(event: CloudEvent[Any]) -> None:
     data = event.data if isinstance(event.data, dict) else event.data.model_dump()
     cid = data.get("correlation_id") or event.subject
     if not cid:
-        logger.warning(
-            "Synthesis completed event missing correlation_id/subject; dropping."
-        )
+        logger.warning("Synthesis completed event missing correlation_id/subject; dropping.")
         return
     user_id = data.get("user_id", "guest")
     raw_tenant = data.get("tenant_id")
@@ -107,9 +105,7 @@ async def handle_synthesis_completed(event: CloudEvent[Any]) -> None:
         return
     # Section 6.6: Persistence fencing check
     if await db_is_workflow_cancelled(tenant_id, cid):
-        logger.warning(
-            f"Workflow '{cid}' is cancelled; ignoring stale synthesis completion."
-        )
+        logger.warning(f"Workflow '{cid}' is cancelled; ignoring stale synthesis completion.")
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return

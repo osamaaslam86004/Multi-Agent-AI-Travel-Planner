@@ -82,16 +82,12 @@ class UserLifecycleService:
         iss_val = issuer or auth_provider
         existing_fed = None
         if provider_sub:
-            existing_fed = await db_get_federated_identity(
-                auth_provider, iss_val, provider_sub
-            )
+            existing_fed = await db_get_federated_identity(auth_provider, iss_val, provider_sub)
         existing_user_dict = None
         if existing_fed:
             existing_user_dict = await db_get_user_by_id(existing_fed["user_id"])
         if not existing_user_dict:
-            existing_user_dict = await db_get_user_by_email(
-                email_clean, tenant_id=tenant_id
-            )
+            existing_user_dict = await db_get_user_by_email(email_clean, tenant_id=tenant_id)
         if existing_user_dict:
             user_id = existing_user_dict["user_id"]
             linked_rows = await db_get_user_linked_providers(user_id)
@@ -163,9 +159,7 @@ class UserLifecycleService:
         _in_memory_profiles[user_id] = profile
         return profile
 
-    async def get_profile(
-        self, user_id: str, tenant_id: str | None = None
-    ) -> UserProfile | None:
+    async def get_profile(self, user_id: str, tenant_id: str | None = None) -> UserProfile | None:
         user_dict = await db_get_user_by_id(user_id, tenant_id=tenant_id)
         if user_dict:
             linked_rows = await db_get_user_linked_providers(user_id)
@@ -193,12 +187,8 @@ class UserLifecycleService:
                 email_verified=user_dict.get("email_verified", False),
                 mfa_enabled=user_dict.get("mfa_enabled", False),
                 linked_providers=linked_infos,
-                created_at=str(
-                    user_dict.get("created_at") or datetime.now(UTC).isoformat()
-                ),
-                updated_at=str(
-                    user_dict.get("updated_at") or datetime.now(UTC).isoformat()
-                ),
+                created_at=str(user_dict.get("created_at") or datetime.now(UTC).isoformat()),
+                updated_at=str(user_dict.get("updated_at") or datetime.now(UTC).isoformat()),
             )
         return _in_memory_profiles.get(user_id)
 
@@ -246,9 +236,7 @@ class UserLifecycleService:
             await self.logout_all_devices(user_id)
         if new_status == AccountStatus.PENDING_DELETION:
             now = datetime.now(UTC)
-            profile.deletion_requested_at = (
-                profile.deletion_requested_at or now.isoformat()
-            )
+            profile.deletion_requested_at = profile.deletion_requested_at or now.isoformat()
             profile.deletion_scheduled_at = (
                 profile.deletion_scheduled_at or (now + timedelta(days=30)).isoformat()
             )
@@ -271,9 +259,7 @@ class UserLifecycleService:
             AccountStatus.PENDING_DELETION,
         ):
             await self.logout_all_devices(user_id)
-        logger.info(
-            f"User '{user_id}' status changed to '{new_status.value}': {reason}"
-        )
+        logger.info(f"User '{user_id}' status changed to '{new_status.value}': {reason}")
         return profile
 
     async def schedule_account_deletion(
@@ -297,14 +283,10 @@ class UserLifecycleService:
         await db_upsert_user_profile(profile.model_dump())
         await self.logout_all_devices(user_id)
         _in_memory_profiles[user_id] = profile
-        logger.info(
-            f"Scheduled soft-deletion for user '{user_id}' at {sched.isoformat()}"
-        )
+        logger.info(f"Scheduled soft-deletion for user '{user_id}' at {sched.isoformat()}")
         return profile, cancellation_token
 
-    async def create_deletion_cancellation_token(
-        self, user_id: str, expires_at: str
-    ) -> str:
+    async def create_deletion_cancellation_token(self, user_id: str, expires_at: str) -> str:
         from services.common.db import db_save_cancellation_token
 
         cancel_token = secrets.token_urlsafe(32)
@@ -325,9 +307,7 @@ class UserLifecycleService:
 
             c_rec = await db_get_cancellation_token(c_hash)
             if not c_rec:
-                raise ValueError(
-                    "Invalid or expired account deletion cancellation token"
-                )
+                raise ValueError("Invalid or expired account deletion cancellation token")
             exp = c_rec.get("expires_at")
             if exp and datetime.fromisoformat(str(exp)) < datetime.now(UTC):
                 await db_delete_cancellation_token(c_hash)
@@ -335,9 +315,7 @@ class UserLifecycleService:
             target_uid = c_rec["user_id"]
             await db_delete_cancellation_token(c_hash)
         if not target_uid:
-            raise ValueError(
-                "User ID or cancellation token required to cancel deletion"
-            )
+            raise ValueError("User ID or cancellation token required to cancel deletion")
         profile = await self.get_profile(target_uid)
         if not profile:
             raise ValueError(f"User profile '{target_uid}' not found")
@@ -358,9 +336,7 @@ class UserLifecycleService:
         from services.common.db import db_purge_hard_deleted_accounts
 
         cleaned_count = await db_purge_hard_deleted_accounts()
-        logger.info(
-            f"Scavenged and anonymized {cleaned_count} expired deleted accounts."
-        )
+        logger.info(f"Scavenged and anonymized {cleaned_count} expired deleted accounts.")
         for uid, p in list(_in_memory_profiles.items()):
             if p.status == AccountStatus.PENDING_DELETION and (
                 not p.deletion_scheduled_at or p.deletion_scheduled_at <= now_iso
@@ -412,9 +388,7 @@ class UserLifecycleService:
         profile = await self.get_profile(user_id)
         if not profile:
             raise ValueError(f"User profile '{user_id}' not found")
-        provider_links = [
-            lp for lp in profile.linked_providers if lp.provider != provider
-        ]
+        provider_links = [lp for lp in profile.linked_providers if lp.provider != provider]
         password_hash = await db_get_user_password(user_id)
         if not provider_links and not password_hash:
             raise ValueError("Cannot unlink the user's only authentication method.")
@@ -441,9 +415,7 @@ class UserLifecycleService:
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
         expires_at = (datetime.now(UTC) + timedelta(days=expires_in_days)).isoformat()
         # Save token_hash to DB
-        await db_save_invitation(
-            token_hash, email, org_id, role, created_by, expires_at
-        )
+        await db_save_invitation(token_hash, email, org_id, role, created_by, expires_at)
         # Optionally send invitation email if mailer configured
         try:
             from services.common.mailer import send_invitation_email
@@ -514,9 +486,7 @@ class UserLifecycleService:
 
         role_def = ROLES_CATALOG.get(role)
         if not role_def or role_def.scope != "organization":
-            raise ValueError(
-                f"Invalid or unauthorized organization role '{role}' in invitation"
-            )
+            raise ValueError(f"Invalid or unauthorized organization role '{role}' in invitation")
         profile.updated_at = datetime.now(UTC).isoformat()
         await db_upsert_user_profile(profile.model_dump())
         await db_add_org_membership(profile.user_id, org_id, role)
@@ -553,9 +523,7 @@ class UserLifecycleService:
         _in_memory_login_history[user_id] = _in_memory_login_history[user_id][:50]
         return entry
 
-    async def get_login_history(
-        self, user_id: str, limit: int = 20
-    ) -> list[LoginHistoryEntry]:
+    async def get_login_history(self, user_id: str, limit: int = 20) -> list[LoginHistoryEntry]:
         rows = await db_get_login_history(user_id, limit=limit)
         if rows:
             return [LoginHistoryEntry(**row) for row in rows]
@@ -591,9 +559,7 @@ class UserLifecycleService:
         import hashlib
 
         sid_digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
-        await r.setex(
-            f"tenant:{tenant_id}:auth:revoked:sid:{sid_digest}", 86400, "true"
-        )
+        await r.setex(f"tenant:{tenant_id}:auth:revoked:sid:{sid_digest}", 86400, "true")
         await r.delete(f"tenant:{tenant_id}:auth:session:{session_id}")
         await r.srem(f"tenant:{tenant_id}:auth:user_sessions:{user_id}", session_id)
         return True
@@ -614,9 +580,7 @@ class UserLifecycleService:
         for sid in session_ids:
             await r.delete(f"tenant:{tenant_id}:auth:session:{sid}")
         await r.delete(index_key)
-        logger.info(
-            "User '%s' logged out from all %s devices.", user_id, len(session_ids)
-        )
+        logger.info("User '%s' logged out from all %s devices.", user_id, len(session_ids))
         return len(session_ids)
 
 

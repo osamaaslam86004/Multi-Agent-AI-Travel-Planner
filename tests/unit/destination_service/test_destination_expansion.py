@@ -33,9 +33,7 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
 
     def test_destination_contract_models(self):
         """Verify typed destination domain contract models (Step 15)."""
-        req = DestinationSearchRequest(
-            destination="Kyoto", categories=["historical", "temple"]
-        )
+        req = DestinationSearchRequest(destination="Kyoto", categories=["historical", "temple"])
         self.assertEqual(req.destination, "Kyoto")
         self.assertTrue(req.include_events)
         overview = DestinationOverview(
@@ -176,9 +174,7 @@ class TestDestinationExpansion(unittest.IsolatedAsyncioTestCase):
     async def test_destination_provider_facade(self):
         """Verify DestinationProvider facade research execution with fallback (Step 15 & 16)."""
         provider = DestinationProvider()
-        res = await provider.research_destination(
-            destination="Rome", tenant_id="test_tenant"
-        )
+        res = await provider.research_destination(destination="Rome", tenant_id="test_tenant")
         self.assertIsNotNone(res)
         self.assertEqual(res.domain, "destination")
         self.assertTrue(res.is_estimate)

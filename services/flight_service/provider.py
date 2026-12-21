@@ -70,9 +70,7 @@ class FlightProvider:
         except Exception as exc:  # noqa: BLE001
             logger.debug("Settings aviationstack_api_key not found: %s", exc)
         return (
-            os.getenv("AVIATION_STACK_API_KEY")
-            or os.getenv("AVIATIONSTACK_API_KEY")
-            or ""
+            os.getenv("AVIATION_STACK_API_KEY") or os.getenv("AVIATIONSTACK_API_KEY") or ""
         ).strip()
 
     def _resolve_mcp_command(self) -> str:
@@ -169,9 +167,7 @@ class FlightProvider:
         tenant_id: str = "default",
         context: ProviderContext | None = None,
     ) -> ProviderResult:
-        cache_key = self._cache_key(
-            departure_city, destination or query, dates, pax, tenant_id
-        )
+        cache_key = self._cache_key(departure_city, destination or query, dates, pax, tenant_id)
         redis = None
         try:
             redis = await self.get_redis()
@@ -220,9 +216,7 @@ class FlightProvider:
                         res.status = "STALE" if res.is_stale else "CACHED"
                         return res
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Flight cache re-read failed (%s): %s", cache_key, exc
-                    )
+                    logger.warning("Flight cache re-read failed (%s): %s", cache_key, exc)
             provider_context = context or ProviderContext(tenant_id=tenant_id)
             timeout = self._resolve_timeout()
             from services.flight_service.adapters.aviationstack_mcp import (
@@ -240,9 +234,7 @@ class FlightProvider:
                 fallback_func=self._fallback_flights,
                 deadline_config=ProviderDeadlineConfig(
                     overall_timeout_seconds=timeout,
-                    agent_deadline_seconds=max(
-                        timeout, provider_context.deadline_seconds
-                    ),
+                    agent_deadline_seconds=max(timeout, provider_context.deadline_seconds),
                 ),
                 query=query,
                 departure_city=departure_city,
@@ -257,9 +249,7 @@ class FlightProvider:
                 tenant_id=tenant_id,
             )
             ranked_offers, diag = rank_and_filter_flights(offers)
-            risk_assessments = [
-                assess_connection_risk(off).model_dump() for off in ranked_offers
-            ]
+            risk_assessments = [assess_connection_risk(off).model_dump() for off in ranked_offers]
             if results.structured_data is None:
                 results.structured_data = {}
             results.structured_data["normalized_offers"] = [
@@ -332,11 +322,7 @@ class FlightProvider:
             tools = await client.get_tools()
             if not tools:
                 raise RuntimeError("No tools discovered from AviationStack MCP")
-            matching = [
-                t
-                for t in tools
-                if getattr(t, "name", "").lower() in APPROVED_FLIGHT_TOOLS
-            ]
+            matching = [t for t in tools if getattr(t, "name", "").lower() in APPROVED_FLIGHT_TOOLS]
             if not matching:
                 raise RuntimeError("No approved flight tool found in allowlist")
             tool = matching[0]

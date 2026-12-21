@@ -55,17 +55,11 @@ class EnterpriseIdentityService:
             try:
                 return Fernet(configured.encode())
             except Exception as exc:
-                raise RuntimeError(
-                    "IDENTITY_ENCRYPTION_KEY must be a valid Fernet key"
-                ) from exc
+                raise RuntimeError("IDENTITY_ENCRYPTION_KEY must be a valid Fernet key") from exc
         if settings.app.environment.lower() in ("production", "staging"):
-            raise RuntimeError(
-                "IDENTITY_ENCRYPTION_KEY is required in production/staging"
-            )
+            raise RuntimeError("IDENTITY_ENCRYPTION_KEY is required in production/staging")
         master = settings.auth.jwt_secret_key.encode("utf-8")
-        key = base64.urlsafe_b64encode(
-            hashlib.sha256(master + b"|identity-secrets").digest()
-        )
+        key = base64.urlsafe_b64encode(hashlib.sha256(master + b"|identity-secrets").digest())
         return Fernet(key)
 
     def _encrypt_client_secret(self, value: str | None) -> str | None:
@@ -89,9 +83,7 @@ class EnterpriseIdentityService:
         cfg["client_secret"] = self._decrypt_client_secret(cfg.get("client_secret"))
         return cfg
 
-    async def discover_sso_by_domain(
-        self, email: str
-    ) -> OrgSSODiscoveryResponse | None:
+    async def discover_sso_by_domain(self, email: str) -> OrgSSODiscoveryResponse | None:
         domain = email.split("@")[-1].lower().strip() if "@" in email else ""
         if not domain:
             return None
@@ -116,9 +108,7 @@ class EnterpriseIdentityService:
             try:
                 output.append(IdPConfigResponse(**item))
             except (ValueError, TypeError, KeyError):
-                logger.warning(
-                    "Skipping invalid IdP config record for org %s", item.get("org_id")
-                )
+                logger.warning("Skipping invalid IdP config record for org %s", item.get("org_id"))
         if not output:
             output = list(_in_memory_idp_configs.values())
         return output
@@ -159,17 +149,13 @@ class EnterpriseIdentityService:
             group_role_mappings=req.group_role_mappings,
         )
         stored = req.model_dump()
-        stored["client_secret"] = self._encrypt_client_secret(
-            stored.get("client_secret")
-        )
+        stored["client_secret"] = self._encrypt_client_secret(stored.get("client_secret"))
         await db_save_idp_config(stored)
         _in_memory_idp_configs[req.org_id] = cfg
         logger.info(f"Updated IdP config for org '{req.org_id}'")
         return cfg
 
-    async def map_idp_groups_to_roles(
-        self, org_id: str, idp_groups: list[str]
-    ) -> list[str]:
+    async def map_idp_groups_to_roles(self, org_id: str, idp_groups: list[str]) -> list[str]:
         config = await self.get_idp_config(org_id)
         if not config or not config.group_role_mappings:
             return ["member"]
@@ -185,9 +171,7 @@ class EnterpriseIdentityService:
                 }:
                     assigned_roles.add(role)
                 else:
-                    logger.warning(
-                        "Ignoring invalid IdP role mapping for group %s", grp
-                    )
+                    logger.warning("Ignoring invalid IdP role mapping for group %s", grp)
         return list(assigned_roles) if assigned_roles else ["member"]
 
 
@@ -199,11 +183,7 @@ def _get_nested_attr(obj: Any, path: str) -> Any:
         attr_name = path[: path.index("[")]
         sub_filter = path[path.index("[") + 1 : path.index("]")]
         rest = path[path.index("]") + 1 :].lstrip(".")
-        items = (
-            obj.get(attr_name, [])
-            if isinstance(obj, dict)
-            else getattr(obj, attr_name, [])
-        )
+        items = obj.get(attr_name, []) if isinstance(obj, dict) else getattr(obj, attr_name, [])
         if isinstance(items, list):
             matched = [
                 item
@@ -319,9 +299,7 @@ def apply_scim_patch(
                             item.update(val)
             elif op_type == "remove":
                 updated[attr_name] = [
-                    item
-                    for item in list_items
-                    if not evaluate_scim_filter(item, sub_filter)
+                    item for item in list_items if not evaluate_scim_filter(item, sub_filter)
                 ]
         else:
             parts = path.split(".")
@@ -372,9 +350,7 @@ class SCIM2Service:
             ]
         if filter_query:
             user_objects = [
-                u
-                for u in user_objects
-                if evaluate_scim_filter(u.model_dump(), filter_query)
+                u for u in user_objects if evaluate_scim_filter(u.model_dump(), filter_query)
             ]
         if sort_by:
             rev = sort_order.lower() == "descending"
@@ -413,9 +389,7 @@ class SCIM2Service:
             version=ver,
         )
         if "@" not in user_data.userName:
-            raise ValueError(
-                "SCIM userName must be an email address for account synchronization"
-            )
+            raise ValueError("SCIM userName must be an email address for account synchronization")
         await db_save_scim_user(user_data.model_dump(), org_id=org_id)
         _in_memory_scim_users[f"{org_id or 'default'}:{user_id}"] = user_data
         from services.auth_service.models import AccountStatus
@@ -430,21 +404,15 @@ class SCIM2Service:
             raise ValueError("SCIM user already belongs to another organization")
         profile.org_id = org_id
         profile.display_name = user_data.displayName or profile.display_name
-        profile.status = (
-            AccountStatus.ACTIVE if user_data.active else AccountStatus.DEACTIVATED
-        )
+        profile.status = AccountStatus.ACTIVE if user_data.active else AccountStatus.DEACTIVATED
         profile.updated_at = datetime.now(UTC).isoformat()
         await db_upsert_user_profile(profile.model_dump())
         if not user_data.active:
             await lifecycle_service.logout_all_devices(profile.user_id)
-        logger.info(
-            f"SCIM Provisioned User '{user_data.userName}' ({user_id}) for org '{org_id}'"
-        )
+        logger.info(f"SCIM Provisioned User '{user_data.userName}' ({user_id}) for org '{org_id}'")
         return user_data
 
-    async def get_user(
-        self, user_id: str, org_id: str | None = None
-    ) -> SCIMUserSchema | None:
+    async def get_user(self, user_id: str, org_id: str | None = None) -> SCIMUserSchema | None:
         u_dict = await db_get_scim_user(user_id, org_id=org_id)
         if u_dict:
             u = SCIMUserSchema(**u_dict)
@@ -483,9 +451,7 @@ class SCIM2Service:
         )
         await db_save_scim_user(user_data.model_dump(), org_id=org_id)
         _in_memory_scim_users[f"{org_id or 'default'}:{user_id}"] = user_data
-        await self._sync_internal_user_status(
-            user_data.userName, user_data.active, org_id
-        )
+        await self._sync_internal_user_status(user_data.userName, user_data.active, org_id)
         return user_data
 
     async def patch_user(
@@ -547,9 +513,7 @@ class SCIM2Service:
             return
         profile = await lifecycle_service.get_profile(profile_data["user_id"])
         if profile and (profile.org_id is None or profile.org_id == org_id):
-            profile.status = (
-                AccountStatus.ACTIVE if active else AccountStatus.DEACTIVATED
-            )
+            profile.status = AccountStatus.ACTIVE if active else AccountStatus.DEACTIVATED
             profile.updated_at = datetime.now(UTC).isoformat()
             await db_upsert_user_profile(profile.model_dump())
             if not active:
@@ -580,9 +544,7 @@ class SCIM2Service:
             ]
         if filter_query:
             grp_objects = [
-                g
-                for g in grp_objects
-                if evaluate_scim_filter(g.model_dump(), filter_query)
+                g for g in grp_objects if evaluate_scim_filter(g.model_dump(), filter_query)
             ]
         if sort_by:
             rev = sort_order.lower() == "descending"
@@ -678,9 +640,7 @@ class SCIM2Service:
         updated_group = SCIMGroupSchema(**patched_dict)
         return await self.update_group(group_id, updated_group, org_id=org_id)
 
-    async def get_group(
-        self, group_id: str, org_id: str | None = None
-    ) -> SCIMGroupSchema | None:
+    async def get_group(self, group_id: str, org_id: str | None = None) -> SCIMGroupSchema | None:
         g_dict = await db_get_scim_group(group_id, org_id=org_id)
         if g_dict:
             g = SCIMGroupSchema(**g_dict)
@@ -709,9 +669,7 @@ class SCIM2Service:
         _in_memory_scim_groups.pop(f"{org_id or 'default'}:{group_id}", None)
         return success
 
-    async def reconcile_group_roles(
-        self, group: SCIMGroupSchema, org_id: str | None
-    ) -> None:
+    async def reconcile_group_roles(self, group: SCIMGroupSchema, org_id: str | None) -> None:
         if not org_id:
             return
         config = await enterprise_service.get_idp_config(org_id)
@@ -735,9 +693,7 @@ class SCIM2Service:
         for member in group.members:
             scim_user = await self.get_user(member.value, org_id=org_id)
             if scim_user and scim_user.userName:
-                profile = await lifecycle_service.get_or_create_profile(
-                    scim_user.userName
-                )
+                profile = await lifecycle_service.get_or_create_profile(scim_user.userName)
                 if profile:
                     current_member_user_ids.add(profile.user_id)
                     await db_assign_role(

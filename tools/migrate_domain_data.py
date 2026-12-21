@@ -13,9 +13,7 @@ from typing import Any
 
 from services.common.db import close_db_pool, init_admin_pool
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("tools.migrate_domain_data")
 
 
@@ -37,7 +35,9 @@ async def backfill_tenant_ids(
             stats[table] = count
             logger.info(f"Table '{table}': {count} records require tenant_id backfill.")
             if not dry_run and count > 0:
-                update_sql = f"UPDATE {table} SET tenant_id = %s WHERE tenant_id IS NULL OR tenant_id = '';"
+                update_sql = (
+                    f"UPDATE {table} SET tenant_id = %s WHERE tenant_id IS NULL OR tenant_id = '';"
+                )
                 await cur.execute(update_sql, (default_tenant,))
                 logger.info(
                     f"Updated {count} records in '{table}' with tenant_id='{default_tenant}'."
@@ -71,11 +71,7 @@ def parse_itinerary_text(raw_text: str) -> list[dict[str, Any]]:
                 continue
             category = "activity"
             title_lower = clean_title.lower()
-            if (
-                "flight" in title_lower
-                or "fly" in title_lower
-                or "airport" in title_lower
-            ):
+            if "flight" in title_lower or "fly" in title_lower or "airport" in title_lower:
                 category = "flight"
             elif (
                 "hotel" in title_lower
@@ -111,18 +107,14 @@ def parse_itinerary_text(raw_text: str) -> list[dict[str, Any]]:
     return items
 
 
-async def transform_itineraries_to_structured_items(
-    pool: Any, dry_run: bool = False
-) -> int:
+async def transform_itineraries_to_structured_items(pool: Any, dry_run: bool = False) -> int:
     created_count = 0
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(
             "SELECT trip_id, tenant_id, itinerary, final_response FROM trips WHERE itinerary IS NOT NULL OR final_response IS NOT NULL;"
         )
         rows = await cur.fetchall()
-        logger.info(
-            f"Found {len(rows)} trips to evaluate for itinerary item transformation."
-        )
+        logger.info(f"Found {len(rows)} trips to evaluate for itinerary item transformation.")
         for row in rows:
             trip_id, tenant_id, itinerary_text, final_resp = (
                 row[0],
@@ -186,9 +178,7 @@ async def run_data_migration(default_tenant: str = "default", dry_run: bool = Fa
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="TravelBrain AI Domain Data Migration CLI"
-    )
+    parser = argparse.ArgumentParser(description="TravelBrain AI Domain Data Migration CLI")
     parser.add_argument(
         "--default-tenant",
         default="default",
@@ -200,9 +190,7 @@ def main():
         help="Perform a dry run without committing changes",
     )
     args = parser.parse_args()
-    asyncio.run(
-        run_data_migration(default_tenant=args.default_tenant, dry_run=args.dry_run)
-    )
+    asyncio.run(run_data_migration(default_tenant=args.default_tenant, dry_run=args.dry_run))
 
 
 if __name__ == "__main__":

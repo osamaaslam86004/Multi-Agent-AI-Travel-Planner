@@ -52,18 +52,14 @@ class TestRequirementsWorkerFencing(unittest.IsolatedAsyncioTestCase):
                 "db_is_workflow_current",
                 AsyncMock(return_value=True),
             ) as current,
-            patch.object(
-                requirements_worker, "db_update_domain_attempt_state", AsyncMock()
-            ),
+            patch.object(requirements_worker, "db_update_domain_attempt_state", AsyncMock()),
             patch.object(requirements_worker, "db_mark_event_processed", AsyncMock()),
             patch.object(
                 requirements_worker.provider,
                 "search_requirements",
                 AsyncMock(return_value=provider_result),
             ),
-            patch.object(
-                requirements_worker.event_bus, "publish", AsyncMock()
-            ) as publish,
+            patch.object(requirements_worker.event_bus, "publish", AsyncMock()) as publish,
         ):
             await requirements_worker.process_planning_event(event.id, event)
 
@@ -122,18 +118,14 @@ class TestRequirementsWorkerFencing(unittest.IsolatedAsyncioTestCase):
                 "db_is_workflow_current",
                 AsyncMock(return_value=True),
             ),
-            patch.object(
-                requirements_worker, "db_update_domain_attempt_state", AsyncMock()
-            ),
+            patch.object(requirements_worker, "db_update_domain_attempt_state", AsyncMock()),
             patch.object(requirements_worker, "db_mark_event_processed", AsyncMock()),
             patch.object(
                 requirements_worker.provider,
                 "search_requirements",
                 AsyncMock(return_value=provider_result),
             ),
-            patch.object(
-                requirements_worker.event_bus, "publish", AsyncMock()
-            ) as publish,
+            patch.object(requirements_worker.event_bus, "publish", AsyncMock()) as publish,
         ):
             await requirements_worker.process_planning_event(event.id, event)
 

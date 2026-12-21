@@ -40,11 +40,7 @@ class SimulatedRLSDatabase:
             # Un-initialized tenant context on FORCE RLS table fails closed -> returns 0 rows
             return []
         # USING clause simulation
-        return [
-            r
-            for r in self.tables[table]
-            if r.get("tenant_id") == self.session_tenant_id
-        ]
+        return [r for r in self.tables[table] if r.get("tenant_id") == self.session_tenant_id]
 
     def update(self, table: str, record_id_key: str, record_id_val: str, updates: dict):
         if not self.session_tenant_id:
@@ -141,9 +137,7 @@ class TestPostgresTenantIsolation(unittest.IsolatedAsyncioTestCase):
         # Switch context to Tenant A
         self.db.set_tenant_context("tenant-alpha")
         with self.assertRaises(PermissionError):
-            self.db.update(
-                "trips", "trip_id", "trip_beta_1", {"title": "Compromised Title"}
-            )
+            self.db.update("trips", "trip_id", "trip_beta_1", {"title": "Compromised Title"})
         deleted = self.db.delete("trips", "trip_id", "trip_beta_1")
         self.assertFalse(deleted, "Tenant A cannot delete Tenant B rows")
         # Verify Tenant B row remains intact
@@ -156,9 +150,7 @@ class TestPostgresTenantIsolation(unittest.IsolatedAsyncioTestCase):
         """Verify unset app.current_tenant_id returns 0 rows and blocks inserts."""
         self.db.clear_tenant_context()
         rows = self.db.select("trips")
-        self.assertEqual(
-            len(rows), 0, "Unset tenant context must fail closed returning 0 rows"
-        )
+        self.assertEqual(len(rows), 0, "Unset tenant context must fail closed returning 0 rows")
         with self.assertRaises(RuntimeError):
             self.db.insert(
                 "trips",

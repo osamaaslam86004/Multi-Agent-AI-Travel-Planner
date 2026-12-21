@@ -226,9 +226,7 @@ async def readiness() -> Any:
     if r:
         await r.ping()
     if ENVIRONMENT in ("production", "staging") and r is None:
-        raise HTTPException(
-            status_code=503, detail="Redis is required for auth readiness"
-        )
+        raise HTTPException(status_code=503, detail="Redis is required for auth readiness")
     from services.common.db import db_health_check
 
     db_ok = await db_health_check(service_name="auth_service")
@@ -331,9 +329,7 @@ async def _register_refresh_token(token: str) -> Any:
 
 def _require_org_scope(user: AuthenticatedUser, org_id: str, permission: str) -> Any:
     if not user.has_permission(permission):
-        raise HTTPException(
-            status_code=403, detail="Required organization permission denied."
-        )
+        raise HTTPException(status_code=403, detail="Required organization permission denied.")
     if user.org_id != org_id and not user.has_permission("platform:admin"):
         raise HTTPException(status_code=403, detail="Organization scope mismatch.")
 
@@ -343,9 +339,7 @@ async def _check_device_trust(user_id: str, request: Request, tenant_id: str) ->
         return
     r = await get_redis_client()
     if r is None:
-        raise HTTPException(
-            status_code=503, detail="Device trust validation unavailable"
-        )
+        raise HTTPException(status_code=503, detail="Device trust validation unavailable")
     client_ip = (
         request.headers.get("X-Forwarded-For")
         or request.headers.get("X-Client-IP")
@@ -410,13 +404,9 @@ async def direct_login(req: UserLoginRequest, request: Request) -> Any:
             if redis_state:
                 failures = await redis_state.incr(failure_key)
                 if failures == 1:
-                    await redis_state.expire(
-                        failure_key, _settings.auth.lockout_duration_seconds
-                    )
+                    await redis_state.expire(failure_key, _settings.auth.lockout_duration_seconds)
                 if failures >= _settings.auth.max_failed_login_attempts:
-                    await redis_state.set(
-                        lock_key, "1", ex=_settings.auth.lockout_duration_seconds
-                    )
+                    await redis_state.set(lock_key, "1", ex=_settings.auth.lockout_duration_seconds)
             await lifecycle_service.record_login_attempt(
                 user_id,
                 "direct",
@@ -582,14 +572,10 @@ async def oidc_authorize_url(
                 cfg["client_id"], cfg["client_secret"], tenant_id=tenant_id
             )
         else:
-            adapter = GenericOIDCAdapter(
-                cfg["issuer_url"], cfg["client_id"], cfg["client_secret"]
-            )
+            adapter = GenericOIDCAdapter(cfg["issuer_url"], cfg["client_id"], cfg["client_secret"])
     elif provider == "generic_oidc":
         if not org_id:
-            raise HTTPException(
-                status_code=400, detail="Organization is required for Generic OIDC"
-            )
+            raise HTTPException(status_code=400, detail="Organization is required for Generic OIDC")
         oidc_cfg: Any = await enterprise_service.get_idp_config(org_id)
         if (
             not oidc_cfg
@@ -597,9 +583,7 @@ async def oidc_authorize_url(
             or not getattr(oidc_cfg, "issuer_url", None)
             or not getattr(oidc_cfg, "client_secret", None)
         ):
-            raise HTTPException(
-                status_code=400, detail="Generic OIDC is not configured"
-            )
+            raise HTTPException(status_code=400, detail="Generic OIDC is not configured")
         adapter = GenericOIDCAdapter(
             oidc_cfg.issuer_url, oidc_cfg.client_id, oidc_cfg.client_secret
         )
@@ -607,9 +591,7 @@ async def oidc_authorize_url(
         try:
             adapter = provider_registry.get_adapter(provider)
         except ValueError as exc:
-            raise HTTPException(
-                status_code=400, detail="Unsupported identity provider"
-            ) from exc
+            raise HTTPException(status_code=400, detail="Unsupported identity provider") from exc
     transaction = await oauth_begin(provider, redirect_uri, tenant_id, org_id)
     auth_url = await adapter.get_auth_url(
         transaction["state"],
@@ -624,17 +606,11 @@ async def oidc_authorize_url(
 async def multi_provider_login(req: MultiProviderLoginRequest, request: Request) -> Any:
     tx = await oauth_consume(req.state, req.provider)
     if tx.get("purpose", "login") != "login":
-        raise HTTPException(
-            status_code=401, detail="OAuth transaction purpose mismatch"
-        )
+        raise HTTPException(status_code=401, detail="OAuth transaction purpose mismatch")
     if req.redirect_uri != tx.get("redirect_uri"):
-        raise HTTPException(
-            status_code=401, detail="OAuth redirect URI binding mismatch"
-        )
+        raise HTTPException(status_code=401, detail="OAuth redirect URI binding mismatch")
     verifier = tx.get("verifier")
-    if req.code_verifier and not secrets.compare_digest(
-        req.code_verifier, verifier or ""
-    ):
+    if req.code_verifier and not secrets.compare_digest(req.code_verifier, verifier or ""):
         raise HTTPException(status_code=401, detail="OAuth PKCE verifier mismatch")
     adapter: BaseAuthProviderAdapter
     if req.provider in ("generic_oidc", "entra") and tx.get("org_id"):
@@ -663,12 +639,8 @@ async def multi_provider_login(req: MultiProviderLoginRequest, request: Request)
             )
     else:
         adapter = provider_registry.get_adapter(req.provider)
-    tokens = await adapter.exchange_code(
-        req.code, req.redirect_uri, verifier, tx.get("nonce")
-    )
-    if req.provider != "github" and tokens.get("raw_claims", {}).get("nonce") != tx.get(
-        "nonce"
-    ):
+    tokens = await adapter.exchange_code(req.code, req.redirect_uri, verifier, tx.get("nonce"))
+    if req.provider != "github" and tokens.get("raw_claims", {}).get("nonce") != tx.get("nonce"):
         raise HTTPException(status_code=401, detail="OIDC nonce validation failed")
     email = tokens.get("email")
     if not email or not tokens.get("email_verified"):
@@ -691,9 +663,7 @@ async def multi_provider_login(req: MultiProviderLoginRequest, request: Request)
     assert_admin_mfa_enrolled(profile)
     if tx.get("org_id"):
         if profile.org_id and profile.org_id != tx["org_id"]:
-            raise HTTPException(
-                status_code=403, detail="User organization scope mismatch"
-            )
+            raise HTTPException(status_code=403, detail="User organization scope mismatch")
         profile.org_id = tx["org_id"]
         profile.updated_at = datetime.now(UTC).isoformat()
         await db_upsert_user_profile(profile.model_dump())
@@ -781,9 +751,7 @@ async def multi_provider_login(req: MultiProviderLoginRequest, request: Request)
 async def saml_login_start(org_id: str) -> Any:
     cfg = await enterprise_service.get_idp_config(org_id)
     if not cfg or cfg.sso_type != "saml" or not cfg.metadata_xml:
-        raise HTTPException(
-            status_code=400, detail="SAML is not configured for this organization"
-        )
+        raise HTTPException(status_code=400, detail="SAML is not configured for this organization")
     adapter = SAML2Adapter(
         sp_entity_id=_settings.auth.saml_sp_entity_id,
         acs_url=_settings.auth.saml_acs_url,
@@ -797,17 +765,13 @@ async def saml_login_start(org_id: str) -> Any:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     r = await get_redis_client()
     if r is None:
-        raise HTTPException(
-            status_code=503, detail="SAML transaction storage unavailable"
-        )
+        raise HTTPException(status_code=503, detail="SAML transaction storage unavailable")
     record = json.dumps({"org_id": org_id, "request_id": request_id})
     if not await r.set(f"saml_relay:{digest(relay)}", record, ex=600, nx=True):
         raise HTTPException(status_code=503, detail="Unable to store SAML transaction")
     if not await r.set(f"saml_request:{digest(request_id)}", org_id, ex=600, nx=True):
         await r.delete(f"saml_relay:{digest(relay)}")
-        raise HTTPException(
-            status_code=503, detail="Unable to store SAML request correlation"
-        )
+        raise HTTPException(status_code=503, detail="Unable to store SAML request correlation")
     return RedirectResponse(url=auth_url)
 
 
@@ -826,9 +790,7 @@ async def saml_acs(
     if not saml_resp_val and req:
         saml_resp_val = req.SAMLResponse
         relay_state_val = req.RelayState
-    if not saml_resp_val and request.headers.get("content-type", "").startswith(
-        "application/json"
-    ):
+    if not saml_resp_val and request.headers.get("content-type", "").startswith("application/json"):
         try:
             body = await request.json()
             saml_resp_val = body.get("SAMLResponse")
@@ -843,9 +805,7 @@ async def saml_acs(
     req = SAMLACSRequest(SAMLResponse=saml_resp_val, RelayState=relay_state_val)
     r = await get_redis_client()
     if r is None or not req.RelayState:
-        raise HTTPException(
-            status_code=503, detail="SAML transaction validation unavailable"
-        )
+        raise HTTPException(status_code=503, detail="SAML transaction validation unavailable")
     relay_raw = await r.getdel(f"saml_relay:{digest(req.RelayState)}")
     try:
         relay_record = json.loads(relay_raw) if relay_raw else {}
@@ -854,9 +814,7 @@ async def saml_acs(
     org_id = relay_record.get("org_id")
     expected_request_id = relay_record.get("request_id")
     if not org_id or not expected_request_id:
-        raise HTTPException(
-            status_code=401, detail="Invalid or expired SAML RelayState"
-        )
+        raise HTTPException(status_code=401, detail="Invalid or expired SAML RelayState")
     idp_config = await enterprise_service.get_idp_config(org_id)
     if not idp_config or idp_config.sso_type != "saml":
         raise HTTPException(
@@ -892,9 +850,7 @@ async def saml_acs(
     if not await r.set(f"saml_replay:{digest(response_id)}", "1", ex=600, nx=True):
         raise HTTPException(status_code=401, detail="SAML response replay detected.")
     await _check_domain_sso_policy(claims["email"], method="saml")
-    configured_domains = {
-        d.lower().strip().lstrip("@") for d in idp_config.allowed_domains
-    }
+    configured_domains = {d.lower().strip().lstrip("@") for d in idp_config.allowed_domains}
     email_domain = claims["email"].rsplit("@", 1)[-1].lower()
     if configured_domains and email_domain not in configured_domains:
         raise HTTPException(
@@ -1014,9 +970,7 @@ async def refresh_tokens(req: TokenRefreshRequest) -> Any:
     if not consumed:
         r = await get_redis_client()
         if r is None:
-            raise HTTPException(
-                status_code=503, detail="Refresh replay protection unavailable"
-            )
+            raise HTTPException(status_code=503, detail="Refresh replay protection unavailable")
         await r.set(
             f"tenant:{token_tenant}:auth:revoked:sid:{hashlib.sha256(sid.encode()).hexdigest()}",
             "true",
@@ -1088,9 +1042,7 @@ async def create_invitation_route(
 async def get_invitation_route(token: str) -> Any:
     inv = await lifecycle_service.get_invitation(token)
     if not inv:
-        raise HTTPException(
-            status_code=404, detail="Invitation token not found or expired"
-        )
+        raise HTTPException(status_code=404, detail="Invitation token not found or expired")
     return inv
 
 
@@ -1100,9 +1052,7 @@ async def accept_invitation_route(req: InvitationAcceptRequest) -> Any:
         inv = await lifecycle_service.get_invitation(req.token)
         if inv and inv.get("email"):
             await _check_domain_sso_policy(inv["email"], method="invitation")
-        return await lifecycle_service.accept_invitation(
-            req.token, req.password, req.display_name
-        )
+        return await lifecycle_service.accept_invitation(req.token, req.password, req.display_name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1162,9 +1112,7 @@ async def switch_active_org(req: SwitchOrgRequest, user: CurrentUserDep) -> Any:
     memberships = await db_get_user_org_memberships(user.user_id)
     target_mem = next((m for m in memberships if m["org_id"] == req.org_id), None)
     if not target_mem and not user.has_permission("platform:admin"):
-        raise HTTPException(
-            status_code=403, detail="Not a member of target organization"
-        )
+        raise HTTPException(status_code=403, detail="Not a member of target organization")
     profile = await lifecycle_service.get_profile(user.user_id)
     if not profile:
         raise HTTPException(status_code=404, detail="User profile not found")
@@ -1176,9 +1124,7 @@ async def switch_active_org(req: SwitchOrgRequest, user: CurrentUserDep) -> Any:
         for r in profile.roles
         if r not in ROLES_CATALOG or ROLES_CATALOG[r].scope != "organization"
     ]
-    token_roles = sorted(
-        set(non_org_roles + ([target_mem["role"]] if target_mem else []))
-    )
+    token_roles = sorted(set(non_org_roles + ([target_mem["role"]] if target_mem else [])))
     eff_perms = list(policy_registry.resolve_effective_permissions(token_roles))
     access_token, refresh_token, exp = issue_jwt(
         user_id=user.user_id,
@@ -1266,9 +1212,7 @@ async def revoke_bff_session(req: SessionRevokeRequest, user: CurrentUserDep) ->
         try:
             claims = decode_signed_token_allow_expired(token)
         except (jwt.PyJWTError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise HTTPException(
-                status_code=401, detail="Stored session token invalid"
-            ) from exc
+            raise HTTPException(status_code=401, detail="Stored session token invalid") from exc
         if claims.get("sub") != user.user_id:
             raise HTTPException(status_code=404, detail="Session not found")
         ttl = max(60, int(claims.get("exp", 0)) - int(time.time()))
@@ -1285,9 +1229,7 @@ async def revoke_bff_session(req: SessionRevokeRequest, user: CurrentUserDep) ->
                 ex=ttl,
             )
     await r.delete(session_key)
-    await r.srem(
-        f"tenant:{user.tenant_id}:auth:user_sessions:{user.user_id}", req.session_id
-    )
+    await r.srem(f"tenant:{user.tenant_id}:auth:user_sessions:{user.user_id}", req.session_id)
     return {"status": "revoked", "session_id": req.session_id}
 
 
@@ -1337,23 +1279,17 @@ async def request_magic_link(req: MagicLinkRequest) -> Any:
     raw_token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     if r is None:
-        raise HTTPException(
-            status_code=503, detail="Passwordless authentication is unavailable."
-        )
+        raise HTTPException(status_code=503, detail="Passwordless authentication is unavailable.")
     rate_key = f"magic_rate:{digest(req.email.lower().strip())}"
     rate_count = await r.incr(rate_key)
     if rate_count == 1:
         await r.expire(rate_key, 3600)
     if rate_count > 5:
-        raise HTTPException(
-            status_code=429, detail="Too many passwordless requests. Try later."
-        )
+        raise HTTPException(status_code=429, detail="Too many passwordless requests. Try later.")
     existing = await db_get_user_by_email(req.email.lower().strip())
     if existing:
         await r.setex(f"magic:{token_hash}", 900, existing["email"])
-    await get_mailer().send_magic_link(
-        req.email, f"/auth/magic-verify?token={raw_token}"
-    )
+    await get_mailer().send_magic_link(req.email, f"/auth/magic-verify?token={raw_token}")
     return {
         "status": "accepted",
         "detail": "If the email is valid, a login link has been dispatched.",
@@ -1365,9 +1301,7 @@ async def verify_magic_link(req: MagicLinkVerifyRequest, request: Request) -> An
     token_hash = hashlib.sha256(req.token.encode("utf-8")).hexdigest()
     r = await get_redis_client()
     if r is None:
-        raise HTTPException(
-            status_code=503, detail="Passwordless token validation unavailable."
-        )
+        raise HTTPException(status_code=503, detail="Passwordless token validation unavailable.")
     email = await r.getdel(f"magic:{token_hash}")
     if not email:
         raise HTTPException(status_code=401, detail="Invalid or expired magic link.")
@@ -1442,15 +1376,11 @@ async def request_account_recovery(req: AccountRecoveryRequest) -> Any:
     if attempts == 1:
         await r.expire(limit_key, 3600)
     if attempts > 5:
-        raise HTTPException(
-            status_code=429, detail="Too many recovery requests. Try later."
-        )
+        raise HTTPException(status_code=429, detail="Too many recovery requests. Try later.")
     existing = await db_get_user_by_email(req.email.lower().strip())
     if existing:
         await r.setex(f"recovery:{token_hash}", 1800, existing["email"])
-    await get_mailer().send_account_recovery(
-        req.email, f"/auth/recovery?token={raw_token}"
-    )
+    await get_mailer().send_account_recovery(req.email, f"/auth/recovery?token={raw_token}")
     return {
         "status": "accepted",
         "detail": "If an account exists for this email, password recovery instructions have been sent.",
@@ -1468,19 +1398,13 @@ async def confirm_account_recovery(req: AccountRecoveryConfirmRequest) -> Any:
     token_hash = hashlib.sha256(req.token.encode("utf-8")).hexdigest()
     email = await r.getdel(f"recovery:{token_hash}") if r else None
     if not email:
-        raise HTTPException(
-            status_code=400, detail="Invalid or expired account recovery token."
-        )
+        raise HTTPException(status_code=400, detail="Invalid or expired account recovery token.")
     existing = await db_get_user_by_email(email)
     if not existing:
-        raise HTTPException(
-            status_code=400, detail="Invalid or expired account recovery token."
-        )
+        raise HTTPException(status_code=400, detail="Invalid or expired account recovery token.")
     profile = await lifecycle_service.get_profile(existing["user_id"])
     if not profile:
-        raise HTTPException(
-            status_code=400, detail="Invalid or expired account recovery token."
-        )
+        raise HTTPException(status_code=400, detail="Invalid or expired account recovery token.")
     await _check_domain_sso_policy(profile.email, method="recovery")
     user_id = profile.user_id
     new_hash = await async_hash_password(req.new_password)
@@ -1497,9 +1421,7 @@ async def request_email_verification(user: CurrentUserDep) -> Any:
     if r is None:
         raise HTTPException(status_code=503, detail="Email verification unavailable.")
     await r.setex(f"verify_email:{token_hash}", 86400, user.email)
-    await get_mailer().send_email_verification(
-        user.email, f"/auth/verify-email?token={raw_token}"
-    )
+    await get_mailer().send_email_verification(user.email, f"/auth/verify-email?token={raw_token}")
     return {"status": "accepted", "detail": "Verification email dispatched."}
 
 
@@ -1509,9 +1431,7 @@ async def confirm_email_verification(req: EmailVerifyRequest) -> Any:
     token_hash = hashlib.sha256(req.token.encode("utf-8")).hexdigest()
     email = await r.getdel(f"verify_email:{token_hash}") if r else None
     if not email:
-        raise HTTPException(
-            status_code=400, detail="Invalid or expired verification token."
-        )
+        raise HTTPException(status_code=400, detail="Invalid or expired verification token.")
     profile = await lifecycle_service.get_or_create_profile(email)
     profile.email_verified = True
     profile.updated_at = datetime.now(UTC).isoformat()
@@ -1527,17 +1447,13 @@ async def device_trust_route(
     req: DeviceTrustRequest, user: CurrentUserDep, reauth: ReauthDep, request: Request
 ) -> Any:
     if not _settings.auth.enforce_device_trust:
-        raise HTTPException(
-            status_code=400, detail="Device trust policy is not enabled"
-        )
+        raise HTTPException(status_code=400, detail="Device trust policy is not enabled")
     expected = compute_device_fingerprint(
         request.headers.get("User-Agent", "unknown"),
         request.client.host if request.client else "0.0.0.0",
     )
     if not secrets.compare_digest(expected, req.device_fingerprint):
-        raise HTTPException(
-            status_code=400, detail="Fingerprint does not match current device"
-        )
+        raise HTTPException(status_code=400, detail="Fingerprint does not match current device")
     r = await get_redis_client()
     if r is None:
         raise HTTPException(status_code=503, detail="Device trust storage unavailable")
@@ -1548,9 +1464,7 @@ async def device_trust_route(
             ex=30 * 86400,
         )
     else:
-        await r.delete(
-            f"tenant:{user.tenant_id}:auth:trusted_device:{user.user_id}:{expected}"
-        )
+        await r.delete(f"tenant:{user.tenant_id}:auth:trusted_device:{user.user_id}:{expected}")
     return {
         "status": "trusted" if req.trust_device else "revoked",
         "fingerprint": expected,
@@ -1562,18 +1476,14 @@ async def mfa_enroll(user: CurrentUserDep) -> Any:
     secret = generate_totp_secret()
     await store_mfa_secret(user.user_id, secret, ttl=600)
     uri = get_totp_uri(secret, user.email)
-    return TOTPSetupResponse(
-        secret=secret, otpauth_url=uri, qr_code_payload=uri, backup_codes=[]
-    )
+    return TOTPSetupResponse(secret=secret, otpauth_url=uri, qr_code_payload=uri, backup_codes=[])
 
 
 @app.post("/api/v1/users/me/mfa/verify")
 async def mfa_verify_enrollment(req: TOTPVerifyRequest, user: CurrentUserDep) -> Any:
     secret = await consume_mfa_enrollment(user.user_id)
     if not secret or not verify_totp_code(secret, req.code):
-        raise HTTPException(
-            status_code=400, detail="Invalid or expired MFA enrollment."
-        )
+        raise HTTPException(status_code=400, detail="Invalid or expired MFA enrollment.")
     await save_mfa_secret(user.user_id, secret)
     backup_codes = [secrets.token_urlsafe(10) for _ in range(10)]
     await save_backup_codes(user.user_id, backup_codes)
@@ -1588,9 +1498,7 @@ async def mfa_verify_enrollment(req: TOTPVerifyRequest, user: CurrentUserDep) ->
 
 
 @app.post("/api/v1/users/me/mfa/disable")
-async def mfa_disable(
-    req: TOTPVerifyRequest, user: CurrentUserDep, reauth: ReauthDep
-) -> Any:
+async def mfa_disable(req: TOTPVerifyRequest, user: CurrentUserDep, reauth: ReauthDep) -> Any:
     secret = await get_mfa_secret(user.user_id)
     if not secret or not verify_totp_code(secret, req.code):
         raise HTTPException(status_code=401, detail="MFA verification failed")
@@ -1609,9 +1517,7 @@ async def reauthenticate(req: ReauthRequest, user: CurrentUserDep) -> Any:
     if req.password:
         stored = await db_get_user_password(user.user_id)
         if not stored or not verify_password(req.password, stored):
-            raise HTTPException(
-                status_code=401, detail="Password proof failed or unavailable."
-            )
+            raise HTTPException(status_code=401, detail="Password proof failed or unavailable.")
         proof = True
     if req.mfa_code:
         secret = await get_mfa_secret(user.user_id)
@@ -1621,9 +1527,7 @@ async def reauthenticate(req: ReauthRequest, user: CurrentUserDep) -> Any:
             raise HTTPException(status_code=401, detail="MFA proof failed.")
         proof = True
     if not proof:
-        raise HTTPException(
-            status_code=400, detail="Password or MFA proof is required."
-        )
+        raise HTTPException(status_code=400, detail="Password or MFA proof is required.")
     sudo_token = issue_sudo_token(user.user_id)
     await put_once(
         f"sudo_token:{digest(sudo_token)}",
@@ -1665,9 +1569,7 @@ async def change_status_route(
     target_id = req.user_id or user.user_id
     if target_id != user.user_id:
         if not user.has_permission("users:manage"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied."
-            )
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied.")
         target = await lifecycle_service.get_profile(target_id)
         if not target:
             raise HTTPException(status_code=404, detail="Target user not found.")
@@ -1685,16 +1587,12 @@ async def change_status_route(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Cannot change status of a user with equal or higher role rank.",
             )
-    return await lifecycle_service.change_account_status(
-        target_id, req.status, req.reason
-    )
+    return await lifecycle_service.change_account_status(target_id, req.status, req.reason)
 
 
 @app.delete("/api/v1/users/me")
 async def delete_my_account_by_delete(user: CurrentUserDep, reauth: ReauthDep) -> Any:
-    await lifecycle_service.schedule_account_deletion(
-        user.user_id, grace_period_days=30
-    )
+    await lifecycle_service.schedule_account_deletion(user.user_id, grace_period_days=30)
     return {
         "status": "pending_deletion",
         "detail": "Account scheduled for deletion after 30-day grace period.",
@@ -1738,9 +1636,7 @@ async def provider_link_authorize_url(
                 cfg["client_id"], cfg["client_secret"], tenant_id=tenant_id
             )
         else:
-            adapter = GenericOIDCAdapter(
-                cfg["issuer_url"], cfg["client_id"], cfg["client_secret"]
-            )
+            adapter = GenericOIDCAdapter(cfg["issuer_url"], cfg["client_id"], cfg["client_secret"])
     else:
         adapter = provider_registry.get_adapter(provider)
     transaction = await oauth_begin(
@@ -1770,9 +1666,7 @@ async def link_provider_route(
         or tx.get("user_id") != user.user_id
         or tx.get("redirect_uri") != req.redirect_uri
     ):
-        raise HTTPException(
-            status_code=401, detail="Provider-link transaction binding mismatch"
-        )
+        raise HTTPException(status_code=401, detail="Provider-link transaction binding mismatch")
     adapter: BaseAuthProviderAdapter
     if req.provider in ("generic_oidc", "entra") and tx.get("org_id"):
         idp_raw_cfg = await enterprise_service.get_idp_config_raw(tx["org_id"])
@@ -1803,15 +1697,9 @@ async def link_provider_route(
     identity = await adapter.exchange_code(
         req.code, req.redirect_uri, tx.get("verifier"), tx.get("nonce")
     )
-    if req.provider != "github" and identity.get("raw_claims", {}).get(
-        "nonce"
-    ) != tx.get("nonce"):
+    if req.provider != "github" and identity.get("raw_claims", {}).get("nonce") != tx.get("nonce"):
         raise HTTPException(status_code=401, detail="OIDC nonce validation failed")
-    if (
-        not identity.get("sub")
-        or not identity.get("email")
-        or not identity.get("email_verified")
-    ):
+    if not identity.get("sub") or not identity.get("email") or not identity.get("email_verified"):
         raise HTTPException(
             status_code=401,
             detail="Provider returned incomplete or unverified identity proof",
@@ -1834,9 +1722,7 @@ async def link_provider_route(
 
 
 @app.delete("/api/v1/users/me/providers/{provider}", response_model=UserProfile)
-async def unlink_provider_route(
-    provider: str, user: CurrentUserDep, reauth: ReauthDep
-) -> Any:
+async def unlink_provider_route(provider: str, user: CurrentUserDep, reauth: ReauthDep) -> Any:
     try:
         return await lifecycle_service.unlink_provider(user.user_id, provider)
     except ValueError as exc:
@@ -1857,9 +1743,7 @@ async def list_rbac_roles(user: CurrentUserDep) -> Any:
 async def assign_role_route(
     req: RoleAssignmentRequest, user: CurrentUserDep, reauth: ReauthDep
 ) -> Any:
-    if not user.has_permission("users:manage") and not user.has_permission(
-        "org:manage"
-    ):
+    if not user.has_permission("users:manage") and not user.has_permission("org:manage"):
         raise HTTPException(status_code=403, detail="Role assignment permission denied")
     if not validate_role_assignment(
         user.roles,
@@ -1881,18 +1765,14 @@ async def assign_role_route(
     if r is None:
         raise HTTPException(status_code=503, detail="Token invalidation unavailable")
     if role_scope == "platform" and not user.has_permission("platform:admin"):
-        raise HTTPException(
-            status_code=403, detail="Platform roles require platform administrator"
-        )
+        raise HTTPException(status_code=403, detail="Platform roles require platform administrator")
     if role_scope == "organization":
         if (
             not req.org_id
             or req.org_id != user.org_id
             and not user.has_permission("platform:admin")
         ):
-            raise HTTPException(
-                status_code=403, detail="Organization role assignment scope denied"
-            )
+            raise HTTPException(status_code=403, detail="Organization role assignment scope denied")
         if target.org_id and target.org_id != req.org_id:
             raise HTTPException(
                 status_code=403,
@@ -1926,9 +1806,7 @@ async def assign_role_route(
 
 @app.post("/api/v1/rbac/roles/revoke")
 async def revoke_role_route(req: RoleRevocationRequest, user: CurrentUserDep) -> Any:
-    if not user.has_permission("users:manage") and not user.has_permission(
-        "org:manage"
-    ):
+    if not user.has_permission("users:manage") and not user.has_permission("org:manage"):
         raise HTTPException(status_code=403, detail="Role revocation permission denied")
     if req.role not in ROLES_CATALOG:
         raise HTTPException(status_code=400, detail="Unknown role")
@@ -1950,17 +1828,11 @@ async def revoke_role_route(req: RoleRevocationRequest, user: CurrentUserDep) ->
             detail="Platform role revocation requires platform administrator",
         )
     if scope == "organization" and (
-        not req.org_id
-        or req.org_id != user.org_id
-        and not user.has_permission("platform:admin")
+        not req.org_id or req.org_id != user.org_id and not user.has_permission("platform:admin")
     ):
         raise HTTPException(status_code=403, detail="Organization scope denied")
     scope_id = (
-        req.org_id
-        if scope == "organization"
-        else target.tenant_id
-        if scope == "tenant"
-        else None
+        req.org_id if scope == "organization" else target.tenant_id if scope == "tenant" else None
     )
     count = await db_revoke_role(req.user_id, req.role, scope, scope_id)
     if count:
@@ -1981,34 +1853,22 @@ async def revoke_role_route(req: RoleRevocationRequest, user: CurrentUserDep) ->
 async def create_delegated_permission_route(
     req: DelegatedPermissionRequest, user: CurrentUserDep
 ) -> Any:
-    if not user.has_permission("trips:share") and not user.has_permission(
-        "trips:manage"
-    ):
+    if not user.has_permission("trips:share") and not user.has_permission("trips:manage"):
         raise HTTPException(status_code=403, detail="Delegation permission denied")
     if req.resource_type != "trip":
-        raise HTTPException(
-            status_code=400, detail="Only trip delegations are supported"
-        )
-    trip = await get_trip_by_id(
-        correlation_id=req.resource_id, tenant_id=user.tenant_id
-    )
+        raise HTTPException(status_code=400, detail="Only trip delegations are supported")
+    trip = await get_trip_by_id(correlation_id=req.resource_id, tenant_id=user.tenant_id)
     if not trip or trip.get("user_id") != user.user_id:
-        raise HTTPException(
-            status_code=404, detail="Trip not found or ownership denied"
-        )
+        raise HTTPException(status_code=404, detail="Trip not found or ownership denied")
     delegate = await lifecycle_service.get_profile(req.delegate_user_id)
     if not delegate or delegate.tenant_id != user.tenant_id:
-        raise HTTPException(
-            status_code=404, detail="Delegate must belong to the same tenant"
-        )
+        raise HTTPException(status_code=404, detail="Delegate must belong to the same tenant")
     try:
         expiry = datetime.fromisoformat(req.expires_at)
         if expiry <= datetime.now(UTC):
             raise ValueError("Delegation expiry must be in the future")
     except ValueError:
-        raise HTTPException(
-            status_code=400, detail="Invalid or expired delegation timestamp"
-        )
+        raise HTTPException(status_code=400, detail="Invalid or expired delegation timestamp")
     del_dict = {
         "grantor_user_id": user.user_id,
         "delegate_user_id": req.delegate_user_id,
@@ -2023,20 +1883,14 @@ async def create_delegated_permission_route(
 
 @app.post("/api/v1/trips/share")
 async def share_trip_route(req: TripShareRequest, user: CurrentUserDep) -> Any:
-    if not user.has_permission("trips:share") and not user.has_permission(
-        "trips:manage"
-    ):
+    if not user.has_permission("trips:share") and not user.has_permission("trips:manage"):
         raise HTTPException(status_code=403, detail="Trip sharing permission denied")
     trip = await get_trip_by_id(correlation_id=req.trip_id, tenant_id=user.tenant_id)
     if not trip or trip.get("user_id") != user.user_id:
-        raise HTTPException(
-            status_code=404, detail="Trip not found or ownership denied"
-        )
+        raise HTTPException(status_code=404, detail="Trip not found or ownership denied")
     grantee = await lifecycle_service.get_profile(req.grantee_id)
     if not grantee or grantee.tenant_id != user.tenant_id:
-        raise HTTPException(
-            status_code=404, detail="Grantee must belong to the same tenant"
-        )
+        raise HTTPException(status_code=404, detail="Grantee must belong to the same tenant")
     if req.permission_level not in {"read", "write", "admin"}:
         raise HTTPException(status_code=400, detail="Invalid trip share permission")
     if req.expires_at:
@@ -2045,9 +1899,7 @@ async def share_trip_route(req: TripShareRequest, user: CurrentUserDep) -> Any:
             if share_expiry <= datetime.now(UTC):
                 raise ValueError
         except ValueError:
-            raise HTTPException(
-                status_code=400, detail="Share expiry must be a future timestamp"
-            )
+            raise HTTPException(status_code=400, detail="Share expiry must be a future timestamp")
     canonical_trip_id = trip.get("trip_id") or (
         req.trip_id if req.trip_id.startswith("trip_") else f"trip_{req.trip_id}"
     )
@@ -2110,9 +1962,7 @@ async def verify_org_domain_route(
     domain_clean = domain.lower().strip().lstrip("@")
     if "." not in domain_clean:
         raise HTTPException(status_code=400, detail="Invalid domain name.")
-    success = await db_verify_domain(
-        domain_clean, org_id, verification_token=verification_token
-    )
+    success = await db_verify_domain(domain_clean, org_id, verification_token=verification_token)
     if not success:
         raise HTTPException(
             status_code=400,
@@ -2140,13 +1990,8 @@ async def set_idp_config_route(
             caller_org_id=user.org_id,
             target_org_id=org_id,
         ):
-            raise HTTPException(
-                status_code=403, detail="Role assignment permission denied"
-            )
-        if (
-            ROLES_CATALOG[mapped_role.lower().strip().replace(" ", "_")].scope
-            != "organization"
-        ):
+            raise HTTPException(status_code=403, detail="Role assignment permission denied")
+        if ROLES_CATALOG[mapped_role.lower().strip().replace(" ", "_")].scope != "organization":
             raise HTTPException(
                 status_code=400,
                 detail=f"IdP group mappings may only reference organization-scoped roles (got '{mapped_role}').",
@@ -2156,9 +2001,7 @@ async def set_idp_config_route(
 
 
 @app.post("/api/v1/orgs/{org_id}/scim-tokens")
-async def issue_org_scim_token(
-    org_id: str, user: CurrentUserDep, reauth: ReauthDep
-) -> Any:
+async def issue_org_scim_token(org_id: str, user: CurrentUserDep, reauth: ReauthDep) -> Any:
     _require_org_scope(user, org_id, "scim:manage")
     raw_token = f"scim_{secrets.token_urlsafe(32)}"
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
@@ -2333,9 +2176,7 @@ async def scim_create_user(
 
 
 @app.get("/scim/v2/Users/{user_id}", response_model=SCIMUserSchema)
-async def scim_get_user(
-    request: Request, user_id: str, org_id: str = SCIMAuthDep
-) -> Any:
+async def scim_get_user(request: Request, user_id: str, org_id: str = SCIMAuthDep) -> Any:
     u = await scim_service.get_user(user_id, org_id=org_id)
     if not u:
         raise HTTPException(status_code=404, detail="SCIM User not found.")
@@ -2351,13 +2192,9 @@ async def scim_update_user(
     if_match: str | None = Header(None, alias="If-Match"),
 ) -> Any:
     try:
-        return await scim_service.update_user(
-            user_id, user, org_id=org_id, if_match=if_match
-        )
+        return await scim_service.update_user(user_id, user, org_id=org_id, if_match=if_match)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc)
-        )
+        raise HTTPException(status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc))
 
 
 @app.patch("/scim/v2/Users/{user_id}", response_model=SCIMUserSchema)
@@ -2373,9 +2210,7 @@ async def scim_patch_user(
             user_id, patch.Operations, org_id=org_id, if_match=if_match
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc)
-        )
+        raise HTTPException(status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc))
 
 
 @app.delete("/scim/v2/Users/{user_id}", status_code=204)
@@ -2386,16 +2221,12 @@ async def scim_delete_user(
     if_match: str | None = Header(None, alias="If-Match"),
 ) -> Any:
     try:
-        deleted = await scim_service.delete_user(
-            user_id, org_id=org_id, if_match=if_match
-        )
+        deleted = await scim_service.delete_user(user_id, org_id=org_id, if_match=if_match)
         if not deleted:
             raise HTTPException(status_code=404, detail="SCIM User not found.")
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc)
-        )
+        raise HTTPException(status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc))
 
 
 @app.get("/scim/v2/Groups", response_model=SCIMListResponse)
@@ -2426,9 +2257,7 @@ async def scim_create_group(
 
 
 @app.get("/scim/v2/Groups/{group_id}", response_model=SCIMGroupSchema)
-async def scim_get_group(
-    request: Request, group_id: str, org_id: str = SCIMAuthDep
-) -> Any:
+async def scim_get_group(request: Request, group_id: str, org_id: str = SCIMAuthDep) -> Any:
     group = await scim_service.get_group(group_id, org_id=org_id)
     if not group:
         raise HTTPException(status_code=404, detail="SCIM Group not found")
@@ -2444,13 +2273,9 @@ async def scim_update_group(
     if_match: str | None = Header(None, alias="If-Match"),
 ) -> Any:
     try:
-        return await scim_service.update_group(
-            group_id, group, org_id=org_id, if_match=if_match
-        )
+        return await scim_service.update_group(group_id, group, org_id=org_id, if_match=if_match)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=412 if "If-Match" in str(exc) else 404, detail=str(exc)
-        )
+        raise HTTPException(status_code=412 if "If-Match" in str(exc) else 404, detail=str(exc))
 
 
 @app.patch("/scim/v2/Groups/{group_id}", response_model=SCIMGroupSchema)
@@ -2466,9 +2291,7 @@ async def scim_patch_group(
             group_id, patch.Operations, org_id=org_id, if_match=if_match
         )
     except ValueError as exc:
-        raise HTTPException(
-            status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc)
-        )
+        raise HTTPException(status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc))
 
 
 @app.delete("/scim/v2/Groups/{group_id}", status_code=204)
@@ -2479,16 +2302,12 @@ async def scim_delete_group(
     if_match: str | None = Header(None, alias="If-Match"),
 ) -> Any:
     try:
-        deleted = await scim_service.delete_group(
-            group_id, org_id=org_id, if_match=if_match
-        )
+        deleted = await scim_service.delete_group(group_id, org_id=org_id, if_match=if_match)
         if not deleted:
             raise HTTPException(status_code=404, detail="SCIM Group not found")
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc)
-        )
+        raise HTTPException(status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc))
 
 
 @app.get("/api/v1/auth/saml/metadata")
@@ -2503,9 +2322,7 @@ async def saml_sp_metadata_route() -> Any:
 
 
 @app.post("/api/v1/admin/users/{user_id}/mfa/reset")
-async def admin_reset_mfa_route(
-    user_id: str, user: CurrentUserDep, reauth: ReauthDep
-) -> Any:
+async def admin_reset_mfa_route(user_id: str, user: CurrentUserDep, reauth: ReauthDep) -> Any:
     caller_rank = get_max_caller_rank(user.roles)
     if caller_rank < 60:
         raise HTTPException(

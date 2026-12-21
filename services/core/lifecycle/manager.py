@@ -32,9 +32,7 @@ async def lifespan_manager(app: FastAPI) -> AsyncGenerator[None, None]:
     finally:
         logger.info("Shutting down service and executing teardown callbacks...")
         registry = get_teardown_registry()
-        await registry.teardown_all(
-            deadline_seconds=settings.app.request_timeout_seconds
-        )
+        await registry.teardown_all(deadline_seconds=settings.app.request_timeout_seconds)
 
 
 class WorkerLifespan:

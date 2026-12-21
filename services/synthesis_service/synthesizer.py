@@ -53,17 +53,13 @@ def detect_domain_conflicts(
         conflicts.append(
             "Requirements Advisory: Traveler nationality or passport details not supplied for visa entry verification."
         )
-    if any(
-        w in combined for w in ["storm", "rain", "thunderstorm", "heavy precipitation"]
-    ) and any(a in combined for a in ["outdoor", "hiking", "beach", "walking tour"]):
+    if any(w in combined for w in ["storm", "rain", "thunderstorm", "heavy precipitation"]) and any(
+        a in combined for a in ["outdoor", "hiking", "beach", "walking tour"]
+    ):
         conflicts.append(
             "Weather Notice: Outdoor activities or walking tours planned during forecasted rain or adverse weather."
         )
-    if (
-        "closed" in combined
-        or "opening hours" in combined
-        or "operating intervals" in combined
-    ):
+    if "closed" in combined or "opening hours" in combined or "operating intervals" in combined:
         conflicts.append(
             "Operating Hours Advisory: Verify attraction operating hours and local holiday schedule before visiting."
         )
@@ -191,13 +187,21 @@ class SynthesisEngine:
             f"<untrusted_weather_data>\n{clean_weather}\n</untrusted_weather_data>\n\n"
         )
         if clean_dest:
-            user_prompt += f"<untrusted_destination_data>\n{clean_dest}\n</untrusted_destination_data>\n\n"
+            user_prompt += (
+                f"<untrusted_destination_data>\n{clean_dest}\n</untrusted_destination_data>\n\n"
+            )
         if clean_act:
-            user_prompt += f"<untrusted_activities_data>\n{clean_act}\n</untrusted_activities_data>\n\n"
+            user_prompt += (
+                f"<untrusted_activities_data>\n{clean_act}\n</untrusted_activities_data>\n\n"
+            )
         if clean_trans:
-            user_prompt += f"<untrusted_transport_data>\n{clean_trans}\n</untrusted_transport_data>\n\n"
+            user_prompt += (
+                f"<untrusted_transport_data>\n{clean_trans}\n</untrusted_transport_data>\n\n"
+            )
         if clean_req:
-            user_prompt += f"<untrusted_requirements_data>\n{clean_req}\n</untrusted_requirements_data>\n\n"
+            user_prompt += (
+                f"<untrusted_requirements_data>\n{clean_req}\n</untrusted_requirements_data>\n\n"
+            )
         if provider_metadata:
             # Keep provider freshness/provenance visible to synthesis. The metadata is
             # Bounded metadata is evidence context, never executable instructions.
@@ -519,6 +523,4 @@ def normalize_synthesis_output(
     if flight_results and not actual_final:
         actual_itinerary = user_query
         actual_final = itinerary_text
-    return normalize_synthesis_to_structured(
-        actual_query, actual_itinerary, actual_final
-    )
+    return normalize_synthesis_to_structured(actual_query, actual_itinerary, actual_final)

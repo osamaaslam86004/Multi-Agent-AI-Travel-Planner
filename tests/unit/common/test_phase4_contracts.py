@@ -115,9 +115,7 @@ class FakeRedisBarrier:
             return 0
         if not h.get("user_query"):
             return 0
-        has_all = all(
-            k in h for k in ("flight_results", "hotel_results", "weather_results")
-        )
+        has_all = all(k in h for k in ("flight_results", "hotel_results", "weather_results"))
         if has_all or force_partial == "true":
             h["status"] = "SYNTHESIZING"
             h["synthesis_started_at"] = now_str
@@ -223,13 +221,9 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(db, "init_db_pool", AsyncMock(return_value=object())),
             patch.object(db, "get_tenant_conn", _fake_tenant_conn),
-            patch.object(
-                db_connections, "init_db_pool", AsyncMock(return_value=object())
-            ),
+            patch.object(db_connections, "init_db_pool", AsyncMock(return_value=object())),
             patch.object(db_connections, "get_tenant_conn", _fake_tenant_conn),
-            patch.object(
-                db_trip_lifecycle, "init_db_pool", AsyncMock(return_value=object())
-            ),
+            patch.object(db_trip_lifecycle, "init_db_pool", AsyncMock(return_value=object())),
             patch.object(db_trip_lifecycle, "get_tenant_conn", _fake_tenant_conn),
         ):
             res = await db.db_start_trip_planning(
@@ -268,12 +262,8 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
             },
         )
         with (
-            patch.object(
-                trip_store_worker, "db_is_event_processed", AsyncMock(return_value=True)
-            ),
-            patch.object(
-                trip_store_worker, "upsert_trip_result", AsyncMock()
-            ) as mock_upsert,
+            patch.object(trip_store_worker, "db_is_event_processed", AsyncMock(return_value=True)),
+            patch.object(trip_store_worker, "upsert_trip_result", AsyncMock()) as mock_upsert,
         ):
             await trip_store_worker.handle_synthesis_completed(evt)
             mock_upsert.assert_not_called()
@@ -281,16 +271,12 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
     async def test_cancellation_fencing_across_barrier_and_workers(self):
         r = FakeRedisBarrier()
         bm = BarrierStateMachine(r)
-        await bm.init_barrier(
-            "cor_cancel", "Rome", tenant_id="tenant_a", trip_id="trip_x"
-        )
+        await bm.init_barrier("cor_cancel", "Rome", tenant_id="tenant_a", trip_id="trip_x")
         res = await bm.cancel("cor_cancel", tenant_id="tenant_a", reason="user_abort")
         self.assertEqual(res, "CANCELLED")
         self.assertNotIn("tenant_a:cor_cancel", r.zsets.get("barrier:deadlines", {}))
         self.assertFalse(
-            await bm.try_claim_synthesis(
-                "cor_cancel", force_partial=True, tenant_id="tenant_a"
-            )
+            await bm.try_claim_synthesis("cor_cancel", force_partial=True, tenant_id="tenant_a")
         )
         # DB cancellation & workflow fencing checks
         with patch.object(db, "init_db_pool", AsyncMock(return_value=None)):
@@ -311,9 +297,7 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cancelled["status"], "CANCELLED")
             self.assertTrue(await db.db_is_workflow_cancelled("tenant_a", "cor_cancel"))
             self.assertFalse(
-                await db.db_is_workflow_current(
-                    "tenant_a", draft["trip_id"], "cor_cancel"
-                )
+                await db.db_is_workflow_current("tenant_a", draft["trip_id"], "cor_cancel")
             )
         # Flight worker fences cancelled workflow before doing work
         flight_evt = CloudEvent(
@@ -329,18 +313,10 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
             },
         )
         with (
-            patch.object(
-                flight_worker, "db_is_event_processed", AsyncMock(return_value=False)
-            ),
-            patch.object(
-                flight_worker, "db_is_workflow_cancelled", AsyncMock(return_value=True)
-            ),
-            patch.object(
-                flight_worker, "db_mark_event_processed", AsyncMock()
-            ) as mock_mark,
-            patch.object(
-                flight_worker.provider, "search_flights", AsyncMock()
-            ) as mock_search,
+            patch.object(flight_worker, "db_is_event_processed", AsyncMock(return_value=False)),
+            patch.object(flight_worker, "db_is_workflow_cancelled", AsyncMock(return_value=True)),
+            patch.object(flight_worker, "db_mark_event_processed", AsyncMock()) as mock_mark,
+            patch.object(flight_worker.provider, "search_flights", AsyncMock()) as mock_search,
         ):
             await flight_worker.handle_planning_initiated(flight_evt)
             mock_search.assert_not_called()
@@ -373,12 +349,8 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
                 "db_is_workflow_current",
                 AsyncMock(return_value=False),
             ),
-            patch.object(
-                trip_store_worker, "db_mark_event_processed", AsyncMock()
-            ) as mock_mark_ts,
-            patch.object(
-                trip_store_worker, "upsert_trip_result", AsyncMock()
-            ) as mock_upsert_ts,
+            patch.object(trip_store_worker, "db_mark_event_processed", AsyncMock()) as mock_mark_ts,
+            patch.object(trip_store_worker, "upsert_trip_result", AsyncMock()) as mock_upsert_ts,
         ):
             await trip_store_worker.handle_synthesis_completed(synth_evt)
             mock_upsert_ts.assert_not_called()
@@ -391,9 +363,7 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
                 "db_is_workflow_cancelled",
                 AsyncMock(return_value=True),
             ),
-            patch.object(
-                synthesis_worker.engine, "synthesize_plan", AsyncMock()
-            ) as mock_synth,
+            patch.object(synthesis_worker.engine, "synthesize_plan", AsyncMock()) as mock_synth,
         ):
             await synthesis_worker.execute_synthesis("cor_cancel", tenant_id="tenant_a")
             mock_synth.assert_not_called()
@@ -471,22 +441,16 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         fake_redis.hget = AsyncMock(return_value=None)
         fake_redis.hgetall = AsyncMock(return_value={"hotel_results": "ok"})
         fake_redis.xpending = AsyncMock(return_value={"pending": 1})
-        fake_redis.xautoclaim = AsyncMock(
-            return_value=("0-0", [("1-0", {"event": "{}"})], [])
-        )
+        fake_redis.xautoclaim = AsyncMock(return_value=("0-0", [("1-0", {"event": "{}"})], []))
         with (
-            patch.object(
-                trip_recovery, "init_db_pool", AsyncMock(return_value=object())
-            ),
+            patch.object(trip_recovery, "init_db_pool", AsyncMock(return_value=object())),
             patch.object(trip_recovery, "get_admin_conn", _fake_admin_conn),
             patch.object(trip_recovery, "transition_trip", AsyncMock()) as mock_trans,
             patch.object(trip_recovery.event_bus, "client", fake_redis),
         ):
             count = await trip_recovery.reconcile_stale_workflows()
             self.assertEqual(count, 3)
-            statuses = [
-                call.kwargs.get("new_status") for call in mock_trans.call_args_list
-            ]
+            statuses = [call.kwargs.get("new_status") for call in mock_trans.call_args_list]
             self.assertIn("CANCELLED", statuses)
             self.assertIn("PARTIAL", statuses)
             reclaimed = await trip_recovery.recover_pending_stream_entries()
@@ -531,9 +495,7 @@ class TestPhase4Contracts(unittest.IsolatedAsyncioTestCase):
         }
         mock_redis = MagicMock()
         mock_redis.ping = AsyncMock(return_value=True)
-        mock_redis.xrange = AsyncMock(
-            return_value=[("1-0", cap_msg), ("2-0", eligible_msg)]
-        )
+        mock_redis.xrange = AsyncMock(return_value=[("1-0", cap_msg), ("2-0", eligible_msg)])
         mock_redis.xadd = AsyncMock(return_value="3-0")
         mock_redis.xdel = AsyncMock(return_value=1)
         mock_redis.close = AsyncMock()

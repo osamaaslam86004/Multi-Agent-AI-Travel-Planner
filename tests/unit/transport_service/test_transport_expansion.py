@@ -303,9 +303,7 @@ class TestTransportExpansion(unittest.IsolatedAsyncioTestCase):
         "services.transport_service.worker.db_mark_event_processed",
         new_callable=AsyncMock,
     )
-    @patch(
-        "services.transport_service.worker.event_bus.publish", new_callable=AsyncMock
-    )
+    @patch("services.transport_service.worker.event_bus.publish", new_callable=AsyncMock)
     async def test_worker_event_pipeline(
         self, mock_publish, mock_mark, mock_update, mock_curr, mock_canc, mock_proc
     ):

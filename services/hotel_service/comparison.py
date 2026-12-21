@@ -36,23 +36,17 @@ class NeighborhoodSafetyContext(BaseModel):
     neighborhood_name: str
     safety_notes: str
     source: str = "municipal_travel_advisory"
-    freshness_timestamp: str = Field(
-        default_factory=lambda: datetime.now(UTC).isoformat()
-    )
+    freshness_timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
-def calculate_haversine_distance(
-    lat1: float, lon1: float, lat2: float, lon2: float
-) -> float:
+def calculate_haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Calculates geodesic distance between two coordinate points in kilometers."""
     r = 6371.0  # Earth radius in km
     dlat = math.radians(lat2 - lat1)
     dlon = math.radians(lon2 - lon1)
     a = (
         math.sin(dlat / 2.0) ** 2
-        + math.cos(math.radians(lat1))
-        * math.cos(math.radians(lat2))
-        * math.sin(dlon / 2.0) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2.0) ** 2
     )
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
     return round(r * c, 2)
@@ -66,12 +60,7 @@ def evaluate_location_quality(
     anchor_name: str = "City Center",
 ) -> LocationQuality:
     """Calculates anchor-based location quality and exposes component scores (Step 14)."""
-    if (
-        property_lat is None
-        or property_lon is None
-        or anchor_lat is None
-        or anchor_lon is None
-    ):
+    if property_lat is None or property_lon is None or anchor_lat is None or anchor_lon is None:
         return LocationQuality(
             anchor_name=anchor_name,
             distance_km=None,
@@ -79,9 +68,7 @@ def evaluate_location_quality(
             transit_access_score=5.0,
             location_score=50.0,
         )
-    dist_km = calculate_haversine_distance(
-        property_lat, property_lon, anchor_lat, anchor_lon
-    )
+    dist_km = calculate_haversine_distance(property_lat, property_lon, anchor_lat, anchor_lon)
     walk_min = round(dist_km * 12.0, 1)  # Approx 12 min per km walking
     # Score calculation: 100 at 0km, declining to 0 at 20km
     score = max(0.0, min(100.0, round(100.0 - (dist_km * 5.0), 1)))
@@ -127,9 +114,7 @@ def evaluate_family_suitability(
     if AmenityCategory.POOL in amenities:
         supporting.append("Swimming pool access")
         score += 0.25
-    if AmenityCategory.BREAKFAST in amenities or any(
-        "breakfast" in a for a in raw_lower
-    ):
+    if AmenityCategory.BREAKFAST in amenities or any("breakfast" in a for a in raw_lower):
         supporting.append("Complimentary/on-site breakfast")
         score += 0.2
     if AmenityCategory.AIR_CONDITIONING in amenities:
@@ -284,8 +269,7 @@ def compare_and_rank_hotels(
         location_score = loc_qual.location_score
         # Amenity / Suitability score (20%)
         suitability_score = (
-            (fam_ev.evidence_score if prefs.get("family") else biz_ev.evidence_score)
-            * 100.0
+            (fam_ev.evidence_score if prefs.get("family") else biz_ev.evidence_score) * 100.0
             if (prefs.get("family") or prefs.get("business"))
             else 70.0
         )

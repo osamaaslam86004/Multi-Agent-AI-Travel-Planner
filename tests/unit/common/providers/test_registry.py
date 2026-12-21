@@ -16,9 +16,7 @@ class TestProviderRegistry(unittest.IsolatedAsyncioTestCase):
         adapter1 = self.registry.register_fake(provider_id="prov_1", domain="flight")
         self.assertIsNotNone(adapter1)
         with self.assertRaises(ValueError):
-            self.registry.register_fake(
-                provider_id="prov_1", domain="flight", allow_override=False
-            )
+            self.registry.register_fake(provider_id="prov_1", domain="flight", allow_override=False)
 
     def test_register_override(self):
         self.registry.register_fake(provider_id="prov_1", domain="flight")
@@ -47,9 +45,7 @@ class TestProviderRegistry(unittest.IsolatedAsyncioTestCase):
         selected = self.registry.select_adapter("flight", capability="flight.search")
         self.assertIsNotNone(selected)
         self.assertEqual(selected.provider_id, "flight_prov")
-        no_match = self.registry.select_adapter(
-            "flight", capability="flight.nonexistent"
-        )
+        no_match = self.registry.select_adapter("flight", capability="flight.nonexistent")
         self.assertIsNone(no_match)
 
     async def test_execute_no_provider_found(self):

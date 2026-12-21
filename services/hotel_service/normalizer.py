@@ -21,9 +21,7 @@ class HotelProperty(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     property_id: str = Field(default_factory=lambda: f"prop_{uuid.uuid4().hex[:10]}")
     property_name: str
-    property_type: str = (
-        "hotel"  # hotel, resort, aparthotel, hostel, bed_and_breakfast, villa
-    )
+    property_type: str = "hotel"  # hotel, resort, aparthotel, hostel, bed_and_breakfast, villa
     address: str | None = None
     locality: str | None = None  # City/Town
     neighborhood: str | None = None
@@ -31,9 +29,7 @@ class HotelProperty(BaseModel):
     longitude: float | None = None
     star_rating: float | None = None  # Physical hotel standard (1.0 to 5.0)
     star_rating_source: str | None = None
-    guest_rating_score: float | None = (
-        None  # Guest satisfaction rating (0.0 to 10.0 scale)
-    )
+    guest_rating_score: float | None = None  # Guest satisfaction rating (0.0 to 10.0 scale)
     review_count: int | None = None
     review_source: str | None = None
     review_updated_at: str | None = None
@@ -85,9 +81,7 @@ class HotelOfferNormalized(BaseModel):
     cancellation_policy: str | None = None
     refundable: bool | None = None  # None if unknown; do not guess
     payment_policy: str = "unknown"  # pay_at_property, prepay, unknown
-    family_suitability: FamilySuitabilityEvidence = Field(
-        default_factory=FamilySuitabilityEvidence
-    )
+    family_suitability: FamilySuitabilityEvidence = Field(default_factory=FamilySuitabilityEvidence)
     business_suitability: BusinessSuitabilityEvidence = Field(
         default_factory=BusinessSuitabilityEvidence
     )
@@ -103,10 +97,7 @@ class HotelOfferNormalized(BaseModel):
 def normalize_amenity_category(raw_amenity: str) -> AmenityCategory:
     """Maps a raw amenity string to a normalized AmenityCategory enum."""
     val = raw_amenity.lower().strip()
-    if any(
-        w in val
-        for w in ["wheelchair", "accessible", "disability", "braille", "elevator"]
-    ):
+    if any(w in val for w in ["wheelchair", "accessible", "disability", "braille", "elevator"]):
         return AmenityCategory.ACCESSIBILITY
     if any(w in val for w in ["wifi", "wi-fi", "internet", "broadband"]):
         return AmenityCategory.WIFI
@@ -120,15 +111,13 @@ def normalize_amenity_category(raw_amenity: str) -> AmenityCategory:
         return AmenityCategory.GYM
     if any(w in val for w in ["restaurant", "dining", "bistro", "bar", "cafe"]):
         return AmenityCategory.RESTAURANT
-    if any(
-        w in val for w in ["air conditioning", "climate control", "a/c"]
-    ) or re.search(r"\bac\b", val):
+    if any(w in val for w in ["air conditioning", "climate control", "a/c"]) or re.search(
+        r"\bac\b", val
+    ):
         return AmenityCategory.AIR_CONDITIONING
     if any(w in val for w in ["family", "child", "kids", "crib", "baby"]):
         return AmenityCategory.FAMILY
-    if any(
-        w in val for w in ["business", "meeting", "desk", "conference", "workstation"]
-    ):
+    if any(w in val for w in ["business", "meeting", "desk", "conference", "workstation"]):
         return AmenityCategory.BUSINESS
     if any(w in val for w in ["pet", "dog", "cat"]):
         return AmenityCategory.PET_FRIENDLY

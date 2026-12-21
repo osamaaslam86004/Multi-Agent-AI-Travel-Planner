@@ -270,12 +270,8 @@ _ASYNC_CALLS = frozenset(
         "write_outbox",
     ]
 )
-_SYNC_CALLS = frozenset(
-    ["calculate_cost", "db_can_access_trip_sync_memory", "get_db_metrics"]
-)
-_CONTEXT_MANAGERS = frozenset(
-    ["get_admin_conn", "get_db_connection", "get_tenant_conn"]
-)
+_SYNC_CALLS = frozenset(["calculate_cost", "db_can_access_trip_sync_memory", "get_db_metrics"])
+_CONTEXT_MANAGERS = frozenset(["get_admin_conn", "get_db_connection", "get_tenant_conn"])
 
 
 def _make_context_dispatch(name: str) -> Any:

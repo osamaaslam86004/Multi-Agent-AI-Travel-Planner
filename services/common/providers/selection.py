@@ -90,12 +90,11 @@ class SelectionEngine:
             tuple[BaseProviderAdapter, float, float]
         ] = []  # (adapter, latency_ms, health_weight)
         # Check explicit pinning requested in context or policy
-        requested_pin = (
-            ctx.policy_snapshot.get("pinned_provider_id") or policy.pinned_provider_id
+        requested_pin = ctx.policy_snapshot.get("pinned_provider_id") or policy.pinned_provider_id
+        authorized_pinning = bool(ctx.policy_snapshot.get("allow_pinning")) or ctx.user_id in (
+            "admin",
+            "system",
         )
-        authorized_pinning = bool(
-            ctx.policy_snapshot.get("allow_pinning")
-        ) or ctx.user_id in ("admin", "system")
         active_pinned_id: str | None = None
         if requested_pin:
             if not authorized_pinning:
@@ -112,9 +111,7 @@ class SelectionEngine:
             diagnostics.evaluated_providers.append(pid)
             # 1. Check if already attempted in current execution (prevent loops)
             if pid in attempted:
-                diagnostics.excluded_providers[pid] = (
-                    ExcludedReasonCode.ALREADY_ATTEMPTED
-                )
+                diagnostics.excluded_providers[pid] = ExcludedReasonCode.ALREADY_ATTEMPTED
                 continue
             # 2. Check feature flag / enablement
             if not registry.is_enabled(domain, pid, tenant_id):
@@ -122,9 +119,7 @@ class SelectionEngine:
                 continue
             # 3. Check capability support
             if not adapter.supports_capability(cap_id):
-                diagnostics.excluded_providers[pid] = (
-                    ExcludedReasonCode.CAPABILITY_UNSUPPORTED
-                )
+                diagnostics.excluded_providers[pid] = ExcludedReasonCode.CAPABILITY_UNSUPPORTED
                 continue
             # 4. Check region support
             caps = adapter.get_capabilities()
@@ -135,29 +130,21 @@ class SelectionEngine:
                 and "global" not in cap_meta.supported_regions
                 and region not in cap_meta.supported_regions
             ):
-                diagnostics.excluded_providers[pid] = (
-                    ExcludedReasonCode.REGION_UNSUPPORTED
-                )
+                diagnostics.excluded_providers[pid] = ExcludedReasonCode.REGION_UNSUPPORTED
                 continue
             # 5. Check tenant policy allowlist/denylist
             if not self.policy_manager.is_provider_allowed(pid, tenant_id):
-                diagnostics.excluded_providers[pid] = (
-                    ExcludedReasonCode.TENANT_POLICY_DENIED
-                )
+                diagnostics.excluded_providers[pid] = ExcludedReasonCode.TENANT_POLICY_DENIED
                 continue
             # 6. Check credential validity
             try:
                 cred_res = await adapter.validate_credentials()
                 if not cred_res.is_valid:
-                    diagnostics.excluded_providers[pid] = (
-                        ExcludedReasonCode.INVALID_CREDENTIALS
-                    )
+                    diagnostics.excluded_providers[pid] = ExcludedReasonCode.INVALID_CREDENTIALS
                     continue
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Credential validation error for '%s': %s", pid, exc)
-                diagnostics.excluded_providers[pid] = (
-                    ExcludedReasonCode.INVALID_CREDENTIALS
-                )
+                diagnostics.excluded_providers[pid] = ExcludedReasonCode.INVALID_CREDENTIALS
                 continue
             # 7. Check health probe
             health_weight = 0.0
@@ -165,17 +152,12 @@ class SelectionEngine:
             try:
                 health_res = await adapter.health_check()
                 latency_ms = health_res.latency_ms
-                if (
-                    health_res.status == HealthState.UNHEALTHY
-                    and policy.require_healthy
-                ):
+                if health_res.status == HealthState.UNHEALTHY and policy.require_healthy:
                     diagnostics.excluded_providers[pid] = ExcludedReasonCode.UNHEALTHY
                     continue
                 elif health_res.status == HealthState.DEGRADED:
                     if not policy.allow_degraded:
-                        diagnostics.excluded_providers[pid] = (
-                            ExcludedReasonCode.UNHEALTHY
-                        )
+                        diagnostics.excluded_providers[pid] = ExcludedReasonCode.UNHEALTHY
                         continue
                     health_weight = 10.0  # Penalty for degraded status
             except Exception as exc:  # noqa: BLE001

@@ -49,9 +49,7 @@ class RouteCostEstimator:
         dist_km = Decimal(str(dist_m)) / Decimal("1000.0")
         dur_min = Decimal(str(dur_s)) / Decimal("60.0")
         est_fare = (
-            self.base_taxi_flagfall
-            + (dist_km * self.per_km_rate)
-            + (dur_min * self.per_min_rate)
+            self.base_taxi_flagfall + (dist_km * self.per_km_rate) + (dur_min * self.per_min_rate)
         ).quantize(Decimal("0.01"))
         now_utc = datetime.now(UTC).isoformat()
         return TransportRouteEntity(
@@ -99,9 +97,7 @@ class RouteCostEstimator:
         dur_s = duration_seconds if duration_seconds is not None else 1800
         # Typical express rail / airport shuttle flat rate baseline
         dist_km = Decimal(str(dist_m)) / Decimal("1000.0")
-        est_fare = (Decimal("10.00") + (dist_km * Decimal("0.30"))).quantize(
-            Decimal("0.01")
-        )
+        est_fare = (Decimal("10.00") + (dist_km * Decimal("0.30"))).quantize(Decimal("0.01"))
         now_utc = datetime.now(UTC).isoformat()
         return TransportRouteEntity(
             route_id=f"est_transfer_{hash(f'{origin}_{destination}') & 0xFFFFFFFF}",

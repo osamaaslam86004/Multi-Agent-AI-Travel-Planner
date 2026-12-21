@@ -36,9 +36,7 @@ class ProviderHealthMonitor:
     tracks cooldown expiries, and separates provider outages from process readiness (Step 5).
     """
 
-    def __init__(
-        self, cache_ttl_seconds: float = 30.0, cooldown_seconds: float = 60.0
-    ) -> None:
+    def __init__(self, cache_ttl_seconds: float = 30.0, cooldown_seconds: float = 60.0) -> None:
         self.cache_ttl_seconds = cache_ttl_seconds
         self.cooldown_seconds = cooldown_seconds
         self._snapshots: dict[str, ProviderHealthSnapshot] = {}
@@ -98,11 +96,7 @@ class ProviderHealthMonitor:
         lock = self._get_lock(pid)
         async with lock:
             last_ts = self._probe_timestamps.get(pid, 0.0)
-            if (
-                not force
-                and pid in self._snapshots
-                and (now_ts - last_ts < self.cache_ttl_seconds)
-            ):
+            if not force and pid in self._snapshots and (now_ts - last_ts < self.cache_ttl_seconds):
                 snap = self._snapshots[pid]
                 snap.is_in_cooldown = self.is_in_cooldown(pid)
                 return snap
@@ -122,9 +116,7 @@ class ProviderHealthMonitor:
                         safe_reason = redact_secrets(res.diagnostic_code)
                         latency = res.latency_ms
                     elif isinstance(res, dict):
-                        probe_st = HealthState(
-                            res.get("status", HealthState.HEALTHY.value)
-                        )
+                        probe_st = HealthState(res.get("status", HealthState.HEALTHY.value))
                         safe_reason = redact_secrets(res.get("diagnostic_code", "OK"))
                         latency = float(res.get("latency_ms", 0.0))
                 elif hasattr(adapter, "validate_credentials"):
@@ -142,9 +134,7 @@ class ProviderHealthMonitor:
             except Exception as exc:  # noqa: BLE001
                 probe_st = HealthState.UNHEALTHY
                 safe_reason = redact_secrets(f"Health probe error: {exc}")
-                logger.warning(
-                    f"Health probe failed for provider '{pid}': {safe_reason}"
-                )
+                logger.warning(f"Health probe failed for provider '{pid}': {safe_reason}")
             if latency == 0.0:
                 latency = (time.perf_counter() - start_t) * 1000.0
             cooldown_expiry = None

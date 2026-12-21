@@ -171,9 +171,7 @@ async def handle_planning_initiated(
             structured_data=search_res.model_dump(mode="json"),
             quality_score=search_res.confidence_score,
             payload_hash=hashlib.sha256(
-                json.dumps(search_res.model_dump(mode="json"), sort_keys=True).encode(
-                    "utf-8"
-                )
+                json.dumps(search_res.model_dump(mode="json"), sort_keys=True).encode("utf-8")
             ).hexdigest(),
             fetched_at=search_res.retrieved_at,
             is_estimate=search_res.status.value in {"ESTIMATED", "FALLBACK"},

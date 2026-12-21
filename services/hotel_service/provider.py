@@ -191,9 +191,7 @@ class HotelProvider:
                     res.cached = True
                     if res.expires_at:
                         try:
-                            if datetime.now(UTC) > datetime.fromisoformat(
-                                res.expires_at
-                            ):
+                            if datetime.now(UTC) > datetime.fromisoformat(res.expires_at):
                                 res.is_stale = True
                         except Exception:  # noqa: BLE001
                             logger.debug("Suppressed exception in fallback handler")
@@ -210,18 +208,14 @@ class HotelProvider:
                         res.cached = True
                         if res.expires_at:
                             try:
-                                if datetime.now(UTC) > datetime.fromisoformat(
-                                    res.expires_at
-                                ):
+                                if datetime.now(UTC) > datetime.fromisoformat(res.expires_at):
                                     res.is_stale = True
                             except Exception:  # noqa: BLE001
                                 logger.debug("Suppressed exception in fallback handler")
                         res.status = "STALE" if res.is_stale else "CACHED"
                         return res
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Hotel cache re-read failed (%s): %s", cache_key, exc
-                    )
+                    logger.warning("Hotel cache re-read failed (%s): %s", cache_key, exc)
             results = await self._execute_tiered_search(
                 target_location, tenant_id, context=context, dates=dates
             )
@@ -290,15 +284,9 @@ class HotelProvider:
             tools = await client.get_tools()
             if not tools:
                 raise RuntimeError("No tools discovered from Tavily MCP server")
-            matching = [
-                t
-                for t in tools
-                if getattr(t, "name", "").lower() in APPROVED_HOTEL_TOOLS
-            ]
+            matching = [t for t in tools if getattr(t, "name", "").lower() in APPROVED_HOTEL_TOOLS]
             if not matching:
-                raise RuntimeError(
-                    "No approved Tavily hotel search tool found in allowlist"
-                )
+                raise RuntimeError("No approved Tavily hotel search tool found in allowlist")
             search_tool = matching[0]
             raw_res = await search_tool.ainvoke({"query": search_query})
             return str(raw_res).strip()
@@ -311,11 +299,7 @@ class HotelProvider:
             tools = await client.get_tools()
             if not tools:
                 raise RuntimeError("No tools discovered from DuckDuckGo MCP server")
-            matching = [
-                t
-                for t in tools
-                if getattr(t, "name", "").lower() in APPROVED_HOTEL_TOOLS
-            ]
+            matching = [t for t in tools if getattr(t, "name", "").lower() in APPROVED_HOTEL_TOOLS]
             if not matching:
                 raise RuntimeError("No approved hotel search tool found in allowlist")
             search_tool = matching[0]

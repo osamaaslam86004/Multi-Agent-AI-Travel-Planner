@@ -59,9 +59,7 @@ async def search_activities(request: ActivitySearchRequest, user: CurrentUser) -
 
 
 @app.post("/api/v1/activities/rain-alternatives", response_model=ActivitySearchPayload)
-async def get_rain_alternatives(
-    request: ActivitySearchRequest, user: CurrentUser
-) -> Any:
+async def get_rain_alternatives(request: ActivitySearchRequest, user: CurrentUser) -> Any:
     """Authenticated REST request for indoor rain backup activities (Step 18)."""
     tenant_id = getattr(user, "tenant_id", "default")
     return await provider.get_rain_alternatives(

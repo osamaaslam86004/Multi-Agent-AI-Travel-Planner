@@ -27,11 +27,7 @@ class TestProviderSelection(unittest.IsolatedAsyncioTestCase):
         self.assertIn(selected.provider_id, ["tier2_prov", "tier1_prov"])
 
     async def test_fallback_selection_chain(self):
-        self.registry.register_fake(
-            provider_id="p1", domain="hotel", capabilities=["hotel.search"]
-        )
-        self.registry.register_fake(
-            provider_id="p2", domain="hotel", capabilities=["hotel.search"]
-        )
+        self.registry.register_fake(provider_id="p1", domain="hotel", capabilities=["hotel.search"])
+        self.registry.register_fake(provider_id="p2", domain="hotel", capabilities=["hotel.search"])
         adapters = self.registry.list_adapters("hotel")
         self.assertEqual(len(adapters), 2)

@@ -72,9 +72,7 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
     meta = item_dict.get("metadata") or {}
     expected_lock_version = item_dict.get("expected_lock_version")
     if expected_lock_version is None:
-        raise ValueError(
-            "expected_lock_version is required for itinerary item creation"
-        )
+        raise ValueError("expected_lock_version is required for itinerary item creation")
     if "edit" not in meta:
         meta["edit"] = {
             "is_user_edited": True,
@@ -113,9 +111,7 @@ async def db_create_itinerary_item(item_dict: dict[str, Any]) -> str:
                     if sort_order <= 0:
                         sort_order = day_count + 1
                     if sort_order > day_count + 1:
-                        raise ValueError(
-                            "sort_order cannot exceed the day's item count plus one"
-                        )
+                        raise ValueError("sort_order cannot exceed the day's item count plus one")
                     await cur.execute(
                         "UPDATE itinerary_items SET sort_order = sort_order + 1000000 WHERE trip_id = %s AND tenant_id = %s AND day_number = %s;",
                         (real_trip_id, tenant_id, day_number),
@@ -214,14 +210,10 @@ async def db_get_itinerary_items(
                             "location_name": r[10],
                             "latitude": r[11],
                             "longitude": r[12],
-                            "estimated_cost": float(r[13])
-                            if r[13] is not None
-                            else 0.0,
+                            "estimated_cost": float(r[13]) if r[13] is not None else 0.0,
                             "currency": r[14],
                             "booking_reference": r[15],
-                            "metadata": json.loads(r[16])
-                            if isinstance(r[16], str)
-                            else r[16],
+                            "metadata": json.loads(r[16]) if isinstance(r[16], str) else r[16],
                             "created_at": str(r[17]) if r[17] else None,
                             "updated_at": str(r[18]) if r[18] else None,
                         }
@@ -342,11 +334,7 @@ async def db_update_itinerary_item(
     for item in _in_memory_db["itinerary_items"]:
         if item.get("item_id") == item_id:
             item.update(
-                {
-                    k: v
-                    for k, v in effective_updates.items()
-                    if k in _ITINERARY_UPDATABLE_COLS
-                }
+                {k: v for k, v in effective_updates.items() if k in _ITINERARY_UPDATABLE_COLS}
             )
             item["updated_at"] = datetime.now(UTC).isoformat()
             return True
@@ -361,9 +349,7 @@ async def db_delete_itinerary_item(
     expected_lock_version: int | None = None,
 ) -> bool:
     if expected_lock_version is None:
-        raise ValueError(
-            "expected_lock_version is required for itinerary item deletion"
-        )
+        raise ValueError("expected_lock_version is required for itinerary item deletion")
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -563,9 +549,7 @@ async def db_move_itinerary_item(
     expected_lock_version: int | None = None,
 ) -> dict[str, Any]:
     """Move an item with parent-row serialization and collision-free contiguous rebalancing."""
-    if target_day_number < 1 or (
-        target_sort_order is not None and target_sort_order < 1
-    ):
+    if target_day_number < 1 or (target_sort_order is not None and target_sort_order < 1):
         raise ValueError("day_number and sort_order must be positive integers")
     if expected_lock_version is None:
         raise ValueError("expected_lock_version is required for itinerary item moves")
@@ -596,9 +580,7 @@ async def db_move_itinerary_item(
                     )
                     item_row = await cur.fetchone()
                     if not item_row:
-                        raise KeyError(
-                            f"Item '{item_id}' not found on trip '{trip_id}'"
-                        )
+                        raise KeyError(f"Item '{item_id}' not found on trip '{trip_id}'")
                     old_day_number, old_sort_order = int(item_row[0]), int(item_row[1])
                     same_day = old_day_number == target_day_number
                     await cur.execute(

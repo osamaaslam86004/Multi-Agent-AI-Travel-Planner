@@ -28,9 +28,7 @@ class Settings(BaseModel):
     redis: RedisSettings = Field(default_factory=RedisSettings.load)
     llm: LLMSettings = Field(default_factory=LLMSettings.load)
     mcp: MCPSettings = Field(default_factory=MCPSettings.load)
-    observability: ObservabilitySettings = Field(
-        default_factory=ObservabilitySettings.load
-    )
+    observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings.load)
     security: SecuritySettings = Field(default_factory=SecuritySettings.load)
     rate_limits: RateLimitSettings = Field(default_factory=RateLimitSettings.load)
     deployment: DeploymentSettings = Field(default_factory=DeploymentSettings.load)

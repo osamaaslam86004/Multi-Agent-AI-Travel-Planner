@@ -94,13 +94,9 @@ class TestRequirementsExpansion(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(res.emergency_contacts), 1)
 
     async def test_secondary_source_restriction(self):
-        self.assertFalse(
-            validate_operation_source("safety.advisory", SourceAuthority.WEB_SEARCH)
-        )
+        self.assertFalse(validate_operation_source("safety.advisory", SourceAuthority.WEB_SEARCH))
         self.assertTrue(
-            validate_operation_source(
-                "safety.advisory", SourceAuthority.OFFICIAL_GOVERNMENT
-            )
+            validate_operation_source("safety.advisory", SourceAuthority.OFFICIAL_GOVERNMENT)
         )
 
     async def test_bounded_locks(self):

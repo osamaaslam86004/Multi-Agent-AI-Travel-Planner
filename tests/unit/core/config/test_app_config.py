@@ -16,9 +16,7 @@ class TestAppConfig(unittest.TestCase):
 
     def test_production_profile_validation(self):
         """Test production environment profile restrictions."""
-        with patch.dict(
-            os.environ, {"APP_ENV": "production", "SECRET_KEY": "supersecret"}
-        ):
+        with patch.dict(os.environ, {"APP_ENV": "production", "SECRET_KEY": "supersecret"}):
             env = os.environ.get("APP_ENV")
             self.assertEqual(env, "production")
 

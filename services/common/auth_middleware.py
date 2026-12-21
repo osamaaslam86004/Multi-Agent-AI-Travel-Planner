@@ -25,17 +25,13 @@ EXPECTED_AUDIENCE = _s.auth.jwt_audience
 ENVIRONMENT = _s.app.environment
 _jwks_client: PyJWKClient | None = None
 security_scheme = HTTPBearer(auto_error=False)
-CredentialsDep = Annotated[
-    HTTPAuthorizationCredentials | None, Depends(security_scheme)
-]
+CredentialsDep = Annotated[HTTPAuthorizationCredentials | None, Depends(security_scheme)]
 
 
 def get_jwks_client() -> PyJWKClient:
     global _jwks_client
     if _jwks_client is None:
-        _jwks_client = PyJWKClient(
-            AUTH_SERVICE_JWKS_URL, cache_keys=True, max_cached_keys=16
-        )
+        _jwks_client = PyJWKClient(AUTH_SERVICE_JWKS_URL, cache_keys=True, max_cached_keys=16)
     return _jwks_client
 
 
@@ -57,9 +53,9 @@ class AuthenticatedUser:
 
     def has_role(self, role: str) -> bool:
         target = role.lower().strip()
-        return any(
-            r.lower().strip() == target for r in self.roles
-        ) or "platform_owner" in [r.lower() for r in self.roles]
+        return any(r.lower().strip() == target for r in self.roles) or "platform_owner" in [
+            r.lower() for r in self.roles
+        ]
 
     def has_permission(self, permission: str) -> bool:
         if "*" in self.permissions or permission in self.permissions:
@@ -133,18 +129,14 @@ async def get_current_user(
                         detail="Authentication token has been revoked.",
                         headers={"WWW-Authenticate": "Bearer error='invalid_token'"},
                     )
-                if sid and await r.get(
-                    f"tenant:{user_tenant}:auth:revoked:sid:{digest(sid)}"
-                ):
+                if sid and await r.get(f"tenant:{user_tenant}:auth:revoked:sid:{digest(sid)}"):
                     raise HTTPException(
                         status_code=status.HTTP_401_UNAUTHORIZED,
                         detail="User session has been revoked.",
                         headers={"WWW-Authenticate": "Bearer error='invalid_token'"},
                     )
                 if user_id:
-                    account_status = await r.get(
-                        f"tenant:{user_tenant}:auth:user_status:{user_id}"
-                    )
+                    account_status = await r.get(f"tenant:{user_tenant}:auth:user_status:{user_id}")
                     if account_status and account_status.lower() in (
                         "suspended",
                         "deactivated",
@@ -162,9 +154,7 @@ async def get_current_user(
                         raise HTTPException(
                             status_code=status.HTTP_401_UNAUTHORIZED,
                             detail="Session invalidated by recent security event.",
-                            headers={
-                                "WWW-Authenticate": "Bearer error='invalid_token'"
-                            },
+                            headers={"WWW-Authenticate": "Bearer error='invalid_token'"},
                         )
             except HTTPException:
                 raise
@@ -246,9 +236,7 @@ def require_permission(required_permission: str) -> Any:
 
 
 def require_reauth() -> Any:
-    async def reauth_checker(
-        request: Request, user: CurrentUserDep
-    ) -> AuthenticatedUser:
+    async def reauth_checker(request: Request, user: CurrentUserDep) -> AuthenticatedUser:
         sudo_hdr = request.headers.get("X-Sudo-Token")
         if not sudo_hdr:
             raise HTTPException(
@@ -262,9 +250,7 @@ def require_reauth() -> Any:
             )
         redis_client = await get_redis_client()
         if redis_client is None:
-            raise HTTPException(
-                status_code=503, detail="Step-up token validation unavailable."
-            )
+            raise HTTPException(status_code=503, detail="Step-up token validation unavailable.")
         token_record = await redis_client.getdel(f"sudo_token:{digest(sudo_hdr)}")
         if not token_record:
             raise HTTPException(
@@ -281,9 +267,7 @@ def require_reauth() -> Any:
             or record.get("sid") != user.session_id
             or record.get("action") != request.url.path
         ):
-            raise HTTPException(
-                status_code=403, detail="Step-up token context mismatch."
-            )
+            raise HTTPException(status_code=403, detail="Step-up token context mismatch.")
         return user
 
     return reauth_checker

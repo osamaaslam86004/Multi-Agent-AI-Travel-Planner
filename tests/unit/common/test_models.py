@@ -37,17 +37,13 @@ class TestDomainModels(unittest.TestCase):
 
     def test_trip_versions_model_and_crud(self):
         """Test TripVersion model validation."""
-        ver = TripVersionModel(
-            trip_id="trip-456", version=1, data={"destination": "Paris"}
-        )
+        ver = TripVersionModel(trip_id="trip-456", version=1, data={"destination": "Paris"})
         self.assertEqual(ver.trip_id, "trip-456")
         self.assertEqual(ver.version, 1)
 
     def test_budget_entries_model_and_crud(self):
         """Test BudgetEntry model validation and boundary constraints."""
-        budget = BudgetEntryModel(
-            entry_id="b-1", trip_id="t-1", amount=150.50, category="flight"
-        )
+        budget = BudgetEntryModel(entry_id="b-1", trip_id="t-1", amount=150.50, category="flight")
         self.assertEqual(budget.amount, 150.50)
         self.assertEqual(budget.category, "flight")
 

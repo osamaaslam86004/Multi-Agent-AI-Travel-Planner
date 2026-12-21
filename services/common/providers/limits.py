@@ -63,9 +63,7 @@ class RateLimiter:
                 if count >= rpm:
                     # Remove the optimistic insert
                     await self.redis.zrem(key, str(now))
-                    oldest_items = await self.redis.zrange(
-                        key, 0, 0, sorted=True, withscores=True
-                    )
+                    oldest_items = await self.redis.zrange(key, 0, 0, sorted=True, withscores=True)
                     retry_after = window_seconds
                     if oldest_items:
                         oldest_ts = float(oldest_items[0][1])
@@ -81,9 +79,7 @@ class RateLimiter:
             # Evict oldest inactive key
             oldest_key = next(iter(self._in_memory_windows))
             self._in_memory_windows.pop(oldest_key, None)
-        timestamps = [
-            t for t in self._in_memory_windows.get(key, []) if now - t < window_seconds
-        ]
+        timestamps = [t for t in self._in_memory_windows.get(key, []) if now - t < window_seconds]
         if len(timestamps) >= rpm:
             oldest_ts = timestamps[0]
             retry_after = max(1.0, window_seconds - (now - oldest_ts))

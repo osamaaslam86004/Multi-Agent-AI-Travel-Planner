@@ -195,9 +195,7 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ranked), 2)
         self.assertEqual(ranked[0]["rank"], 1)
         self.assertGreater(ranked[0]["match_score"], ranked[1]["match_score"])
-        self.assertEqual(
-            ranked[0]["offer"].property.property_name, "Luxury Grand Resort"
-        )
+        self.assertEqual(ranked[0]["offer"].property.property_name, "Luxury Grand Resort")
 
     def test_historical_price_trend_tracking(self):
         """Verify historical price tracking and trend observation constraints (Step 14)."""
@@ -225,9 +223,7 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
             "1. Grand Hotel Eiffel - $280/night (4-Star, Guest rating: 9.0/10, 500 reviews)\n"
             "2. Cozy Montmartre Inn - $120/night (3-Star, Guest rating: 8.2/10)\n"
         )
-        offers = parse_raw_hotel_text(
-            raw, destination="Paris", provider_id="tavily_mcp"
-        )
+        offers = parse_raw_hotel_text(raw, destination="Paris", provider_id="tavily_mcp")
         self.assertGreaterEqual(len(offers), 1)
         off = offers[0]
         self.assertEqual(off.data_status, "degraded")
@@ -239,9 +235,7 @@ class TestHotelExpansion(unittest.IsolatedAsyncioTestCase):
     async def test_hotel_provider_facade(self):
         """Verify HotelProvider.search_hotels facade works with registry adapters (Step 12)."""
         provider = HotelProvider()
-        res = await provider.search_hotels(
-            query="Accommodations in Tokyo", tenant_id="test_tenant"
-        )
+        res = await provider.search_hotels(query="Accommodations in Tokyo", tenant_id="test_tenant")
         self.assertIsNotNone(res)
         self.assertEqual(res.domain, "hotel")
         self.assertTrue(res.is_estimate)

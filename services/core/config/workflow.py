@@ -22,9 +22,7 @@ class WorkflowSettings(BaseDomainSettings):
         default=240.0,
         description="Stale execution heartbeat threshold; exceeds provider and synthesis execution budgets",
     )
-    max_domain_attempts: int = Field(
-        default=3, description="Default maximum attempts per domain"
-    )
+    max_domain_attempts: int = Field(default=3, description="Default maximum attempts per domain")
     flight_timeout_seconds: float | None = Field(default=None, ge=1)
     hotel_timeout_seconds: float | None = Field(default=None, ge=1)
     weather_timeout_seconds: float | None = Field(default=None, ge=1)
