@@ -278,9 +278,9 @@ _CONTEXT_MANAGERS = frozenset(
 )
 
 
-def _make_context_dispatch(name: str):
+def _make_context_dispatch(name: str) -> Any:
     @contextlib.asynccontextmanager
-    async def _context_dispatch(*args: Any, **kwargs: Any):
+    async def _context_dispatch(*args: Any, **kwargs: Any) -> Any:
         from services.common import db as facade
 
         async with getattr(facade, name)(*args, **kwargs) as value:
@@ -290,8 +290,8 @@ def _make_context_dispatch(name: str):
     return _context_dispatch
 
 
-def _make_async_dispatch(name: str):
-    async def _async_dispatch(*args: Any, **kwargs: Any):
+def _make_async_dispatch(name: str) -> Any:
+    async def _async_dispatch(*args: Any, **kwargs: Any) -> Any:
         from services.common import db as facade
 
         return await getattr(facade, name)(*args, **kwargs)
@@ -300,8 +300,8 @@ def _make_async_dispatch(name: str):
     return _async_dispatch
 
 
-def _make_sync_dispatch(name: str):
-    def _sync_dispatch(*args: Any, **kwargs: Any):
+def _make_sync_dispatch(name: str) -> Any:
+    def _sync_dispatch(*args: Any, **kwargs: Any) -> Any:
         from services.common import db as facade
 
         return getattr(facade, name)(*args, **kwargs)
@@ -444,7 +444,7 @@ upsert_trip_result = _make_async_dispatch("upsert_trip_result")
 write_outbox = _make_async_dispatch("write_outbox")
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     if name not in __all__:
         raise AttributeError(name)
     if name in _CONTEXT_MANAGERS:

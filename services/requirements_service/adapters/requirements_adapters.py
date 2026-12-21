@@ -77,7 +77,7 @@ class RequirementsProviderAdapter(BaseProviderAdapter):
 class OriznVisaMCPAdapter(RequirementsProviderAdapter):
     """Adapter for Orizn Visa MCP Server (39,585 passport-destination pairs)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "orizn_visa_mcp", "Orizn Visa MCP", SourceAuthority.COMMERCIAL_API
         )
@@ -162,7 +162,7 @@ class OriznVisaMCPAdapter(RequirementsProviderAdapter):
 class DepartiMCPAdapter(RequirementsProviderAdapter):
     """Adapter for Departi MCP Server (406 origins / 42 EU destinations / 90/180-day calculator)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "departi_mcp", "Departi Compliance MCP", SourceAuthority.COMMERCIAL_API
         )
@@ -222,7 +222,7 @@ class DepartiMCPAdapter(RequirementsProviderAdapter):
 class SabreVisaMCPAdapter(RequirementsProviderAdapter):
     """Adapter for Sabre Enterprise GDS Visa & Compliance MCP Server."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "sabre_visa_mcp", "Sabre Enterprise Visa MCP", SourceAuthority.OFFICIAL
         )
@@ -281,7 +281,7 @@ class SabreVisaMCPAdapter(RequirementsProviderAdapter):
 class TravelAdvisoryMCPAdapter(RequirementsProviderAdapter):
     """Adapter for Travel Advisory MCP Server (US State Department & CDC aggregated advisories)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "travel_advisory_mcp", "Travel Advisory MCP", SourceAuthority.OFFICIAL
         )
@@ -348,7 +348,7 @@ class TravelAdvisoryMCPAdapter(RequirementsProviderAdapter):
 class OfficialGovWebMCPAdapter(RequirementsProviderAdapter):
     """Adapter for Official Gov Web MCP (Allowlisted Bright Data / Perplexity Ask on .gov and consular sites)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "official_gov_web_mcp",
             "Official Gov Web MCP",
@@ -452,7 +452,7 @@ class OfficialGovWebMCPAdapter(RequirementsProviderAdapter):
 class WebResearchFallbackMCPAdapter(RequirementsProviderAdapter):
     """Adapter for Web Research Fallback MCP (Secondary web search - discovery only)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "web_research_fallback_mcp",
             "Web Research Fallback MCP",

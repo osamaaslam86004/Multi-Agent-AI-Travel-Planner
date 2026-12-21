@@ -32,13 +32,13 @@ from services.common.llm_provider import (
     BaseLLMProvider,
     GeminiLLMProvider,
     GroqLLMProvider,
-    LLMResult,
     LocalHuggingFaceProvider,
 )
 from services.common.resilience import (
     CircuitBreaker,
     CircuitBreakerOpenException,
 )
+from services.common.schemas import LLMResult
 from services.common.telemetry import get_tracer, record_llm_metrics
 
 logger = logging.getLogger("travelbrain.resilient_chain")
@@ -63,10 +63,10 @@ def calculate_cost_estimate(
 
 class ResilientLLMChain:
     """
-    Orchestrates a 3-tier resilient fallback chain:
-    1. Primary: GroqLLMProvider (High-speed cloud inference)
-    2. Cloud Fallback: GeminiLLMProvider (Google Cloud AI)
-3. Local fallback: ExternalLocalRuntimeProvider (OpenAI-compatible HTTP runtime)
+        Orchestrates a 3-tier resilient fallback chain:
+        1. Primary: GroqLLMProvider (High-speed cloud inference)
+        2. Cloud Fallback: GeminiLLMProvider (Google Cloud AI)
+    3. Local fallback: ExternalLocalRuntimeProvider (OpenAI-compatible HTTP runtime)
     """
 
     def __init__(
@@ -186,7 +186,7 @@ class ResilientLLMChain:
                             f"(Latency: {result.latency_ms:.1f}ms, "
                             f"Tokens: {total_tokens}, Cost: ${cost_est:.6f})"
                         )
-                        return result
+                        return LLMResult.model_validate(result)
                     except (
                         httpx.HTTPError,
                         CircuitBreakerOpenException,
@@ -291,7 +291,7 @@ class ResilientLLMChain:
                             total_tokens=total_tokens,
                             cost_estimate=cost_est,
                         )
-                        return result
+                        return LLMResult.model_validate(result)
                     except (
                         httpx.HTTPError,
                         CircuitBreakerOpenException,

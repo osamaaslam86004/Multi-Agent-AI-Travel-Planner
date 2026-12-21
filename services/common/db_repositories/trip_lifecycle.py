@@ -4,7 +4,7 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from services.common.db_repositories._dispatch import (
     db_create_trip_version,
@@ -262,7 +262,7 @@ async def transition_trip(
             t["lock_version"] = t.get("lock_version", 0) + 1
             t["updated_by"] = target_actor
             t["updated_at"] = datetime.now(UTC).isoformat()
-            return t
+            return cast(dict[str, Any], t)
     raise TripStateConflictError(
         f"Trip '{trip_id}' state changed or transition precondition failed "
         f"(expected state in {source_states}, target '{target_new_status}')"

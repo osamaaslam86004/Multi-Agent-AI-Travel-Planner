@@ -25,9 +25,9 @@ except ImportError:
 
 from pydantic import BaseModel, Field
 
-from services.common.llm_provider import LLMResult
 from services.common.pii_redactor import redact_pii, sanitize_tool_output
 from services.common.resilient_chain import ResilientLLMChain
+from services.common.schemas import LLMResult
 
 logger = logging.getLogger("travelbrain.synthesis_engine")
 last_llm_result_var: contextvars.ContextVar[LLMResult | None] = contextvars.ContextVar(

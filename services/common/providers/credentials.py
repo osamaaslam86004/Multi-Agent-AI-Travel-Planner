@@ -32,7 +32,7 @@ def redact_secrets(text: str) -> str:
     redacted = str(text)
     for pattern in SECRET_PATTERNS:
 
-        def _replace_match(match: re.Match) -> str:
+        def _replace_match(match: re.Match[str]) -> str:
             val = match.group(0)
             if val.lower().startswith("secret"):
                 return "***REDACTED***"

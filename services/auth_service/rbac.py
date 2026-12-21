@@ -5,6 +5,7 @@ role rank hierarchy, escalation ceiling checks, and trip resource access control
 """
 
 import logging
+from typing import Any
 
 from services.auth_service.models import RoleDefinition
 
@@ -175,13 +176,13 @@ def validate_role_assignment(
 
 
 class AuthorizationPolicyRegistry:
-    def __init__(self):
+    def __init__(self) -> None:
         self.roles = ROLES_CATALOG
 
     def resolve_effective_permissions(self, user_roles: list[str]) -> set[str]:
         effective: set[str] = set()
 
-        def _expand(role_key: str):
+        def _expand(role_key: str) -> Any:
             r_clean = role_key.lower().strip()
             role_def = self.roles.get(r_clean)
             if not role_def:

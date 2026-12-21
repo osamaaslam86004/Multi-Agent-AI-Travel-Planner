@@ -205,7 +205,7 @@ class BarrierStateMachine:
             force_str,
             now_str,
         )
-        return res == 1
+        return bool(res == 1)
 
     async def get_barrier_data(
         self, correlation_id: str, tenant_id: str
@@ -214,7 +214,8 @@ class BarrierStateMachine:
         if not self.redis:
             return {}
         barrier_key = self._barrier_key(correlation_id, tenant_id)
-        return await self.redis.hgetall(barrier_key)
+        result = await self.redis.hgetall(barrier_key)
+        return {str(key): str(value) for key, value in result.items()}
 
     async def check_expired_barriers(self) -> list[tuple[str, str]]:
         """Janitor scan: finds barriers whose deadline_ts score <= current_time,

@@ -93,7 +93,7 @@ async def record_llm_usage(
             existing_usage.get("tenant_id") == tenant_id
             and existing_usage.get("idempotency_key") == idempotency_key
         ):
-            return existing_usage["id"]
+            return str(existing_usage["id"])
     _in_memory_db["llm_usage"].append(
         {
             "id": usage_id,

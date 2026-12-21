@@ -86,7 +86,7 @@ class DestinationProviderAdapter(BaseProviderAdapter):
 
 # 1. Official Tourism Web MCP
 class OfficialTourismWebMCPAdapter(DestinationProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "official_tourism_web_mcp",
             "Official Tourism Web MCP Adapter",
@@ -151,7 +151,7 @@ class OfficialTourismWebMCPAdapter(DestinationProviderAdapter):
 
 # 2. US NPS MCP
 class USNPSMCPAdapter(DestinationProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "us_nps_mcp",
             "US National Parks Service MCP",
@@ -216,7 +216,7 @@ class USNPSMCPAdapter(DestinationProviderAdapter):
 
 # 3. OSM Overpass MCP
 class OSMOverpassMCPAdapter(DestinationProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "osm_overpass_mcp",
             "OpenStreetMap Overpass MCP",
@@ -281,7 +281,7 @@ class OSMOverpassMCPAdapter(DestinationProviderAdapter):
 
 # 4. Google Places New MCP
 class GooglePlacesNewMCPAdapter(DestinationProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "google_places_new_mcp",
             "Google Places New MCP Provider",
@@ -346,7 +346,7 @@ class GooglePlacesNewMCPAdapter(DestinationProviderAdapter):
 
 # 5. PredictHQ MCP (Events)
 class PredictHQMCPAdapter(DestinationProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "predicthq_mcp",
             "PredictHQ Event Intelligence MCP",
@@ -411,7 +411,7 @@ class PredictHQMCPAdapter(DestinationProviderAdapter):
 
 # 6. Open-Meteo Climate MCP
 class OpenMeteoMCPAdapter(DestinationProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "open_meteo_mcp",
             "Open-Meteo ERA5 Historical & Climate MCP",
@@ -476,7 +476,7 @@ class OpenMeteoMCPAdapter(DestinationProviderAdapter):
 
 # 7. TripAdvisor Content MCP (UGC)
 class TripAdvisorContentMCPAdapter(DestinationProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "tripadvisor_content_mcp",
             "TripAdvisor UGC Content MCP",
@@ -542,7 +542,7 @@ class TripAdvisorContentMCPAdapter(DestinationProviderAdapter):
 
 # 8. Web Research Fallback MCP
 class WebResearchFallbackMCPAdapter(DestinationProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "web_research_fallback_mcp",
             "Web Research Fallback MCP",

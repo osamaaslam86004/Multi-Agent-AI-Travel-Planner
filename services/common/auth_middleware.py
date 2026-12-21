@@ -205,7 +205,7 @@ async def get_current_user(
 CurrentUserDep = Annotated[AuthenticatedUser, Depends(get_current_user)]
 
 
-def require_roles(*required_roles: str, require_all: bool = False):
+def require_roles(*required_roles: str, require_all: bool = False) -> Any:
     async def role_checker(user: CurrentUserDep) -> AuthenticatedUser:
         if require_all:
             for r in required_roles:
@@ -225,15 +225,15 @@ def require_roles(*required_roles: str, require_all: bool = False):
     return role_checker
 
 
-def require_any_role(*roles: str):
+def require_any_role(*roles: str) -> Any:
     return require_roles(*roles, require_all=False)
 
 
-def require_all_roles(*roles: str):
+def require_all_roles(*roles: str) -> Any:
     return require_roles(*roles, require_all=True)
 
 
-def require_permission(required_permission: str):
+def require_permission(required_permission: str) -> Any:
     async def perm_checker(user: CurrentUserDep) -> AuthenticatedUser:
         if not user.has_permission(required_permission):
             raise HTTPException(
@@ -245,7 +245,7 @@ def require_permission(required_permission: str):
     return perm_checker
 
 
-def require_reauth():
+def require_reauth() -> Any:
     async def reauth_checker(
         request: Request, user: CurrentUserDep
     ) -> AuthenticatedUser:

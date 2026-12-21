@@ -870,13 +870,13 @@ class SAML2Adapter(BaseAuthProviderAdapter):
 class ProviderRegistry:
     """Registry for dynamically managing Identity Provider Adapters."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._adapters: dict[str, BaseAuthProviderAdapter] = {}
         self.register(GoogleOAuthAdapter())
         self.register(MicrosoftEntraAdapter())
         self.register(GitHubOAuthAdapter())
 
-    def register(self, adapter: BaseAuthProviderAdapter):
+    def register(self, adapter: BaseAuthProviderAdapter) -> Any:
         self._adapters[adapter.provider_name] = adapter
 
     def register_generic_oidc(

@@ -78,7 +78,7 @@ class WorkflowSettings(BaseDomainSettings):
         if attempt_count <= 0:
             return 0.0
         delay = self.retry_backoff_base_seconds * (2 ** (attempt_count - 1))
-        return min(delay, self.retry_backoff_max_seconds)
+        return float(min(delay, self.retry_backoff_max_seconds))
 
     @classmethod
     def load(cls) -> "WorkflowSettings":

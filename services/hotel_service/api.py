@@ -1,6 +1,6 @@
 """Hotel Agent Service REST and Health Check API."""
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, status
 
@@ -15,12 +15,12 @@ CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
 
 
 @app.get("/health/live")
-def liveness():
+def liveness() -> Any:
     return {"status": "UP", "service": "hotel-agent-service"}
 
 
 @app.get("/health/ready")
-async def readiness():
+async def readiness() -> Any:
     r = await provider.get_redis()
     if r:
         await r.ping()
@@ -39,6 +39,6 @@ async def readiness():
 
 
 @app.get("/api/v1/hotels/search")
-async def search(query: str, user: CurrentUser):
+async def search(query: str, user: CurrentUser) -> Any:
     """Authenticated direct REST query for hotel data."""
     return await provider.search_hotels(query)

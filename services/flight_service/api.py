@@ -3,7 +3,7 @@ Flight Agent Service REST and Health Check API with Flight Intelligence Endpoint
 """
 
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
@@ -34,12 +34,12 @@ class FlightSearchQueryRequest(BaseModel):
 
 
 @app.get("/health/live")
-def liveness():
+def liveness() -> Any:
     return {"status": "UP", "service": "flight-agent-service"}
 
 
 @app.get("/health/ready")
-async def readiness():
+async def readiness() -> Any:
     r = await provider.get_redis()
     if r:
         await r.ping()
@@ -64,7 +64,7 @@ async def search(
     departure_city: str | None = None,
     destination: str | None = None,
     dates: str | None = None,
-):
+) -> Any:
     """Authenticated direct REST query for flight data."""
     res = await provider.search_flights(
         query=query,
@@ -82,7 +82,7 @@ async def rank_flights(
     user: CurrentUser,
     max_budget: Decimal | None = None,
     direct_only: bool = False,
-):
+) -> Any:
     """
     Flight Intelligence ranking endpoint. Normalizes flight search results,
     evaluates connection risks, and applies transparent preference ranking.

@@ -5,6 +5,7 @@ Centralized Teardown Registry for managing service resources (Redis, DB, HTTP, M
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 logger = logging.getLogger("travelbrain.lifecycle.teardown")
 TeardownCallback = Callable[[], Awaitable[None]] | Callable[[], None]
@@ -27,7 +28,7 @@ class ServiceTeardownRegistry:
             f"Initiating centralized service teardown (deadline: {deadline_seconds}s)..."
         )
 
-        async def _run_teardowns():
+        async def _run_teardowns() -> Any:
             for name, cb in reversed(self._callbacks):
                 try:
                     logger.info(f"Closing resource: {name}...")

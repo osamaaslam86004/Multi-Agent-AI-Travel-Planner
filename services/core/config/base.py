@@ -55,6 +55,7 @@ class BaseDomainSettings(BaseModel):
             if env_val is not None:
                 # Type conversion for basic types
                 annotation = field_info.annotation
+                data[field_name] = env_val
                 if annotation is int or annotation is (int | None):
                     try:
                         data[field_name] = int(env_val)
@@ -68,12 +69,7 @@ class BaseDomainSettings(BaseModel):
                 elif annotation is bool or annotation is (bool | None):
                     data[field_name] = env_val.lower() in ("true", "1", "yes", "on")
                 elif get_origin(annotation) is list or annotation is list:
-                    if isinstance(env_val, str):
-                        data[field_name] = [
-                            item.strip() for item in env_val.split(",") if item.strip()
-                        ]
-                    else:
-                        data[field_name] = env_val
-                else:
-                    data[field_name] = env_val
+                    data[field_name] = [
+                        item.strip() for item in env_val.split(",") if item.strip()
+                    ]
         return cls(**data)

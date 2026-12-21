@@ -5,6 +5,8 @@ implemented outside this persistence package. Existing import paths remain stabl
 
 from __future__ import annotations
 
+from typing import Any
+
 from services.shared.exceptions import (
     AuthorizationError,
     NotFoundError,
@@ -185,7 +187,7 @@ from .db_repositories.workflow import (
 )
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     # Preserve the complete historical module surface, including private diagnostics
     # and mutable pool globals, without copying mutable values into this facade.
     try:

@@ -1,14 +1,14 @@
-from typing import Any
-
 """
 Requirements Agent Background Worker subscribing to Redis Streams with OpenTelemetry tracing (Step 21 & 22).
 """
+
 import asyncio
 import hashlib
 import json
 import logging
 import os
 import signal
+from typing import Any
 
 from aiohttp import web
 
@@ -80,7 +80,7 @@ async def start_health_server() -> None:
     logger.info("Requirements worker health HTTP server running on port 8096")
 
 
-async def process_planning_event(event_id: str, cloud_event: CloudEvent) -> None:
+async def process_planning_event(event_id: str, cloud_event: CloudEvent[Any]) -> None:
     raw_data = cloud_event.data
     if isinstance(raw_data, str):
         payload_dict = json.loads(raw_data)

@@ -2,7 +2,7 @@
 Destination Research Service REST and Health Check API (Step 15 & Step 16).
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, status
 
@@ -46,7 +46,7 @@ async def readiness():
 
 
 @app.post("/api/v1/destination/research")
-async def research(request: DestinationSearchRequest, user: CurrentUser):
+async def research(request: DestinationSearchRequest, user: CurrentUser) -> Any:
     """Authenticated REST request for destination research intelligence (Step 15)."""
     tenant_id = getattr(user, "tenant_id", "default")
     prov_result = await provider.research_destination(

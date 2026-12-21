@@ -79,7 +79,7 @@ class TransportProviderAdapter(BaseProviderAdapter):
 
 
 class GoogleRoutesMCPAdapter(TransportProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "google_routes_mcp",
             "Google Routes & Distance Matrix MCP Adapter",
@@ -162,7 +162,7 @@ class GoogleRoutesMCPAdapter(TransportProviderAdapter):
 
 
 class MapboxMCPAdapter(TransportProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "mapbox_mcp",
             "Mapbox Navigation & Isochrones MCP Adapter",
@@ -247,7 +247,7 @@ class MapboxMCPAdapter(TransportProviderAdapter):
 class ValhallaOSMMCPAdapter(TransportProviderAdapter):
     """Self-hosted OpenStreetMap routing engine (no live traffic timestamp)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "valhalla_osm_mcp",
             "Valhalla OpenStreetMap MCP Adapter",
@@ -328,7 +328,7 @@ class ValhallaOSMMCPAdapter(TransportProviderAdapter):
 
 
 class TripGoMCPAdapter(TransportProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "tripgo_mcp",
             "TripGo Multi-Modal Transit MCP Adapter",
@@ -423,7 +423,7 @@ class TripGoMCPAdapter(TransportProviderAdapter):
 
 
 class OTPTransitMCPAdapter(TransportProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "otp_transit_mcp",
             "OpenTripPlanner MCP Adapter",
@@ -512,7 +512,7 @@ class OTPTransitMCPAdapter(TransportProviderAdapter):
 class RegionalRailMCPAdapter(TransportProviderAdapter):
     """Official European/National Rail MCP adapter (NS, DB, UK Rail)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "regional_rail_mcp",
             "Regional Rail Official MCP Adapter (NS / DB / National Rail)",
@@ -593,7 +593,7 @@ class RegionalRailMCPAdapter(TransportProviderAdapter):
 
 
 class VariFlightTripmatchMCPAdapter(TransportProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "variflight_tripmatch_mcp",
             "VariFlight Air-Rail Tripmatch MCP Adapter",
@@ -671,7 +671,7 @@ class VariFlightTripmatchMCPAdapter(TransportProviderAdapter):
 
 
 class UberMCPAdapter(TransportProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "uber_mcp",
             "Uber Ride-Share & Taxi MCP Adapter",
@@ -774,7 +774,7 @@ class UberMCPAdapter(TransportProviderAdapter):
 
 
 class ExpediaRecsMCPAdapter(TransportProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "expedia_recs_mcp",
             "Expedia Rental Cars MCP Adapter",

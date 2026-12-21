@@ -46,7 +46,7 @@ async def readiness():
 
 
 @app.post("/api/v1/activities/search", response_model=ActivitySearchPayload)
-async def search_activities(request: ActivitySearchRequest, user: CurrentUser):
+async def search_activities(request: ActivitySearchRequest, user: CurrentUser) -> Any:
     """Authenticated REST request for activities search and discovery (Step 17)."""
     tenant_id = getattr(user, "tenant_id", "default")
     max_p = float(request.max_price) if request.max_price is not None else None
@@ -59,7 +59,9 @@ async def search_activities(request: ActivitySearchRequest, user: CurrentUser):
 
 
 @app.post("/api/v1/activities/rain-alternatives", response_model=ActivitySearchPayload)
-async def get_rain_alternatives(request: ActivitySearchRequest, user: CurrentUser):
+async def get_rain_alternatives(
+    request: ActivitySearchRequest, user: CurrentUser
+) -> Any:
     """Authenticated REST request for indoor rain backup activities (Step 18)."""
     tenant_id = getattr(user, "tenant_id", "default")
     return await provider.get_rain_alternatives(

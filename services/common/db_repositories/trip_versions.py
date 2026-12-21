@@ -4,7 +4,7 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from services.common.db_repositories._dispatch import get_trip_by_id
 from services.common.db_repositories.connections import (
@@ -48,7 +48,7 @@ async def db_get_trip_version(
                     return None
     for v in _in_memory_db["trip_versions"]:
         if v.get("trip_id") == trip_id and v.get("version_number") == version_number:
-            return v
+            return cast(dict[str, Any], v)
     return None
 
 
@@ -132,7 +132,7 @@ async def db_create_trip_version(
     pool = await init_db_pool()
     if pool is not None:
 
-        async def _exec(c):
+        async def _exec(c: Any) -> Any:
             async with c.cursor() as cur:
                 # 1. Lock trip row and get metadata
                 await cur.execute(
@@ -408,11 +408,11 @@ async def db_create_trip_version(
                 }
 
         if conn is not None:
-            return await _exec(conn)
+            return str(await _exec(conn))
         else:
             async with get_tenant_conn(tenant_id) as c:
                 if c:
-                    return await _exec(c)
+                    return str(await _exec(c))
     return {
         "version_id": version_id,
         "trip_id": trip_id,

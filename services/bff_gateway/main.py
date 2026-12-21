@@ -126,29 +126,29 @@ def _require_expected_lock_version(value: int | None, request: Request) -> int:
 
 
 class _LazyHTTPClient:
-    async def get(self, *args, **kwargs):
-        return await (await get_httpx_client()).get(*args, **kwargs)
+    async def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await (await get_httpx_client()).get(url, **kwargs)
 
-    async def post(self, *args, **kwargs):
-        return await (await get_httpx_client()).post(*args, **kwargs)
+    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await (await get_httpx_client()).post(url, **kwargs)
 
-    async def put(self, *args, **kwargs):
-        return await (await get_httpx_client()).put(*args, **kwargs)
+    async def put(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await (await get_httpx_client()).put(url, **kwargs)
 
-    async def delete(self, *args, **kwargs):
-        return await (await get_httpx_client()).delete(*args, **kwargs)
+    async def delete(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await (await get_httpx_client()).delete(url, **kwargs)
 
-    async def patch(self, *args, **kwargs):
-        return await (await get_httpx_client()).patch(*args, **kwargs)
+    async def patch(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await (await get_httpx_client()).patch(url, **kwargs)
 
-    async def request(self, *args, **kwargs):
-        return await (await get_httpx_client()).request(*args, **kwargs)
+    async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        return await (await get_httpx_client()).request(method, url, **kwargs)
 
 
 http_client = _LazyHTTPClient()
 
 
-async def periodic_outbox_relay():
+async def periodic_outbox_relay() -> None:
     while True:
         try:
             await relay_outbox(event_bus)
@@ -250,7 +250,7 @@ class InvitationAcceptWebRequest(BaseModel):
 
 
 @app.get("/", response_class=HTMLResponse)
-async def index_page(request: Request):
+async def index_page(request: Request) -> Any:
     if templates:
         return templates.TemplateResponse(
             request=request, name="index.html", context={"request": request}
@@ -291,7 +291,7 @@ async def metrics_endpoint():
 
 
 @app.get("/api/v1/auth/me")
-async def get_current_session_user(request: Request):
+async def get_current_session_user(request: Request) -> Any:
     try:
         session = await session_manager.validate_request(request, check_csrf=False)
         return {
@@ -311,7 +311,7 @@ async def get_current_session_user(request: Request):
 
 # Direct Login Route with MFA challenge support
 @app.post("/api/v1/auth/login")
-async def bff_login(req: LoginRequest, request: Request, response: Response):
+async def bff_login(req: LoginRequest, request: Request, response: Response) -> Any:
     client_ip = request.client.host if request.client else "127.0.0.1"
     rate_ok = await session_manager.check_rate_limit(
         client_identifier=f"login:{client_ip}",
@@ -324,7 +324,8 @@ async def bff_login(req: LoginRequest, request: Request, response: Response):
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many authentication requests.",
         )
-    async with httpx.AsyncClient() as client:
+    client = httpx.AsyncClient()
+    async with client:
         try:
             auth_resp = await client.post(
                 f"{AUTH_SERVICE_URL}/api/v1/auth/login",
@@ -393,8 +394,11 @@ async def bff_login(req: LoginRequest, request: Request, response: Response):
 
 # MFA Verification Route
 @app.post("/api/v1/auth/mfa/verify")
-async def bff_mfa_verify(req: MFAVerifyRequest, request: Request, response: Response):
-    async with httpx.AsyncClient() as client:
+async def bff_mfa_verify(
+    req: MFAVerifyRequest, request: Request, response: Response
+) -> Any:
+    client = httpx.AsyncClient()
+    async with client:
         try:
             auth_resp = await client.post(
                 f"{AUTH_SERVICE_URL}/api/v1/auth/mfa/verify-login",
@@ -460,7 +464,7 @@ async def oidc_login_initiate(
     request: Request,
     redirect_uri: str | None = None,
     org_id: str | None = None,
-):
+) -> Any:
     if provider not in {"google", "entra", "github", "generic_oidc"}:
         raise HTTPException(status_code=400, detail="Unsupported provider")
     callback_uri = redirect_uri or str(
@@ -477,7 +481,8 @@ async def oidc_login_initiate(
         or parsed_callback.netloc != parsed_origin.netloc
     ):
         raise HTTPException(status_code=400, detail="Redirect URI must be same-origin")
-    async with httpx.AsyncClient() as client:
+    client = httpx.AsyncClient()
+    async with client:
         try:
             auth_response = await client.get(
                 f"{AUTH_SERVICE_URL}/api/v1/auth/oidc/authorize-url",
@@ -498,7 +503,7 @@ async def oidc_login_initiate(
 
 
 @app.get("/api/v1/auth/{provider}/callback")
-async def oidc_callback(provider: str, code: str, state: str, request: Request):
+async def oidc_callback(provider: str, code: str, state: str, request: Request) -> Any:
     redirect_uri = str(request.url_for("oidc_callback", provider=provider))
     exchange_payload = {
         "provider": provider,
@@ -506,7 +511,8 @@ async def oidc_callback(provider: str, code: str, state: str, request: Request):
         "redirect_uri": redirect_uri,
         "state": state,
     }
-    async with httpx.AsyncClient() as client:
+    client = httpx.AsyncClient()
+    async with client:
         try:
             resp = await client.post(
                 f"{AUTH_SERVICE_URL}/api/v1/auth/oidc/login",
@@ -557,12 +563,13 @@ async def oidc_callback(provider: str, code: str, state: str, request: Request):
 
 
 @app.post("/api/v1/auth/logout")
-async def bff_logout(request: Request, response: Response):
+async def bff_logout(request: Request, response: Response) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     sid = request.cookies.get(COOKIE_NAME)
     if sid:
         try:
-            async with httpx.AsyncClient() as client:
+            client = httpx.AsyncClient()
+            async with client:
                 await client.post(
                     f"{AUTH_SERVICE_URL}/api/v1/users/me/sessions/revoke",
                     json={"session_id": sid},
@@ -587,10 +594,11 @@ async def bff_logout(request: Request, response: Response):
 
 # Provider Linking Proxies
 @app.post("/api/v1/users/me/providers/link")
-async def proxy_link_provider(request: Request):
+async def proxy_link_provider(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     body = await request.json()
-    async with httpx.AsyncClient() as client:
+    client = httpx.AsyncClient()
+    async with client:
         resp = await client.post(
             f"{AUTH_SERVICE_URL}/api/v1/users/me/providers/link",
             json=body,
@@ -605,9 +613,10 @@ async def proxy_link_provider(request: Request):
 
 
 @app.delete("/api/v1/users/me/providers/unlink/{provider}")
-async def proxy_unlink_provider(provider: str, request: Request):
+async def proxy_unlink_provider(provider: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
-    async with httpx.AsyncClient() as client:
+    client = httpx.AsyncClient()
+    async with client:
         resp = await client.delete(
             f"{AUTH_SERVICE_URL}/api/v1/users/me/providers/{provider}",
             headers={"Authorization": f"Bearer {session.get('jwt')}"},
@@ -622,9 +631,10 @@ async def proxy_unlink_provider(provider: str, request: Request):
 
 # Account Soft-Deletion Proxies
 @app.post("/api/v1/users/me/delete-account")
-async def proxy_delete_account(request: Request):
+async def proxy_delete_account(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
-    async with httpx.AsyncClient() as client:
+    client = httpx.AsyncClient()
+    async with client:
         resp = await client.delete(
             f"{AUTH_SERVICE_URL}/api/v1/users/me",
             headers={"Authorization": f"Bearer {session.get('jwt')}"},
@@ -638,9 +648,10 @@ async def proxy_delete_account(request: Request):
 
 
 @app.post("/api/v1/users/me/cancel-deletion")
-async def proxy_cancel_deletion(request: Request):
+async def proxy_cancel_deletion(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
-    async with httpx.AsyncClient() as client:
+    client = httpx.AsyncClient()
+    async with client:
         resp = await client.post(
             f"{AUTH_SERVICE_URL}/api/v1/users/me/cancel-deletion",
             headers={"Authorization": f"Bearer {session.get('jwt')}"},
@@ -655,14 +666,14 @@ async def proxy_cancel_deletion(request: Request):
 
 # Security Events & Device Management Proxies
 @app.get("/api/v1/users/me/security-events")
-async def proxy_security_events(request: Request):
+async def proxy_security_events(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     history = await db_get_login_history(str(session.get("user_id") or ""), limit=50)
     return {"security_events": history}
 
 
 @app.get("/api/v1/users/me/sessions")
-async def proxy_list_sessions(request: Request):
+async def proxy_list_sessions(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     sessions = await session_manager.list_user_sessions(
         str(session.get("user_id") or ""), _require_tenant_id(session)
@@ -674,14 +685,15 @@ async def proxy_list_sessions(request: Request):
 
 
 @app.delete("/api/v1/users/me/sessions/{sid}")
-async def proxy_revoke_session(sid: str, request: Request):
+async def proxy_revoke_session(sid: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     target = await session_manager.get_session(
         sid, tenant_id=_require_tenant_id(session)
     )
     if not target or target.get("user_id") != session.get("user_id"):
         raise HTTPException(status_code=404, detail="Session not found")
-    async with httpx.AsyncClient() as client:
+    client = httpx.AsyncClient()
+    async with client:
         try:
             upstream = await client.post(
                 f"{AUTH_SERVICE_URL}/api/v1/users/me/sessions/revoke",
@@ -699,9 +711,10 @@ async def proxy_revoke_session(sid: str, request: Request):
 
 
 @app.post("/api/v1/users/me/logout-all")
-async def proxy_logout_all(request: Request, response: Response):
+async def proxy_logout_all(request: Request, response: Response) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
-    async with httpx.AsyncClient() as client:
+    client = httpx.AsyncClient()
+    async with client:
         try:
             upstream = await client.post(
                 f"{AUTH_SERVICE_URL}/api/v1/users/me/logout-all",
@@ -725,7 +738,7 @@ async def proxy_logout_all(request: Request, response: Response):
 # Phase 4 Trip Lifecycle & Itinerary Management REST API Routes
 # ==============================================================================
 @app.post("/api/v1/trips", status_code=201)
-async def create_trip_draft(req: TripCreateRequest, request: Request):
+async def create_trip_draft(req: TripCreateRequest, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id = session["user_id"]
     tenant_id = _require_tenant_id(session)
@@ -750,7 +763,7 @@ async def list_trips(
     limit: int = 20,
     cursor: str | None = None,
     status: str | None = None,
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     res = await db_list_user_trips(
@@ -765,7 +778,7 @@ async def list_trips(
 
 
 @app.get("/api/v1/trips/{trip_id}")
-async def get_trip_detail(trip_id: str, request: Request):
+async def get_trip_detail(trip_id: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -781,7 +794,7 @@ async def get_trip_detail(trip_id: str, request: Request):
 
 
 @app.delete("/api/v1/trips/{trip_id}")
-async def delete_trip(trip_id: str, request: Request):
+async def delete_trip(trip_id: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -796,7 +809,7 @@ async def delete_trip(trip_id: str, request: Request):
 
 
 @app.get("/api/v1/trips/{trip_id}/planning-status")
-async def get_planning_status(trip_id: str, request: Request):
+async def get_planning_status(trip_id: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -811,7 +824,7 @@ async def get_planning_status(trip_id: str, request: Request):
 @app.get("/api/v1/trips/{trip_id}/versions/{version_number}/diff")
 async def get_version_diff(
     trip_id: str, version_number: int, request: Request, against: str = "current"
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -830,7 +843,7 @@ async def get_version_diff(
 @app.post("/api/v1/trips/{trip_id}/versions/{version_number}/restore")
 async def restore_trip_version(
     trip_id: str, version_number: int, req: TripRestoreVersionRequest, request: Request
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -854,7 +867,7 @@ async def restore_trip_version(
 
 
 @app.get("/api/v1/trips/{trip_id}/versions")
-async def list_trip_versions(trip_id: str, request: Request):
+async def list_trip_versions(trip_id: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -906,7 +919,7 @@ async def release_workflow_lock(
 @app.post("/api/v1/trips/{trip_id}/plan", status_code=202)
 async def plan_existing_trip(
     trip_id: str, plan_req: TripPlanRequestV2, request: Request
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -947,7 +960,7 @@ async def plan_existing_trip(
 @app.post("/api/v1/trips/{trip_id}/cancel")
 async def cancel_trip_workflow(
     trip_id: str, cancel_req: TripCancelRequest, request: Request
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1003,7 +1016,7 @@ async def cancel_trip_workflow(
 @app.post("/api/v1/trips/{trip_id}/retry", status_code=202)
 async def retry_trip_domains(
     trip_id: str, retry_req: TripRetryRequest, request: Request
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1027,7 +1040,7 @@ async def retry_trip_domains(
 
 
 @app.post("/api/v1/trips/{trip_id}/archive")
-async def archive_trip(trip_id: str, request: Request):
+async def archive_trip(trip_id: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1045,7 +1058,7 @@ async def archive_trip(trip_id: str, request: Request):
 
 
 @app.post("/api/v1/trips/{trip_id}/restore")
-async def restore_archived_trip(trip_id: str, request: Request):
+async def restore_archived_trip(trip_id: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1063,7 +1076,7 @@ async def restore_archived_trip(trip_id: str, request: Request):
 
 
 @app.post("/api/v1/trips/{trip_id}/duplicate", status_code=201)
-async def duplicate_trip(trip_id: str, request: Request):
+async def duplicate_trip(trip_id: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1081,7 +1094,7 @@ async def duplicate_trip(trip_id: str, request: Request):
 @app.post("/api/v1/trips/{trip_id}/itinerary-items/reorder")
 async def reorder_itinerary_items(
     trip_id: str, req: ItineraryReorderRequest, request: Request
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1108,7 +1121,7 @@ async def reorder_itinerary_items(
 @app.post("/api/v1/trips/{trip_id}/itinerary-items/{item_id}/move")
 async def move_itinerary_item(
     trip_id: str, item_id: str, req: ItineraryMoveRequest, request: Request
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1136,7 +1149,7 @@ async def move_itinerary_item(
 @app.post("/api/v1/trips/{trip_id}/itinerary-items", status_code=201)
 async def add_itinerary_item(
     trip_id: str, req: ItineraryItemCreateRequest, request: Request
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1161,7 +1174,7 @@ async def add_itinerary_item(
 @app.patch("/api/v1/trips/{trip_id}/itinerary-items/{item_id}")
 async def patch_itinerary_item(
     trip_id: str, item_id: str, req: ItineraryItemPatchRequest, request: Request
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1187,7 +1200,7 @@ async def patch_itinerary_item(
 
 
 @app.delete("/api/v1/trips/{trip_id}/itinerary-items/{item_id}")
-async def delete_itinerary_item(trip_id: str, item_id: str, request: Request):
+async def delete_itinerary_item(trip_id: str, item_id: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1212,7 +1225,9 @@ async def delete_itinerary_item(trip_id: str, item_id: str, request: Request):
 
 
 @app.post("/api/v1/trips/{trip_id}/itinerary/regenerate", status_code=202)
-async def regenerate_itinerary(trip_id: str, req: TripPlanRequestV2, request: Request):
+async def regenerate_itinerary(
+    trip_id: str, req: TripPlanRequestV2, request: Request
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1242,7 +1257,7 @@ async def regenerate_itinerary(trip_id: str, req: TripPlanRequestV2, request: Re
 @app.post("/api/v1/plan")
 async def initiate_trip_plan(
     plan_req: TripPlanRequest, request: Request, response: Response
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id = session["user_id"]
     tenant_id = _require_tenant_id(session)
@@ -1269,7 +1284,7 @@ async def initiate_trip_plan(
 
 @app.get("/api/v1/trips/{correlation_id}/stream")
 @app.get("/api/v1/events/stream/{correlation_id}")
-async def stream_planning_events(correlation_id: str, request: Request):
+async def stream_planning_events(correlation_id: str, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     await require_trip_permission(
@@ -1337,7 +1352,9 @@ async def stream_planning_events(correlation_id: str, request: Request):
 
 
 @app.post("/api/v1/trips/{correlation_id}/share")
-async def share_trip(correlation_id: str, req: TripShareWebRequest, request: Request):
+async def share_trip(
+    correlation_id: str, req: TripShareWebRequest, request: Request
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     await require_trip_permission(
@@ -1365,7 +1382,7 @@ async def share_trip(correlation_id: str, req: TripShareWebRequest, request: Req
 @app.patch("/api/v1/trips/{trip_id}")
 async def patch_trip_metadata(
     trip_id: str, patch_req: TripPatchRequest, request: Request
-):
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     trip = await require_trip_permission(
@@ -1390,7 +1407,7 @@ async def patch_trip_metadata(
 
 
 @app.put("/api/v1/auth/profile")
-async def bff_update_profile(request: Request):
+async def bff_update_profile(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     body = await request.json()
     headers = {"Authorization": f"Bearer {session['jwt']}"}
@@ -1408,7 +1425,7 @@ async def bff_update_profile(request: Request):
 
 
 @app.post("/api/v1/auth/magic-link")
-async def bff_magic_link_request(request: Request):
+async def bff_magic_link_request(request: Request) -> Any:
     body = await request.json()
     resp = await http_client.post(
         f"{AUTH_SERVICE_URL}/api/v1/auth/magic-link", json=body
@@ -1421,7 +1438,7 @@ async def bff_magic_link_request(request: Request):
 
 
 @app.post("/api/v1/auth/magic-link/verify")
-async def bff_magic_link_verify(request: Request, response: Response):
+async def bff_magic_link_verify(request: Request, response: Response) -> Any:
     body = await request.json()
     resp = await http_client.post(
         f"{AUTH_SERVICE_URL}/api/v1/auth/magic-link/verify", json=body
@@ -1447,7 +1464,7 @@ async def bff_magic_link_verify(request: Request, response: Response):
 
 
 @app.post("/api/v1/auth/password-reset/request")
-async def bff_password_reset_request(request: Request):
+async def bff_password_reset_request(request: Request) -> Any:
     body = await request.json()
     resp = await http_client.post(
         f"{AUTH_SERVICE_URL}/api/v1/users/recovery", json=body
@@ -1456,7 +1473,7 @@ async def bff_password_reset_request(request: Request):
 
 
 @app.post("/api/v1/auth/password-reset/confirm")
-async def bff_password_reset_confirm(request: Request):
+async def bff_password_reset_confirm(request: Request) -> Any:
     body = await request.json()
     resp = await http_client.post(
         f"{AUTH_SERVICE_URL}/api/v1/users/recovery/confirm", json=body
@@ -1465,7 +1482,7 @@ async def bff_password_reset_confirm(request: Request):
 
 
 @app.post("/api/v1/auth/verify-email/request")
-async def bff_verify_email_request(request: Request):
+async def bff_verify_email_request(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     headers = {"Authorization": f"Bearer {session['jwt']}"}
     resp = await http_client.post(
@@ -1475,7 +1492,7 @@ async def bff_verify_email_request(request: Request):
 
 
 @app.post("/api/v1/auth/verify-email/confirm")
-async def bff_verify_email_confirm(request: Request):
+async def bff_verify_email_confirm(request: Request) -> Any:
     body = await request.json()
     resp = await http_client.post(
         f"{AUTH_SERVICE_URL}/api/v1/users/verify-email/confirm", json=body
@@ -1484,7 +1501,7 @@ async def bff_verify_email_confirm(request: Request):
 
 
 @app.post("/api/v1/auth/invitations")
-async def bff_create_invitation(request: Request):
+async def bff_create_invitation(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     body = await request.json()
     org_id = body.get("org_id", "default")
@@ -1504,7 +1521,7 @@ async def bff_create_invitation(request: Request):
 
 
 @app.post("/api/v1/auth/invitations/accept")
-async def bff_accept_invitation(request: Request):
+async def bff_accept_invitation(request: Request) -> Any:
     body = await request.json()
     resp = await http_client.post(
         f"{AUTH_SERVICE_URL}/api/v1/invitations/accept", json=body
@@ -1517,7 +1534,7 @@ async def bff_accept_invitation(request: Request):
 
 
 @app.post("/api/v1/auth/mfa/enroll")
-async def bff_mfa_enroll(request: Request):
+async def bff_mfa_enroll(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     headers = {"Authorization": f"Bearer {session['jwt']}"}
     resp = await http_client.post(
@@ -1531,7 +1548,7 @@ async def bff_mfa_enroll(request: Request):
 
 
 @app.post("/api/v1/auth/mfa/verify-enrollment")
-async def bff_mfa_verify_enrollment(request: Request):
+async def bff_mfa_verify_enrollment(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     body = await request.json()
     headers = {"Authorization": f"Bearer {session['jwt']}"}
@@ -1546,7 +1563,7 @@ async def bff_mfa_verify_enrollment(request: Request):
 
 
 @app.post("/api/v1/auth/mfa/disable")
-async def bff_mfa_disable(request: Request):
+async def bff_mfa_disable(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     body = await request.json()
     headers = {"Authorization": f"Bearer {session['jwt']}"}
@@ -1563,7 +1580,7 @@ async def bff_mfa_disable(request: Request):
 
 
 @app.post("/api/v1/auth/reauthenticate")
-async def bff_reauthenticate(request: Request):
+async def bff_reauthenticate(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     body = await request.json()
     headers = {"Authorization": f"Bearer {session['jwt']}"}
@@ -1578,7 +1595,7 @@ async def bff_reauthenticate(request: Request):
 
 
 @app.post("/api/v1/auth/refresh")
-async def bff_refresh_tokens(request: Request, response: Response):
+async def bff_refresh_tokens(request: Request, response: Response) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     refresh_token = session.get("refresh_token")
     if not refresh_token:
@@ -1605,7 +1622,7 @@ async def bff_refresh_tokens(request: Request, response: Response):
 
 
 @app.get("/api/v1/auth/organizations")
-async def bff_list_orgs(request: Request):
+async def bff_list_orgs(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=False)
     headers = {"Authorization": f"Bearer {session['jwt']}"}
     resp = await http_client.get(
@@ -1619,7 +1636,7 @@ async def bff_list_orgs(request: Request):
 
 
 @app.post("/api/v1/auth/organizations/switch")
-async def bff_switch_org(request: Request, response: Response):
+async def bff_switch_org(request: Request, response: Response) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     body = await request.json()
     headers = {"Authorization": f"Bearer {session['jwt']}"}
@@ -1653,7 +1670,7 @@ async def bff_switch_org(request: Request, response: Response):
 
 
 @app.post("/api/v1/auth/sso/discover")
-async def bff_sso_discover(request: Request):
+async def bff_sso_discover(request: Request) -> Any:
     body = await request.json()
     resp = await http_client.post(
         f"{AUTH_SERVICE_URL}/api/v1/auth/sso/discover", json=body
@@ -1666,7 +1683,7 @@ async def bff_sso_discover(request: Request):
 
 
 @app.post("/api/v1/auth/saml/acs")
-async def bff_saml_acs(request: Request):
+async def bff_saml_acs(request: Request) -> Any:
     form_data = await request.form()
     saml_resp = form_data.get("SAMLResponse")
     relay_state = str(form_data.get("RelayState") or "/")

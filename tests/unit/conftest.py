@@ -2,9 +2,12 @@
 Unit testing specific fixtures and isolation setup.
 Ensures zero external dependency leaks (PostgreSQL, Redis, Network).
 """
+
 from typing import Any
 from unittest.mock import AsyncMock
+
 import pytest
+
 from services.common.providers.base import BaseProviderAdapter
 from services.common.providers.contracts import (
     CapabilityMetadata,
@@ -19,8 +22,11 @@ from services.common.providers.contracts import (
 )
 from services.common.providers.testing import reset_provider_runtime_state
 from services.common.schemas import ProviderResult
+
+
 class FakeProviderAdapter(BaseProviderAdapter):
     """Configurable Fake Provider Adapter for unit testing platform selection, health, retries, and errors."""
+
     def __init__(
         self,
         provider_id: str = "fake_provider_1",
@@ -58,15 +64,19 @@ class FakeProviderAdapter(BaseProviderAdapter):
         self.cost_per_req = cost_per_req
         self.call_count = 0
         self.closed = False
+
     @property
     def provider_id(self) -> str:
         return self._provider_id
+
     @property
     def provider_name(self) -> str:
         return f"Fake {self._provider_id}"
+
     @property
     def domain(self) -> str:
         return self._domain
+
     def get_capabilities(self) -> dict[str, CapabilityMetadata]:
         res = {}
         for cap in self._capabilities_list:
@@ -77,6 +87,7 @@ class FakeProviderAdapter(BaseProviderAdapter):
                 status=CapabilityStatus.SUPPORTED,
             )
         return res
+
     async def validate_credentials(self) -> CredentialValidationResult:
         return CredentialValidationResult(
             status=CredentialStatus.VALID,
@@ -84,6 +95,7 @@ class FakeProviderAdapter(BaseProviderAdapter):
             is_valid=True,
             message="Fake credentials valid",
         )
+
     async def execute(
         self,
         operation: str = "search",
@@ -102,10 +114,14 @@ class FakeProviderAdapter(BaseProviderAdapter):
             provider_id=self._provider_id,
             provider_name=f"Fake {self._provider_id}",
         )
+
     async def check_health(self) -> ProviderHealthState:
         return self.metadata.health_state
+
     async def close(self) -> None:
         self.closed = True
+
+
 @pytest.fixture(autouse=True)
 def reset_environment_overrides(monkeypatch):
     """Ensure environment mutations don't leak between unit tests."""
@@ -115,21 +131,28 @@ def reset_environment_overrides(monkeypatch):
     )
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
     yield
+
+
 @pytest.fixture(autouse=True)
 def mock_db_pool_for_unit_tests(monkeypatch):
     """Ensure unit tests run with in-memory persistence fallback without real PostgreSQL connection attempts."""
     import services.common.db as db_module
+
     monkeypatch.setattr(db_module, "init_db_pool", AsyncMock(return_value=None))
     monkeypatch.setattr(db_module, "_write_pool", None)
     monkeypatch.setattr(db_module, "_read_pool", None)
     monkeypatch.setattr(db_module, "_pool", None)
     yield
+
+
 @pytest.fixture(autouse=True)
 def reset_provider_global_state():
     """Isolate tests from process-wide provider state (circuit breakers, rate windows, tenant policies)."""
     reset_provider_runtime_state()
     yield
     reset_provider_runtime_state()
+
+
 @pytest.fixture
 def mock_tenant_context():
     return {
@@ -138,8 +161,11 @@ def mock_tenant_context():
         "user_id": "user-test-789",
         "roles": ["traveler"],
     }
+
+
 @pytest.fixture
 def fake_provider_factory():
     def _create(**kwargs):
         return FakeProviderAdapter(**kwargs)
+
     return _create

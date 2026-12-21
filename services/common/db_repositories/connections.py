@@ -29,11 +29,11 @@ try:
 
     _PSYCOPG_ERRORS: tuple[type[BaseException], ...] = (psycopg.Error, PoolTimeout)
 except ImportError:
-    psycopg = None  # type: ignore[assignment, no-redef]
-    psycopg_sql = None  # type: ignore[assignment, no-redef]
-    psycopg_pool = None  # type: ignore[assignment, no-redef]
-    AsyncConnectionPool = None  # type: ignore[assignment, misc, no-redef]
-    PoolTimeout = Exception  # type: ignore[assignment, misc, no-redef]
+    psycopg = None  # type: ignore[assignment]
+    psycopg_sql = None  # type: ignore[assignment]
+    psycopg_pool = None
+    AsyncConnectionPool = None  # type: ignore[assignment, misc]
+    PoolTimeout = Exception  # type: ignore[assignment, misc]
     _PSYCOPG_ERRORS = ()
 
 
@@ -47,7 +47,7 @@ class DatabasePoolExhaustedError(ServiceUnavailableError):
 logger = logging.getLogger("travelbrain.db")
 
 
-def _get_db_settings():
+def _get_db_settings() -> Any:
     return get_settings().db
 
 
@@ -541,7 +541,7 @@ async def db_health_check(
         if pool is None:
             return False
 
-        async def _ping():
+        async def _ping() -> Any:
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute("SELECT 1;")
                 row = await cur.fetchone()
@@ -564,7 +564,7 @@ async def db_replica_health_check(
         if pool is None:
             return False
 
-        async def _ping():
+        async def _ping() -> Any:
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute("SELECT 1;")
                 row = await cur.fetchone()
@@ -592,7 +592,7 @@ async def db_replication_lag_check(service_name: str | None = None) -> dict[str,
                 "status": "replica_unavailable",
             }
 
-        async def _check():
+        async def _check() -> Any:
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute(
                     "SELECT pg_is_in_recovery(), EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()));"

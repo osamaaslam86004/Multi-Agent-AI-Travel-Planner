@@ -3,6 +3,7 @@ Database Domain Settings.
 """
 
 import os
+from typing import Any
 from urllib.parse import quote_plus
 
 from pydantic import Field, model_validator
@@ -92,7 +93,7 @@ class DatabaseSettings(BaseDomainSettings):
     )
 
     @model_validator(mode="after")
-    def validate_pool_configuration(self):
+    def validate_pool_configuration(self) -> Any:
         if self.pool_min_size > self.pool_max_size:
             raise ValueError("POSTGRES_POOL_MIN cannot exceed POSTGRES_POOL_MAX")
         if (

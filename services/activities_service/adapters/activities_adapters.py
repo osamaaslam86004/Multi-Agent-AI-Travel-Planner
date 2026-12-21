@@ -81,7 +81,7 @@ class ActivitiesProviderAdapter(BaseProviderAdapter):
 
 
 class ViatorExperiencesMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "viator_experiences_mcp",
             "Viator Experiences MCP Adapter",
@@ -158,7 +158,7 @@ class ViatorExperiencesMCPAdapter(ActivitiesProviderAdapter):
 
 
 class PeekMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "peek_mcp",
             "Peek Experience MCP Adapter",
@@ -222,7 +222,7 @@ class PeekMCPAdapter(ActivitiesProviderAdapter):
 
 
 class TourRadarMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "tourradar_mcp",
             "TourRadar Multi-Day MCP Adapter",
@@ -257,7 +257,7 @@ class TourRadarMCPAdapter(ActivitiesProviderAdapter):
 
 
 class ExpediaRecsMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "expedia_recs_mcp",
             "Expedia Recommendations MCP Adapter",
@@ -292,7 +292,7 @@ class ExpediaRecsMCPAdapter(ActivitiesProviderAdapter):
 
 
 class GooglePlacesNewMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "google_places_new_mcp",
             "Google Places (New) MCP Adapter",
@@ -359,7 +359,7 @@ class GooglePlacesNewMCPAdapter(ActivitiesProviderAdapter):
 
 
 class OSMOverpassMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "osm_overpass_mcp",
             "OpenStreetMap Overpass MCP Adapter",
@@ -423,7 +423,7 @@ class OSMOverpassMCPAdapter(ActivitiesProviderAdapter):
 
 
 class USNPSMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "us_nps_mcp",
             "US National Park Service MCP Adapter",
@@ -460,7 +460,7 @@ class USNPSMCPAdapter(ActivitiesProviderAdapter):
 
 
 class TicketmasterMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "ticketmaster_mcp",
             "Ticketmaster Venue/Event MCP Adapter",
@@ -503,7 +503,7 @@ class TicketmasterMCPAdapter(ActivitiesProviderAdapter):
 
 
 class PredictHQMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "predicthq_mcp",
             "PredictHQ Event Intelligence MCP Adapter",
@@ -538,7 +538,7 @@ class PredictHQMCPAdapter(ActivitiesProviderAdapter):
 
 
 class TripAdvisorContentMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "tripadvisor_content_mcp",
             "TripAdvisor Content MCP Adapter",
@@ -585,7 +585,7 @@ class TripAdvisorContentMCPAdapter(ActivitiesProviderAdapter):
 
 
 class WebResearchFallbackMCPAdapter(ActivitiesProviderAdapter):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(
             "web_research_fallback_mcp",
             "Web Research Fallback MCP Adapter",

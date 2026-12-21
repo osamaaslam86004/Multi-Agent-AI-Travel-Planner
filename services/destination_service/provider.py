@@ -61,7 +61,7 @@ APPROVED_DESTINATION_TOOLS = {
 class DestinationProviderRegistry:
     """Registry wrapper enforcing platform > tenant > config disable precedence."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._disabled_providers: set[str] = set()
 
     def disable_provider(self, provider_id: str) -> None:
@@ -90,7 +90,7 @@ class DestinationProvider:
         try:
             cmd = getattr(get_settings().mcp, "duckduckgo_mcp_command", None)
             if cmd:
-                return cmd
+                return str(cmd)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Settings duckduckgo_mcp_command not found: %s", exc)
         return os.getenv("DUCKDUCKGO_MCP_COMMAND", "duckduckgo-mcp")
@@ -99,7 +99,7 @@ class DestinationProvider:
         try:
             cmd = getattr(get_settings().mcp, "tavily_mcp_command", None)
             if cmd:
-                return cmd
+                return str(cmd)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Settings tavily_mcp_command error: %s", exc)
         return os.getenv("TAVILY_MCP_COMMAND", "tavily-mcp")

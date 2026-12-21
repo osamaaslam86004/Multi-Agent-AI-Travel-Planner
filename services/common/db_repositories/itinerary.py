@@ -24,11 +24,11 @@ try:
 
     _PSYCOPG_ERRORS: tuple[type[BaseException], ...] = (psycopg.Error, PoolTimeout)
 except ImportError:
-    psycopg = None  # type: ignore[assignment, no-redef]
-    psycopg_sql = None  # type: ignore[assignment, no-redef]
-    psycopg_pool = None  # type: ignore[assignment, no-redef]
-    AsyncConnectionPool = None  # type: ignore[assignment, misc, no-redef]
-    PoolTimeout = Exception  # type: ignore[assignment, misc, no-redef]
+    psycopg = None  # type: ignore[assignment]
+    psycopg_sql = None  # type: ignore[assignment]
+    psycopg_pool = None
+    AsyncConnectionPool = None  # type: ignore[assignment, misc]
+    PoolTimeout = Exception  # type: ignore[assignment, misc]
     _PSYCOPG_ERRORS = ()
 
 logger = logging.getLogger("travelbrain.db")
@@ -338,7 +338,7 @@ async def db_update_itinerary_item(
                             f"Updated itinerary item '{item_id}'",
                             conn=conn,
                         )
-                    return updated
+                    return bool(updated)
     for item in _in_memory_db["itinerary_items"]:
         if item.get("item_id") == item_id:
             item.update(
@@ -438,7 +438,7 @@ async def db_delete_itinerary_item(
                             f"Deleted itinerary item '{item_id}'",
                             conn=conn,
                         )
-                    return deleted
+                    return bool(deleted)
     before = len(_in_memory_db["itinerary_items"])
     _in_memory_db["itinerary_items"] = [
         i for i in _in_memory_db["itinerary_items"] if i.get("item_id") != item_id

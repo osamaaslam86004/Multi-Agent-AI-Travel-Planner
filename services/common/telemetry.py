@@ -71,7 +71,7 @@ def inject_traceparent(
     return carrier
 
 
-def extract_otel_context(carrier: dict[str, Any]):
+def extract_otel_context(carrier: dict[str, Any]) -> Any:
     """Extract OpenTelemetry context from carrier dictionary."""
     if OPENTELEMETRY_AVAILABLE and TraceContextTextMapPropagator is not None:
         return TraceContextTextMapPropagator().extract(carrier)
@@ -81,7 +81,7 @@ def extract_otel_context(carrier: dict[str, Any]):
 _tracer_provider = None
 
 
-def setup_telemetry(service_name: str = "travelbrain", app=None):
+def setup_telemetry(service_name: str = "travelbrain", app: Any = None) -> Any:
     """
     Configures OpenTelemetry TracerProvider with OTLP Exporter
     and instruments FastAPI, HTTPX, and Redis if available.
@@ -125,7 +125,7 @@ def setup_telemetry(service_name: str = "travelbrain", app=None):
         _tracer_provider = provider
         if app is not None:
             try:
-                from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+                from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor  # type: ignore[import-not-found]
 
                 FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
             except Exception:  # noqa: BLE001, S110
@@ -139,28 +139,28 @@ def setup_telemetry(service_name: str = "travelbrain", app=None):
 
 
 class DummySpan:
-    def __enter__(self):
+    def __enter__(self) -> Any:
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
         pass
 
-    def set_attribute(self, key, value):
+    def set_attribute(self, key: Any, value: Any) -> Any:
         pass
 
-    def set_status(self, *args, **kwargs):
+    def set_status(self, *args: Any, **kwargs: Any) -> Any:
         pass
 
-    def record_exception(self, *args, **kwargs):
+    def record_exception(self, *args: Any, **kwargs: Any) -> Any:
         pass
 
 
 class DummyTracer:
-    def start_as_current_span(self, name: str, **kwargs):
+    def start_as_current_span(self, name: str, **kwargs: Any) -> Any:
         return DummySpan()
 
 
-def get_tracer(name: str = "travelbrain"):
+def get_tracer(name: str = "travelbrain") -> Any:
     if OPENTELEMETRY_AVAILABLE and trace is not None:
         t = trace.get_tracer(name)
         if t is not None:
@@ -184,7 +184,7 @@ class LogContextManager:
             tuple[contextvars.ContextVar[Any], contextvars.Token[Any]]
         ] = []
 
-    def __enter__(self):
+    def __enter__(self) -> Any:
         if self.correlation_id is not None:
             self._tokens.append(
                 (correlation_id_var, correlation_id_var.set(self.correlation_id))
@@ -193,14 +193,14 @@ class LogContextManager:
             self._tokens.append((tenant_id_var, tenant_id_var.set(self.tenant_id)))
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
         for var, token in reversed(self._tokens):
             var.reset(token)
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Any:
         return self.__enter__()
 
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
+    async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
         return self.__exit__(exc_type, exc_val, exc_tb)
 
 
@@ -208,7 +208,7 @@ def set_log_context(
     correlation_id: str | None = None,
     tenant_id: str | None = None,
     traceparent: str | None = None,
-):
+) -> Any:
     """Sets logging context variables (correlation_id and tenant_id) and returns context manager."""
     if correlation_id is not None:
         correlation_id_var.set(correlation_id)
@@ -255,7 +255,9 @@ class JSONFormatter(logging.Formatter):
         return json.dumps(log_obj)
 
 
-def configure_logging(level: int = logging.INFO, service_name: str = "travelbrain"):
+def configure_logging(
+    level: int = logging.INFO, service_name: str = "travelbrain"
+) -> Any:
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
     handler = logging.StreamHandler()
@@ -410,31 +412,31 @@ except ImportError:
     Histogram = Any  # type: ignore[misc, assignment]
     Gauge = Any  # type: ignore[misc, assignment]
     Counter = Any  # type: ignore[misc, assignment]
-    OPERATION_DURATION_SECONDS: Any = None  # type: ignore[no-redef, assignment]
-    STREAM_LAG_GAUGE: Any = None  # type: ignore[no-redef, assignment]
-    PENDING_ENTRY_AGE_GAUGE: Any = None  # type: ignore[no-redef, assignment]
-    BARRIER_AGE_GAUGE: Any = None  # type: ignore[no-redef, assignment]
-    CIRCUIT_BREAKER_STATE_GAUGE: Any = None  # type: ignore[no-redef, assignment]
-    REQUESTS_TOTAL: Any = None  # type: ignore[no-redef, assignment]
-    DEGRADED_REQUESTS_TOTAL: Any = None  # type: ignore[no-redef, assignment]
-    ACTIVE_SSE_CONNECTIONS_GAUGE: Any = None  # type: ignore[no-redef, assignment]
-    LLM_TOKENS_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    LLM_COST_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    PROVIDER_CALLS_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    PROVIDER_LATENCY_HISTOGRAM: Any = None  # type: ignore[no-redef, assignment]
-    PROVIDER_TIMEOUT_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    PROVIDER_RETRY_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    PROVIDER_FALLBACK_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    RATE_LIMIT_REJECTIONS_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    QUOTA_REJECTIONS_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    CACHE_OPERATIONS_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    PROVIDER_HEALTH_TRANSITIONS_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    QUALITY_SCORE_HISTOGRAM: Any = None  # type: ignore[no-redef, assignment]
-    SCHEMA_VALIDATION_FAILURES_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    PROVIDER_COST_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    AGENT_EXECUTION_DURATION_HISTOGRAM: Any = None  # type: ignore[no-redef, assignment]
-    AGENT_PARTIAL_COMPLETIONS_COUNTER: Any = None  # type: ignore[no-redef, assignment]
-    AGENT_DOMAIN_FAILURES_COUNTER: Any = None  # type: ignore[no-redef, assignment]
+    OPERATION_DURATION_SECONDS: Any = None  # type: ignore[no-redef]
+    STREAM_LAG_GAUGE: Any = None  # type: ignore[no-redef]
+    PENDING_ENTRY_AGE_GAUGE: Any = None  # type: ignore[no-redef]
+    BARRIER_AGE_GAUGE: Any = None  # type: ignore[no-redef]
+    CIRCUIT_BREAKER_STATE_GAUGE: Any = None  # type: ignore[no-redef]
+    REQUESTS_TOTAL: Any = None  # type: ignore[no-redef]
+    DEGRADED_REQUESTS_TOTAL: Any = None  # type: ignore[no-redef]
+    ACTIVE_SSE_CONNECTIONS_GAUGE: Any = None  # type: ignore[no-redef]
+    LLM_TOKENS_COUNTER: Any = None  # type: ignore[no-redef]
+    LLM_COST_COUNTER: Any = None  # type: ignore[no-redef]
+    PROVIDER_CALLS_COUNTER: Any = None  # type: ignore[no-redef]
+    PROVIDER_LATENCY_HISTOGRAM: Any = None  # type: ignore[no-redef]
+    PROVIDER_TIMEOUT_COUNTER: Any = None  # type: ignore[no-redef]
+    PROVIDER_RETRY_COUNTER: Any = None  # type: ignore[no-redef]
+    PROVIDER_FALLBACK_COUNTER: Any = None  # type: ignore[no-redef]
+    RATE_LIMIT_REJECTIONS_COUNTER: Any = None  # type: ignore[no-redef]
+    QUOTA_REJECTIONS_COUNTER: Any = None  # type: ignore[no-redef]
+    CACHE_OPERATIONS_COUNTER: Any = None  # type: ignore[no-redef]
+    PROVIDER_HEALTH_TRANSITIONS_COUNTER: Any = None  # type: ignore[no-redef]
+    QUALITY_SCORE_HISTOGRAM: Any = None  # type: ignore[no-redef]
+    SCHEMA_VALIDATION_FAILURES_COUNTER: Any = None  # type: ignore[no-redef]
+    PROVIDER_COST_COUNTER: Any = None  # type: ignore[no-redef]
+    AGENT_EXECUTION_DURATION_HISTOGRAM: Any = None  # type: ignore[no-redef]
+    AGENT_PARTIAL_COMPLETIONS_COUNTER: Any = None  # type: ignore[no-redef]
+    AGENT_DOMAIN_FAILURES_COUNTER: Any = None  # type: ignore[no-redef]
 
 
 def _record_observation(
@@ -460,7 +462,7 @@ def observe_duration(
     operation: str,
     histogram: Histogram | None = OPERATION_DURATION_SECONDS,
     status: str = "ok",
-):
+) -> Any:
     """Synchronous context manager to record duration in seconds."""
     start = time.perf_counter()
     current_status = status
@@ -479,7 +481,7 @@ async def observe_duration_async(
     operation: str,
     histogram: Histogram | None = OPERATION_DURATION_SECONDS,
     status: str = "ok",
-):
+) -> Any:
     """Async context manager to record duration in seconds."""
     start = time.perf_counter()
     current_status = status
@@ -500,7 +502,7 @@ def record_llm_metrics(
     completion_tokens: int,
     total_tokens: int,
     cost_estimate: float,
-):
+) -> Any:
     """Record LLM token usage and cost metrics with strict cardinality control."""
     if not PROMETHEUS_AVAILABLE:
         return
@@ -583,7 +585,7 @@ def record_rate_limit_rejection(domain: str, tenant_tier: str = "standard") -> N
         ).inc()
 
 
-def update_breaker_metric(provider_name: str, state_str: str):
+def update_breaker_metric(provider_name: str, state_str: str) -> Any:
     """Record circuit breaker state metric (0=CLOSED, 1=HALF_OPEN, 2=OPEN)."""
     if not PROMETHEUS_AVAILABLE or CIRCUIT_BREAKER_STATE_GAUGE is None:
         return

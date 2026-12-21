@@ -2,7 +2,7 @@
 Travel Requirements & Destination Safety Service REST API (Phase 5.6 - Step 21).
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, status
 
@@ -19,12 +19,12 @@ CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]
 
 
 @app.get("/health/live")
-def liveness():
+def liveness() -> Any:
     return {"status": "UP", "service": "requirements-agent-service"}
 
 
 @app.get("/health/ready")
-async def readiness():
+async def readiness() -> Any:
     r = provider._get_redis()
     if r:
         try:
@@ -46,7 +46,9 @@ async def readiness():
 
 
 @app.post("/api/v1/requirements/search", response_model=RequirementsResearchPayload)
-async def search_requirements(request: RequirementsSearchRequest, user: CurrentUser):
+async def search_requirements(
+    request: RequirementsSearchRequest, user: CurrentUser
+) -> Any:
     """Authenticated REST request for travel requirements and safety advisories (Step 21)."""
     tenant_id = getattr(user, "tenant_id", "default")
     return await provider.search_requirements(request=request, tenant_id=tenant_id)

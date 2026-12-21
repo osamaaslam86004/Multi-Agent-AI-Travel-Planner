@@ -31,7 +31,7 @@ class SecurityStateUnavailable(RuntimeError):
 _in_memory_sec_state: dict[str, Any] = {}
 
 
-async def _redis():
+async def _redis() -> Any:
     client = await get_redis_client()
     settings = get_settings()
     is_prod = settings.app.environment.lower() in ("production", "staging")
@@ -110,7 +110,8 @@ async def consume_once(key: str) -> dict[str, Any] | None:
                 return val if isinstance(val, dict) else None
             except (ValueError, TypeError):
                 pass
-    return _in_memory_sec_state.pop(key, None)
+    state = _in_memory_sec_state.pop(key, None)
+    return dict(state) if isinstance(state, dict) else None
 
 
 async def oauth_begin(

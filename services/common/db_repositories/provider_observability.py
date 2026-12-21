@@ -64,7 +64,7 @@ async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
             and existing.get("tenant_id") == tenant_id
             and existing.get("idempotency_key") == idempotency_key
         ):
-            return existing.get("provenance_id", pid)
+            return str(existing.get("provenance_id", pid))
     prov_dict["provenance_id"] = pid
     _in_memory_db["provider_provenance"].append(prov_dict)
     return pid
@@ -123,7 +123,7 @@ async def db_record_provider_usage(usage: dict[str, Any]) -> str:
             existing.get("tenant_id") == tenant_id
             and existing.get("idempotency_key") == usage["idempotency_key"]
         ):
-            return existing.get("usage_id", usage_id)
+            return str(existing.get("usage_id", usage_id))
     usage["usage_id"] = usage_id
     _in_memory_db["provider_usage"].append(usage)
     return usage_id
@@ -169,7 +169,7 @@ async def db_record_provider_quality_observation(observation: dict[str, Any]) ->
             existing.get("tenant_id") == tenant_id
             and existing.get("idempotency_key") == observation["idempotency_key"]
         ):
-            return existing.get("observation_id", observation_id)
+            return str(existing.get("observation_id", observation_id))
     observation["observation_id"] = observation_id
     _in_memory_db["provider_quality_observations"].append(observation)
     return observation_id

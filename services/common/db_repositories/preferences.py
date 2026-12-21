@@ -3,7 +3,7 @@
 import json
 import logging
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from services.common.db_repositories.connections import (
     _in_memory_db,
@@ -97,5 +97,5 @@ async def db_get_user_preferences(
                     return None
     pref = _in_memory_db["user_preferences"].get(user_id)
     if pref and pref.get("tenant_id", "default") == tenant_id:
-        return pref
+        return cast(dict[str, Any], pref)
     return None

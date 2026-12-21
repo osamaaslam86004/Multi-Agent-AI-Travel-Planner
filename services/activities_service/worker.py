@@ -83,30 +83,12 @@ async def handle_planning_initiated(
     event: CloudEvent[PlanningInitiatedPayload],
 ) -> None:
     data = event.data
-    correlation_id = (
-        data.get("correlation_id") if isinstance(data, dict) else data.correlation_id
-    )
-    tenant_id = (
-        data.get("tenant_id")
-        if isinstance(data, dict)
-        else getattr(data, "tenant_id", "default")
-    )
+    correlation_id = data.correlation_id
+    tenant_id = data.tenant_id
     tenant_id = str(tenant_id).strip() or "default"
-    user_id = (
-        data.get("user_id", "unknown")
-        if isinstance(data, dict)
-        else getattr(data, "user_id", "unknown")
-    )
-    trip_id = (
-        data.get("trip_id")
-        if isinstance(data, dict)
-        else getattr(data, "trip_id", correlation_id)
-    ) or correlation_id
-    requested_domains = (
-        data.get("requested_domains")
-        if isinstance(data, dict)
-        else getattr(data, "requested_domains", None)
-    )
+    user_id = data.user_id
+    trip_id = (data.trip_id) or correlation_id
+    requested_domains = data.requested_domains
     set_log_context(
         correlation_id=correlation_id,
         tenant_id=tenant_id,
@@ -130,12 +112,8 @@ async def handle_planning_initiated(
         if event.id:
             await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
         return
-    query = data.get("user_query") if isinstance(data, dict) else data.user_query
-    destination = (
-        data.get("destination")
-        if isinstance(data, dict)
-        else getattr(data, "destination", None)
-    )
+    query = data.user_query
+    destination = data.destination
     logger.info(f"Processing activity search for trip {correlation_id}")
     await db_update_domain_attempt_state(
         tenant_id=tenant_id,
@@ -155,11 +133,7 @@ async def handle_planning_initiated(
         out_payload = ActivityResultPayload(
             correlation_id=correlation_id,
             trip_id=trip_id,
-            attempt_id=(
-                data.get("attempt_id")
-                if isinstance(data, dict)
-                else getattr(data, "attempt_id", None)
-            ),
+            attempt_id=(data.attempt_id),
             user_id=user_id,
             tenant_id=tenant_id,
             user_query=query,

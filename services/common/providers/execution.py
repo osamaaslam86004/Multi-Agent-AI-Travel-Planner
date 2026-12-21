@@ -246,15 +246,17 @@ class ProviderExecutionEngine:
                     call_deadline = min(adapter_timeout, curr_remaining)
 
                     async def _raw_call(
-                        target_adapter=target_adapter, call_deadline=call_deadline
+                        target_adapter: Any = target_adapter,
+                        call_deadline: Any = call_deadline,
                     ) -> ProviderResult:
                         async with asyncio.timeout(call_deadline):
-                            return await target_adapter.execute(
+                            result = await target_adapter.execute(
                                 operation=operation,
                                 request=request,
                                 context=ctx,
                                 **kwargs,
                             )
+                            return ProviderResult.model_validate(result)
 
                     res: ProviderResult = await breaker.call(_raw_call)
                     call_latency = (time.perf_counter() - call_start) * 1000.0

@@ -109,4 +109,4 @@ class OpenWeatherMCPAdapter(BaseProviderAdapter):
         res.domain = self.domain
         res.provider_id = self.provider_id
         res.provider_name = self.provider_name
-        return res
+        return ProviderResult.model_validate(res)

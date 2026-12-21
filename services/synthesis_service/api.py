@@ -1,5 +1,7 @@
 """Itinerary & Synthesis Service REST and Health Check API."""
 
+from typing import Any
+
 from fastapi import FastAPI, HTTPException, status
 
 from services.common.db import db_health_check
@@ -11,12 +13,12 @@ engine = SynthesisEngine()
 
 
 @app.get("/health/live")
-def liveness():
+def liveness() -> Any:
     return {"status": "UP", "service": "itinerary-synthesis-service"}
 
 
 @app.get("/health/ready")
-async def readiness():
+async def readiness() -> Any:
     db_ok = await db_health_check(service_name="synthesis_service")
     env = get_settings().app.environment.lower()
     if not db_ok and env in ("production", "staging"):

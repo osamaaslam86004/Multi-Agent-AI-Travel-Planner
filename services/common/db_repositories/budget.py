@@ -23,11 +23,11 @@ try:
 
     _PSYCOPG_ERRORS: tuple[type[BaseException], ...] = (psycopg.Error, PoolTimeout)
 except ImportError:
-    psycopg = None  # type: ignore[assignment, no-redef]
-    psycopg_sql = None  # type: ignore[assignment, no-redef]
-    psycopg_pool = None  # type: ignore[assignment, no-redef]
-    AsyncConnectionPool = None  # type: ignore[assignment, misc, no-redef]
-    PoolTimeout = Exception  # type: ignore[assignment, misc, no-redef]
+    psycopg = None  # type: ignore[assignment]
+    psycopg_sql = None  # type: ignore[assignment]
+    psycopg_pool = None
+    AsyncConnectionPool = None  # type: ignore[assignment, misc]
+    PoolTimeout = Exception  # type: ignore[assignment, misc]
     _PSYCOPG_ERRORS = ()
 
 

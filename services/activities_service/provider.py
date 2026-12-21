@@ -61,7 +61,7 @@ osm_breaker = CircuitBreaker(
 class ActivitiesProviderRegistry:
     """Registry wrapper enforcing platform > tenant > config disable precedence."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._disabled_providers: set[str] = set()
 
     def disable_provider(self, provider_id: str) -> None:

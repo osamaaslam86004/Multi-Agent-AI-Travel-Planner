@@ -82,7 +82,7 @@ async def db_delete_saved_item(
                         "DELETE FROM saved_items WHERE saved_id = %s AND user_id = %s;",
                         (saved_id, user_id),
                     )
-                    return cur.rowcount > 0
+                    return bool(cur.rowcount > 0)
     before = len(_in_memory_db["saved_items"])
     _in_memory_db["saved_items"] = [
         s

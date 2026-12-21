@@ -45,7 +45,7 @@ official_gov_breaker = CircuitBreaker(
 class RequirementsProviderRegistry:
     """Registry wrapper for selecting and enabling/disabling requirements providers."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._disabled_providers: set[str] = set()
 
     def disable_provider(self, provider_id: str) -> None:

@@ -5,7 +5,7 @@ import logging
 import secrets
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from services.common.db_repositories.connections import (
     _in_memory_db,
@@ -69,7 +69,7 @@ async def db_get_user_by_email(
         if u.get("email", "").lower() == email_clean:
             if tenant_id and u.get("tenant_id") != tenant_id:
                 continue
-            return u
+            return cast(dict[str, Any], u)
     return None
 
 
@@ -112,7 +112,8 @@ async def db_get_user_by_id(
                             "updated_at": str(row[16]),
                         }
                     return None
-    return _in_memory_db["user_profiles"].get(user_id)
+    profile = _in_memory_db["user_profiles"].get(user_id)
+    return cast(dict[str, Any] | None, profile)
 
 
 async def db_upsert_user_profile(user_dict: dict[str, Any]) -> None:
@@ -194,9 +195,13 @@ async def db_get_user_password(user_id: str) -> str | None:
                     )
                     row = await cur.fetchone()
                     if row:
-                        return row[0]
+                        return str(row[0])
                     return None
-    return _in_memory_db["user_credentials"].get(user_id)
+    credential = _in_memory_db["user_credentials"].get(user_id)
+    password_hash = (
+        credential.get("password_hash") if isinstance(credential, dict) else None
+    )
+    return str(password_hash) if password_hash is not None else None
 
 
 async def db_link_federated_identity(
@@ -244,7 +249,7 @@ async def db_unlink_federated_identity(user_id: str, provider: str) -> int:
                         "DELETE FROM federated_identities WHERE user_id = %s AND provider = %s;",
                         (user_id, provider),
                     )
-                    return cur.rowcount
+                    return int(cur.rowcount)
     before = len(_in_memory_db["federated_identities"])
     _in_memory_db["federated_identities"] = [
         f
@@ -281,7 +286,7 @@ async def db_get_federated_identity(
                     return None
     for fi in _in_memory_db["federated_identities"]:
         if fi["provider"] == provider and fi["issuer"] == issuer and fi["sub"] == sub:
-            return fi
+            return cast(dict[str, Any], fi)
     return None
 
 
@@ -363,7 +368,7 @@ async def db_revoke_role(
                         "DELETE FROM role_assignments WHERE user_id=%s AND role=%s AND scope_type=%s AND scope_id IS NOT DISTINCT FROM %s;",
                         (user_id, role, scope_type, scope_id),
                     )
-                    return cur.rowcount
+                    return int(cur.rowcount)
     before = len(_in_memory_db["role_assignments"])
     _in_memory_db["role_assignments"] = [
         a
@@ -497,7 +502,8 @@ async def db_get_invitation(token: str) -> dict[str, Any] | None:
                             "accepted": row[6],
                         }
                     return None
-    return _in_memory_db["org_invitations"].get(token)
+    invitation = _in_memory_db["org_invitations"].get(token)
+    return cast(dict[str, Any] | None, invitation)
 
 
 async def db_accept_invitation(token: str) -> None:
@@ -555,7 +561,7 @@ async def db_get_scim_token_by_hash(token_hash: str) -> dict[str, Any] | None:
                     return None
     for tok in _in_memory_db["scim_tokens"].values():
         if tok["token_hash"] == token_hash:
-            return tok
+            return cast(dict[str, Any], tok)
     return None
 
 
@@ -589,7 +595,8 @@ async def db_get_idp_config(org_id: str) -> dict[str, Any] | None:
                             "client_secret": row[9],
                         }
                     return None
-    return _in_memory_db["idp_configs"].get(org_id)
+    config = _in_memory_db["idp_configs"].get(org_id)
+    return cast(dict[str, Any] | None, config)
 
 
 async def db_save_idp_config(cfg_dict: dict[str, Any]) -> None:
@@ -721,9 +728,13 @@ async def db_get_scim_user(
                         )
                     row = await cur.fetchone()
                     if row:
-                        return json.loads(row[0]) if isinstance(row[0], str) else row[0]
+                        value = (
+                            json.loads(row[0]) if isinstance(row[0], str) else row[0]
+                        )
+                        return dict(value) if isinstance(value, dict) else None
                     return None
-    return _in_memory_db["scim_users"].get(scim_id)
+    user = _in_memory_db["scim_users"].get(scim_id)
+    return cast(dict[str, Any] | None, user)
 
 
 async def db_delete_scim_user(scim_id: str, org_id: str | None = None) -> bool:
@@ -819,7 +830,8 @@ async def db_get_scim_group(
                             else row[2],
                         }
                     return None
-    return _in_memory_db["scim_groups"].get(group_id)
+    group = _in_memory_db["scim_groups"].get(group_id)
+    return cast(dict[str, Any] | None, group)
 
 
 async def db_delete_scim_group(group_id: str, org_id: str | None = None) -> bool:
@@ -1019,9 +1031,9 @@ async def db_save_active_session(session_dict: dict[str, Any]) -> str:
                             session_dict["expires_at"],
                         ),
                     )
-                return sid
+                return str(sid)
     _in_memory_db["active_sessions"][sid] = session_dict
-    return sid
+    return str(sid)
 
 
 async def db_get_active_sessions(user_id: str) -> list[dict[str, Any]]:
@@ -1307,7 +1319,8 @@ async def db_get_mfa_factor(user_id: str) -> dict[str, Any] | None:
                     "enabled": r[4],
                 }
             return None
-    return _in_memory_db.get("mfa_factors", {}).get(user_id)
+    factor = _in_memory_db.get("mfa_factors", {}).get(user_id)
+    return cast(dict[str, Any] | None, factor)
 
 
 async def db_delete_mfa_factor(user_id: str) -> None:
@@ -1351,7 +1364,8 @@ async def db_get_cancellation_token(token_hash: str) -> dict[str, Any] | None:
             if r:
                 return {"token_hash": r[0], "user_id": r[1], "expires_at": r[2]}
             return None
-    return _in_memory_db.get("cancellation_tokens", {}).get(token_hash)
+    token = _in_memory_db.get("cancellation_tokens", {}).get(token_hash)
+    return cast(dict[str, Any] | None, token)
 
 
 async def db_delete_cancellation_token(token_hash: str) -> None:
@@ -1394,7 +1408,7 @@ async def db_delete_scim_token(token_id: str, org_id: str) -> bool:
                 "DELETE FROM scim_tokens WHERE token_id = %s AND org_id = %s;",
                 (token_id, org_id),
             )
-            return cur.rowcount > 0
+            return bool(cur.rowcount > 0)
     scim_toks = _in_memory_db.get("scim_tokens", {})
     if token_id in scim_toks and scim_toks[token_id].get("org_id") == org_id:
         del scim_toks[token_id]

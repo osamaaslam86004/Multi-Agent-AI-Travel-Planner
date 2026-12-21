@@ -78,11 +78,11 @@ class BaseLLMProvider(ABC):
             cleaned = re.sub(r"^(?:json)?\n?", "", cleaned, flags=re.IGNORECASE)
             cleaned = re.sub(r"\n?$", "", cleaned)
         try:
-            return json.loads(cleaned)
+            return dict(json.loads(cleaned))
         except json.JSONDecodeError:
             match = re.search(r"(\{.*\})", cleaned, re.DOTALL)
             if match:
-                return json.loads(match.group(1))
+                return dict(json.loads(match.group(1)))
             raise ValueError(
                 f"Failed to parse structured JSON from text: {text[:200]}..."
             )
@@ -109,7 +109,7 @@ class GroqLLMProvider(BaseLLMProvider):
     def is_available(self) -> bool:
         return bool(self.api_key and len(self.api_key.strip()) > 5)
 
-    def _get_client(self, temperature: float = 0.3, **kwargs: Any):
+    def _get_client(self, temperature: float = 0.3, **kwargs: Any) -> Any:
         from langchain_groq import ChatGroq
 
         ChatGroq_cls: Any = ChatGroq
@@ -353,8 +353,11 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
         if self.backend == "disabled" or not self.endpoint_url:
             return False
         try:
-            resp = httpx.get(f"{self.endpoint_url}/models", timeout=1.0,
-                             headers={"Authorization": f"Bearer {self.api_key}"})
+            resp = httpx.get(
+                f"{self.endpoint_url}/models",
+                timeout=1.0,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+            )
             self._endpoint_available = resp.status_code == 200
         except (httpx.HTTPError, OSError, ValueError) as exc:
             logger.debug("Local runtime endpoint check failed: %s", exc)
@@ -376,39 +379,66 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
                 formatted.append({"role": "user", "content": str(msg.content)})
         return formatted
 
-    async def _request(self, messages: list[BaseMessage], temperature: float,
-                       response_format: Any = None,
-                       **kwargs: Any) -> tuple[str, dict[str, int], int]:
+    async def _request(
+        self,
+        messages: list[BaseMessage],
+        temperature: float,
+        response_format: Any = None,
+        **kwargs: Any,
+    ) -> tuple[str, dict[str, int], int]:
         if self.backend == "disabled":
             raise RuntimeError("Local inference runtime is disabled")
-        body: dict[str, Any] = {"model": self.model_name,
+        body: dict[str, Any] = {
+            "model": self.model_name,
             "messages": self._convert_messages_to_dict(messages),
-            "temperature": temperature, "max_tokens": kwargs.pop("max_tokens", 1024)}
+            "temperature": temperature,
+            "max_tokens": kwargs.pop("max_tokens", 1024),
+        }
         body.update(kwargs)
         if response_format is not None:
-            schema = (response_format.model_json_schema()
-                      if hasattr(response_format, "model_json_schema") else response_format)
+            schema = (
+                response_format.model_json_schema()
+                if hasattr(response_format, "model_json_schema")
+                else response_format
+            )
             if self.backend == "vllm" and self.structured_mode == "guided_json":
                 body["guided_json"] = schema
             elif self.structured_mode == "json_schema":
-                body["response_format"] = {"type": "json_schema", "json_schema":
-                    {"name": "travel_schema", "strict": True, "schema": schema}}
+                body["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "travel_schema",
+                        "strict": True,
+                        "schema": schema,
+                    },
+                }
             else:
                 body["response_format"] = {"type": "json_object"}
-        async with httpx.AsyncClient(timeout=get_settings().llm.timeout_seconds) as client:
-            response = await client.post(f"{self.endpoint_url}/chat/completions", json=body,
-                headers={"Authorization": f"Bearer {self.api_key}"})
+        async with httpx.AsyncClient(
+            timeout=get_settings().llm.timeout_seconds
+        ) as client:
+            response = await client.post(
+                f"{self.endpoint_url}/chat/completions",
+                json=body,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+            )
             response.raise_for_status()
             data = response.json()
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise RuntimeError("Local runtime returned an invalid chat completion") from exc
+            raise RuntimeError(
+                "Local runtime returned an invalid chat completion"
+            ) from exc
         usage = data.get("usage", {})
-        cached = int(usage.get("prompt_tokens_details", {}).get("cached_tokens", 0) or 0)
-        tokens = {"prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
-                  "completion_tokens": int(usage.get("completion_tokens", 0) or 0),
-                  "total_tokens": int(usage.get("total_tokens", 0) or 0)}
+        cached = int(
+            usage.get("prompt_tokens_details", {}).get("cached_tokens", 0) or 0
+        )
+        tokens = {
+            "prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
+            "completion_tokens": int(usage.get("completion_tokens", 0) or 0),
+            "total_tokens": int(usage.get("total_tokens", 0) or 0),
+        }
         self._endpoint_available = True
         return str(content), tokens, cached
 
@@ -419,11 +449,18 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
         **kwargs: Any,
     ) -> LLMResult:
         start_time = time.perf_counter()
-        content, token_usage, cached = await self._request(messages, temperature, **kwargs)
-        return LLMResult(content=content, provider_name=self.provider_name,
-            model_name=self.model_name, token_usage=token_usage,
+        content, token_usage, cached = await self._request(
+            messages, temperature, **kwargs
+        )
+        return LLMResult(
+            content=content,
+            provider_name=self.provider_name,
+            model_name=self.model_name,
+            token_usage=token_usage,
             latency_ms=round((time.perf_counter() - start_time) * 1000.0, 2),
-            response_cached=cached > 0, prompt_cache_hit_tokens=cached)
+            response_cached=cached > 0,
+            prompt_cache_hit_tokens=cached,
+        )
 
     async def generate_structured(
         self,
@@ -433,7 +470,9 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
         **kwargs: Any,
     ) -> LLMResult:
         started = time.perf_counter()
-        content, tokens, cached = await self._request(messages, temperature, response_format, **kwargs)
+        content, tokens, cached = await self._request(
+            messages, temperature, response_format, **kwargs
+        )
         if hasattr(response_format, "model_validate_json"):
             model = response_format.model_validate_json(content)
             validated = model.model_dump(mode="json")
@@ -441,11 +480,16 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
             validated = json.loads(content)
         if not isinstance(validated, dict):
             raise ValueError("Structured local runtime output must be a JSON object")
-        return LLMResult(content=content, provider_name=self.provider_name,
-            model_name=self.model_name, token_usage=tokens,
+        return LLMResult(
+            content=content,
+            provider_name=self.provider_name,
+            model_name=self.model_name,
+            token_usage=tokens,
             latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
-            structured_data=validated, response_cached=cached > 0,
-            prompt_cache_hit_tokens=cached)
+            structured_data=validated,
+            response_cached=cached > 0,
+            prompt_cache_hit_tokens=cached,
+        )
 
 
 # Backwards-compatible import for existing application wiring.

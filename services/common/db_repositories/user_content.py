@@ -160,7 +160,7 @@ async def db_delete_travel_document(
                         "DELETE FROM travel_documents WHERE doc_id = %s AND user_id = %s;",
                         (doc_id, user_id),
                     )
-                    return cur.rowcount > 0
+                    return bool(cur.rowcount > 0)
     before = len(_in_memory_db["travel_documents"])
     _in_memory_db["travel_documents"] = [
         d
@@ -230,7 +230,7 @@ async def db_mark_notification_read(
                         "UPDATE notifications SET is_read = TRUE WHERE notification_id = %s AND user_id = %s;",
                         (notification_id, user_id),
                     )
-                    return cur.rowcount > 0
+                    return bool(cur.rowcount > 0)
     for n in _in_memory_db["notifications"]:
         if n.get("notification_id") == notification_id and n.get("user_id") == user_id:
             n["is_read"] = True

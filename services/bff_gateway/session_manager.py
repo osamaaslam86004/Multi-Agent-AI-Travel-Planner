@@ -410,4 +410,4 @@ class SessionManager:
         pipeline.zcard(key)
         pipeline.expire(key, window_seconds)
         results = await pipeline.execute()
-        return results[2] <= max_requests
+        return bool(results[2] <= max_requests)

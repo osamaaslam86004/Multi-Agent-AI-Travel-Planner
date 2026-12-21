@@ -3,7 +3,7 @@
 import json
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from services.common.db_repositories.connections import (
     _in_memory_db,
@@ -194,7 +194,7 @@ async def db_get_workflow_attempt(
             att.get("correlation_id") == correlation_id
             or att.get("trip_id") == correlation_id
         ) and att.get("tenant_id") == tenant_id:
-            return att
+            return cast(dict[str, Any], att)
     return None
 
 

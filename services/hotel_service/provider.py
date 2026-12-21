@@ -55,7 +55,7 @@ class HotelProvider:
         try:
             cmd = get_settings().mcp.hotel_mcp_command
             if cmd:
-                return cmd
+                return str(cmd)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Settings hotel_mcp_command not found: %s", exc)
         return os.getenv("DUCKDUCKGO_MCP_COMMAND", "duckduckgo-mcp")
@@ -64,7 +64,7 @@ class HotelProvider:
         try:
             cmd = getattr(get_settings().mcp, "tavily_mcp_command", None)
             if cmd:
-                return cmd
+                return str(cmd)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Settings tavily_mcp_command error: %s", exc)
         return os.getenv("TAVILY_MCP_COMMAND", "tavily-mcp")

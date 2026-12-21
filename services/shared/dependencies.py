@@ -44,13 +44,13 @@ async def register_shared_teardown_callbacks() -> None:
     """Register teardown callbacks for shared resources with central registry."""
     teardown_reg = get_teardown_registry()
 
-    async def _close_http():
+    async def _close_http() -> Any:
         client = await get_httpx_client()
         if client and hasattr(client, "is_closed") and not client.is_closed:
             await client.aclose()
             logger.info("Closed shared HTTPX async client")
 
-    async def _close_redis():
+    async def _close_redis() -> Any:
         client = await get_redis_client()
         if client and hasattr(client, "aclose"):
             await client.aclose()

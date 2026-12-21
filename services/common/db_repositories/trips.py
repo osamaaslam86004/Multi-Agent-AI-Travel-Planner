@@ -4,7 +4,7 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from services.common.db_repositories._dispatch import (
     db_create_trip_version,
@@ -384,8 +384,6 @@ async def upsert_trip_result(
                     # Never invent provider identities, latency, or live status from domain names.
                     provider_results_metadata = provider_results_metadata or {}
                     for dom, metadata in provider_results_metadata.items():
-                        if not isinstance(metadata, dict):
-                            continue
                         provider_id = metadata.get("provider_id") or "unknown"
                         provider_name = (
                             metadata.get("provider_name")
@@ -614,8 +612,6 @@ async def upsert_trip_result(
     t_entry["transport_results"] = transport_results
     t_entry["requirements_results"] = requirements_results
     for domain_name, metadata in (provider_results_metadata or {}).items():
-        if not isinstance(metadata, dict):
-            continue
         stable_key = (
             metadata.get("idempotency_key")
             or f"{metadata.get('event_id') or correlation_id}:{domain_name}"
@@ -884,7 +880,7 @@ async def get_trip_by_id(
             and t.get("tenant_id") == tenant_id
             and (include_deleted or t.get("deleted_at") is None)
         ):
-            return t
+            return cast(dict[str, Any], t)
     return None
 
 

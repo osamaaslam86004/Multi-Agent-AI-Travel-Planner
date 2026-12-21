@@ -152,7 +152,7 @@ ENVIRONMENT = _settings.app.environment.lower()
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> Any:
     async with lifespan_manager(app):
         logger.info("Initializing Auth & Identity Service dependencies...")
         try:
@@ -216,12 +216,12 @@ ReauthDep = Annotated[AuthenticatedUser, Depends(require_reauth())]
 # Health Probes & JWKS
 # ---------------------------------------------------------------------------
 @app.get("/health/live")
-def liveness():
+def liveness() -> Any:
     return {"status": "UP", "service": "auth-identity-service"}
 
 
 @app.get("/health/ready")
-async def readiness():
+async def readiness() -> Any:
     r = await get_redis_client()
     if r:
         await r.ping()
@@ -245,14 +245,14 @@ async def readiness():
 
 
 @app.get("/.well-known/jwks.json", response_model=JWKSResponse)
-def jwks_endpoint():
+def jwks_endpoint() -> Any:
     return get_jwks()
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-def assert_admin_mfa_enrolled(profile: UserProfile):
+def assert_admin_mfa_enrolled(profile: UserProfile) -> Any:
     admin_roles = {
         "platform_owner",
         "platform_administrator",
@@ -274,7 +274,7 @@ def assert_admin_mfa_enrolled(profile: UserProfile):
         )
 
 
-def assert_login_allowed(profile: UserProfile):
+def assert_login_allowed(profile: UserProfile) -> Any:
     if profile.status == AccountStatus.SUSPENDED:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -292,7 +292,7 @@ def assert_login_allowed(profile: UserProfile):
         )
 
 
-async def _check_domain_sso_policy(email: str, method: str = "direct"):
+async def _check_domain_sso_policy(email: str, method: str = "direct") -> Any:
     if "@" not in email:
         raise HTTPException(status_code=400, detail="Valid email address required.")
     domain = email.rsplit("@", 1)[-1].lower().strip()
@@ -318,7 +318,7 @@ async def _check_domain_sso_policy(email: str, method: str = "direct"):
                 )
 
 
-async def _register_refresh_token(token: str):
+async def _register_refresh_token(token: str) -> Any:
     claims = jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
     await refresh_register(
         claims["jti"],
@@ -329,7 +329,7 @@ async def _register_refresh_token(token: str):
     )
 
 
-def _require_org_scope(user: AuthenticatedUser, org_id: str, permission: str):
+def _require_org_scope(user: AuthenticatedUser, org_id: str, permission: str) -> Any:
     if not user.has_permission(permission):
         raise HTTPException(
             status_code=403, detail="Required organization permission denied."
@@ -338,7 +338,7 @@ def _require_org_scope(user: AuthenticatedUser, org_id: str, permission: str):
         raise HTTPException(status_code=403, detail="Organization scope mismatch.")
 
 
-async def _check_device_trust(user_id: str, request: Request, tenant_id: str):
+async def _check_device_trust(user_id: str, request: Request, tenant_id: str) -> Any:
     if not _settings.auth.enforce_device_trust:
         return
     r = await get_redis_client()
@@ -371,7 +371,7 @@ async def _check_device_trust(user_id: str, request: Request, tenant_id: str):
 # Authentication Endpoints
 # ---------------------------------------------------------------------------
 @app.post("/api/v1/auth/sso/discover", response_model=OrgSSODiscoveryResponse)
-async def sso_domain_discovery(req: OrgSSODiscoveryRequest):
+async def sso_domain_discovery(req: OrgSSODiscoveryRequest) -> Any:
     disco = await enterprise_service.discover_sso_by_domain(req.email)
     if not disco:
         raise HTTPException(
@@ -382,7 +382,7 @@ async def sso_domain_discovery(req: OrgSSODiscoveryRequest):
 
 
 @app.post("/api/v1/auth/login", response_model=TokenResponse)
-async def direct_login(req: UserLoginRequest, request: Request):
+async def direct_login(req: UserLoginRequest, request: Request) -> Any:
     if not _settings.auth.enable_dev_login or ENVIRONMENT in ("production", "staging"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -505,7 +505,7 @@ async def direct_login(req: UserLoginRequest, request: Request):
 
 
 @app.post("/api/v1/auth/mfa/verify-login", response_model=TokenResponse)
-async def mfa_verify_login(req: MFAVerifyLoginRequest, request: Request):
+async def mfa_verify_login(req: MFAVerifyLoginRequest, request: Request) -> Any:
     challenge = await consume_mfa_login_challenge(req.mfa_challenge_token)
     if not challenge:
         raise HTTPException(
@@ -558,7 +558,7 @@ async def oidc_authorize_url(
     redirect_uri: str,
     tenant_id: str = "default",
     org_id: str | None = None,
-):
+) -> Any:
     if not redirect_uri.startswith("https://") and ENVIRONMENT in (
         "production",
         "staging",
@@ -621,7 +621,7 @@ async def oidc_authorize_url(
 
 
 @app.post("/api/v1/auth/oidc/login", response_model=TokenResponse)
-async def multi_provider_login(req: MultiProviderLoginRequest, request: Request):
+async def multi_provider_login(req: MultiProviderLoginRequest, request: Request) -> Any:
     tx = await oauth_consume(req.state, req.provider)
     if tx.get("purpose", "login") != "login":
         raise HTTPException(
@@ -778,7 +778,7 @@ async def multi_provider_login(req: MultiProviderLoginRequest, request: Request)
 
 # SAML ACS Route
 @app.get("/api/v1/auth/saml/{org_id}/start")
-async def saml_login_start(org_id: str):
+async def saml_login_start(org_id: str) -> Any:
     cfg = await enterprise_service.get_idp_config(org_id)
     if not cfg or cfg.sso_type != "saml" or not cfg.metadata_xml:
         raise HTTPException(
@@ -820,7 +820,7 @@ async def saml_acs(
     SAMLResponse: str | None = Form(None),
     RelayState: str | None = Form(None),
     req: SAMLACSRequest | None = None,
-):
+) -> Any:
     saml_resp_val = SAMLResponse
     relay_state_val = RelayState
     if not saml_resp_val and req:
@@ -993,7 +993,7 @@ async def saml_acs(
 
 # Token Refresh
 @app.post("/api/v1/auth/refresh", response_model=TokenResponse)
-async def refresh_tokens(req: TokenRefreshRequest):
+async def refresh_tokens(req: TokenRefreshRequest) -> Any:
     try:
         claims = decode_refresh_token(req.refresh_token)
     except (jwt.PyJWTError, ValueError, KeyError, TypeError, AttributeError):
@@ -1070,7 +1070,7 @@ async def refresh_tokens(req: TokenRefreshRequest):
 @app.post("/api/v1/orgs/{org_id}/invitations", response_model=InvitationResponse)
 async def create_invitation_route(
     org_id: str, req: InvitationCreateRequest, user: CurrentUserDep, reauth: ReauthDep
-):
+) -> Any:
     _require_org_scope(user, org_id, "org:manage")
     if not validate_role_assignment(
         user.roles,
@@ -1085,7 +1085,7 @@ async def create_invitation_route(
 
 
 @app.get("/api/v1/invitations/{token}")
-async def get_invitation_route(token: str):
+async def get_invitation_route(token: str) -> Any:
     inv = await lifecycle_service.get_invitation(token)
     if not inv:
         raise HTTPException(
@@ -1095,7 +1095,7 @@ async def get_invitation_route(token: str):
 
 
 @app.post("/api/v1/invitations/accept", response_model=UserProfile)
-async def accept_invitation_route(req: InvitationAcceptRequest):
+async def accept_invitation_route(req: InvitationAcceptRequest) -> Any:
     try:
         inv = await lifecycle_service.get_invitation(req.token)
         if inv and inv.get("email"):
@@ -1109,7 +1109,7 @@ async def accept_invitation_route(req: InvitationAcceptRequest):
 
 # Account Grace Period Soft-Deletion
 @app.post("/api/v1/users/me/delete-account")
-async def delete_my_account(user: CurrentUserDep, reauth: ReauthDep):
+async def delete_my_account(user: CurrentUserDep, reauth: ReauthDep) -> Any:
     profile, cancel_token = await lifecycle_service.schedule_account_deletion(
         user.user_id, grace_period_days=30
     )
@@ -1133,7 +1133,7 @@ async def delete_my_account(user: CurrentUserDep, reauth: ReauthDep):
 
 
 @app.post("/api/v1/users/me/cancel-deletion", response_model=UserProfile)
-async def cancel_my_account_deletion(user: CurrentUserDep):
+async def cancel_my_account_deletion(user: CurrentUserDep) -> Any:
     try:
         return await lifecycle_service.cancel_account_deletion(user.user_id)
     except ValueError as exc:
@@ -1141,7 +1141,7 @@ async def cancel_my_account_deletion(user: CurrentUserDep):
 
 
 @app.post("/api/v1/users/cancel-deletion-by-token", response_model=UserProfile)
-async def cancel_deletion_by_token(body: dict[str, str]):
+async def cancel_deletion_by_token(body: dict[str, str]) -> Any:
     token = body.get("token", "").strip()
     if not token:
         raise HTTPException(status_code=400, detail="Cancellation token is required.")
@@ -1153,12 +1153,12 @@ async def cancel_deletion_by_token(body: dict[str, str]):
 
 # Active Organization Switching
 @app.get("/api/v1/users/me/orgs")
-async def list_my_orgs(user: CurrentUserDep):
+async def list_my_orgs(user: CurrentUserDep) -> Any:
     return await db_get_user_org_memberships(user.user_id)
 
 
 @app.post("/api/v1/users/me/switch-org", response_model=TokenResponse)
-async def switch_active_org(req: SwitchOrgRequest, user: CurrentUserDep):
+async def switch_active_org(req: SwitchOrgRequest, user: CurrentUserDep) -> Any:
     memberships = await db_get_user_org_memberships(user.user_id)
     target_mem = next((m for m in memberships if m["org_id"] == req.org_id), None)
     if not target_mem and not user.has_permission("platform:admin"):
@@ -1204,7 +1204,7 @@ async def switch_active_org(req: SwitchOrgRequest, user: CurrentUserDep):
 
 # Security Events & Login History
 @app.get("/api/v1/users/me/security-events")
-async def get_security_events(user: CurrentUserDep):
+async def get_security_events(user: CurrentUserDep) -> Any:
     history = await lifecycle_service.get_login_history(user.user_id, limit=50)
     return [
         SecurityEventResponse(
@@ -1223,7 +1223,7 @@ async def get_security_events(user: CurrentUserDep):
 
 # Token Revocation
 @app.post("/api/v1/auth/revoke")
-async def revoke_token(req: TokenRevokeRequest, user: CurrentUserDep):
+async def revoke_token(req: TokenRevokeRequest, user: CurrentUserDep) -> Any:
     try:
         claims = decode_signed_token(req.token)
     except (jwt.PyJWTError, ValueError, KeyError, TypeError, AttributeError):
@@ -1253,7 +1253,7 @@ async def revoke_token(req: TokenRevokeRequest, user: CurrentUserDep):
 
 
 @app.post("/api/v1/users/me/sessions/revoke")
-async def revoke_bff_session(req: SessionRevokeRequest, user: CurrentUserDep):
+async def revoke_bff_session(req: SessionRevokeRequest, user: CurrentUserDep) -> Any:
     r = await get_redis_client()
     if r is None:
         raise HTTPException(status_code=503, detail="Session revocation unavailable")
@@ -1292,7 +1292,7 @@ async def revoke_bff_session(req: SessionRevokeRequest, user: CurrentUserDep):
 
 
 @app.post("/api/v1/users/me/logout-all")
-async def revoke_all_sessions(user: CurrentUserDep):
+async def revoke_all_sessions(user: CurrentUserDep) -> Any:
     r = await get_redis_client()
     if r is None:
         raise HTTPException(status_code=503, detail="Session revocation unavailable")
@@ -1331,7 +1331,7 @@ async def revoke_all_sessions(user: CurrentUserDep):
 
 # Password Recovery & Magic Links
 @app.post("/api/v1/auth/magic-link")
-async def request_magic_link(req: MagicLinkRequest):
+async def request_magic_link(req: MagicLinkRequest) -> Any:
     await _check_domain_sso_policy(req.email.lower().strip(), method="magic_link")
     r = await get_redis_client()
     raw_token = secrets.token_urlsafe(32)
@@ -1361,7 +1361,7 @@ async def request_magic_link(req: MagicLinkRequest):
 
 
 @app.post("/api/v1/auth/magic-link/verify", response_model=TokenResponse)
-async def verify_magic_link(req: MagicLinkVerifyRequest, request: Request):
+async def verify_magic_link(req: MagicLinkVerifyRequest, request: Request) -> Any:
     token_hash = hashlib.sha256(req.token.encode("utf-8")).hexdigest()
     r = await get_redis_client()
     if r is None:
@@ -1430,7 +1430,7 @@ async def verify_magic_link(req: MagicLinkVerifyRequest, request: Request):
 
 
 @app.post("/api/v1/users/recovery", status_code=202)
-async def request_account_recovery(req: AccountRecoveryRequest):
+async def request_account_recovery(req: AccountRecoveryRequest) -> Any:
     await _check_domain_sso_policy(req.email.lower().strip(), method="recovery")
     r = await get_redis_client()
     raw_token = secrets.token_urlsafe(32)
@@ -1458,7 +1458,7 @@ async def request_account_recovery(req: AccountRecoveryRequest):
 
 
 @app.post("/api/v1/users/recovery/confirm")
-async def confirm_account_recovery(req: AccountRecoveryConfirmRequest):
+async def confirm_account_recovery(req: AccountRecoveryConfirmRequest) -> Any:
     if len(req.new_password) < _settings.auth.min_password_length:
         raise HTTPException(
             status_code=400,
@@ -1490,7 +1490,7 @@ async def confirm_account_recovery(req: AccountRecoveryConfirmRequest):
 
 
 @app.post("/api/v1/users/verify-email/request", status_code=202)
-async def request_email_verification(user: CurrentUserDep):
+async def request_email_verification(user: CurrentUserDep) -> Any:
     r = await get_redis_client()
     raw_token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
@@ -1504,7 +1504,7 @@ async def request_email_verification(user: CurrentUserDep):
 
 
 @app.post("/api/v1/users/verify-email/confirm")
-async def confirm_email_verification(req: EmailVerifyRequest):
+async def confirm_email_verification(req: EmailVerifyRequest) -> Any:
     r = await get_redis_client()
     token_hash = hashlib.sha256(req.token.encode("utf-8")).hexdigest()
     email = await r.getdel(f"verify_email:{token_hash}") if r else None
@@ -1525,7 +1525,7 @@ async def confirm_email_verification(req: EmailVerifyRequest):
 @app.post("/api/v1/users/me/device-trust")
 async def device_trust_route(
     req: DeviceTrustRequest, user: CurrentUserDep, reauth: ReauthDep, request: Request
-):
+) -> Any:
     if not _settings.auth.enforce_device_trust:
         raise HTTPException(
             status_code=400, detail="Device trust policy is not enabled"
@@ -1558,7 +1558,7 @@ async def device_trust_route(
 
 
 @app.post("/api/v1/users/me/mfa/enroll", response_model=TOTPSetupResponse)
-async def mfa_enroll(user: CurrentUserDep):
+async def mfa_enroll(user: CurrentUserDep) -> Any:
     secret = generate_totp_secret()
     await store_mfa_secret(user.user_id, secret, ttl=600)
     uri = get_totp_uri(secret, user.email)
@@ -1568,7 +1568,7 @@ async def mfa_enroll(user: CurrentUserDep):
 
 
 @app.post("/api/v1/users/me/mfa/verify")
-async def mfa_verify_enrollment(req: TOTPVerifyRequest, user: CurrentUserDep):
+async def mfa_verify_enrollment(req: TOTPVerifyRequest, user: CurrentUserDep) -> Any:
     secret = await consume_mfa_enrollment(user.user_id)
     if not secret or not verify_totp_code(secret, req.code):
         raise HTTPException(
@@ -1588,7 +1588,9 @@ async def mfa_verify_enrollment(req: TOTPVerifyRequest, user: CurrentUserDep):
 
 
 @app.post("/api/v1/users/me/mfa/disable")
-async def mfa_disable(req: TOTPVerifyRequest, user: CurrentUserDep, reauth: ReauthDep):
+async def mfa_disable(
+    req: TOTPVerifyRequest, user: CurrentUserDep, reauth: ReauthDep
+) -> Any:
     secret = await get_mfa_secret(user.user_id)
     if not secret or not verify_totp_code(secret, req.code):
         raise HTTPException(status_code=401, detail="MFA verification failed")
@@ -1602,7 +1604,7 @@ async def mfa_disable(req: TOTPVerifyRequest, user: CurrentUserDep, reauth: Reau
 
 
 @app.post("/api/v1/auth/reauthenticate", response_model=ReauthResponse)
-async def reauthenticate(req: ReauthRequest, user: CurrentUserDep):
+async def reauthenticate(req: ReauthRequest, user: CurrentUserDep) -> Any:
     proof = False
     if req.password:
         stored = await db_get_user_password(user.user_id)
@@ -1635,7 +1637,7 @@ async def reauthenticate(req: ReauthRequest, user: CurrentUserDep):
 # User Account Lifecycle Routes
 # ---------------------------------------------------------------------------
 @app.get("/api/v1/users/me", response_model=UserProfile)
-async def get_my_profile(user: CurrentUserDep):
+async def get_my_profile(user: CurrentUserDep) -> Any:
     profile = await lifecycle_service.get_profile(user.user_id)
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found.")
@@ -1643,7 +1645,7 @@ async def get_my_profile(user: CurrentUserDep):
 
 
 @app.put("/api/v1/users/me", response_model=UserProfile)
-async def update_my_profile(req: ProfileUpdateRequest, user: CurrentUserDep):
+async def update_my_profile(req: ProfileUpdateRequest, user: CurrentUserDep) -> Any:
     return await lifecycle_service.update_profile(
         user.user_id,
         display_name=req.display_name,
@@ -1659,7 +1661,7 @@ async def change_status_route(
     req: AccountStatusChangeRequest,
     user: CurrentUserDep,
     reauth: ReauthDep,
-):
+) -> Any:
     target_id = req.user_id or user.user_id
     if target_id != user.user_id:
         if not user.has_permission("users:manage"):
@@ -1689,7 +1691,7 @@ async def change_status_route(
 
 
 @app.delete("/api/v1/users/me")
-async def delete_my_account_by_delete(user: CurrentUserDep, reauth: ReauthDep):
+async def delete_my_account_by_delete(user: CurrentUserDep, reauth: ReauthDep) -> Any:
     await lifecycle_service.schedule_account_deletion(
         user.user_id, grace_period_days=30
     )
@@ -1700,7 +1702,7 @@ async def delete_my_account_by_delete(user: CurrentUserDep, reauth: ReauthDep):
 
 
 @app.get("/api/v1/users/me/login-history")
-async def get_my_login_history(user: CurrentUserDep):
+async def get_my_login_history(user: CurrentUserDep) -> Any:
     return await lifecycle_service.get_login_history(user.user_id)
 
 
@@ -1710,7 +1712,7 @@ async def get_my_login_history(user: CurrentUserDep):
 @app.get("/api/v1/users/me/providers/{provider}/link/authorize-url")
 async def provider_link_authorize_url(
     provider: str, redirect_uri: str, user: CurrentUserDep
-):
+) -> Any:
     if provider not in {"google", "entra", "github", "generic_oidc"}:
         raise HTTPException(status_code=400, detail="Unsupported provider")
     adapter: BaseAuthProviderAdapter
@@ -1761,7 +1763,7 @@ async def provider_link_authorize_url(
 @app.post("/api/v1/users/me/providers/link", response_model=UserProfile)
 async def link_provider_route(
     req: LinkProviderRequest, user: CurrentUserDep, reauth: ReauthDep
-):
+) -> Any:
     tx = await oauth_consume(req.state, req.provider)
     if (
         tx.get("purpose") != "link"
@@ -1832,7 +1834,9 @@ async def link_provider_route(
 
 
 @app.delete("/api/v1/users/me/providers/{provider}", response_model=UserProfile)
-async def unlink_provider_route(provider: str, user: CurrentUserDep, reauth: ReauthDep):
+async def unlink_provider_route(
+    provider: str, user: CurrentUserDep, reauth: ReauthDep
+) -> Any:
     try:
         return await lifecycle_service.unlink_provider(user.user_id, provider)
     except ValueError as exc:
@@ -1843,7 +1847,7 @@ async def unlink_provider_route(provider: str, user: CurrentUserDep, reauth: Rea
 # RBAC, Delegations & Trip Sharing
 # ---------------------------------------------------------------------------
 @app.get("/api/v1/rbac/roles")
-async def list_rbac_roles(user: CurrentUserDep):
+async def list_rbac_roles(user: CurrentUserDep) -> Any:
     if not user.has_permission("rbac:read") and not user.has_permission("org:manage"):
         raise HTTPException(status_code=403, detail="RBAC catalog access denied")
     return ROLES_CATALOG
@@ -1852,7 +1856,7 @@ async def list_rbac_roles(user: CurrentUserDep):
 @app.post("/api/v1/rbac/roles/assign")
 async def assign_role_route(
     req: RoleAssignmentRequest, user: CurrentUserDep, reauth: ReauthDep
-):
+) -> Any:
     if not user.has_permission("users:manage") and not user.has_permission(
         "org:manage"
     ):
@@ -1921,7 +1925,7 @@ async def assign_role_route(
 
 
 @app.post("/api/v1/rbac/roles/revoke")
-async def revoke_role_route(req: RoleRevocationRequest, user: CurrentUserDep):
+async def revoke_role_route(req: RoleRevocationRequest, user: CurrentUserDep) -> Any:
     if not user.has_permission("users:manage") and not user.has_permission(
         "org:manage"
     ):
@@ -1976,7 +1980,7 @@ async def revoke_role_route(req: RoleRevocationRequest, user: CurrentUserDep):
 @app.post("/api/v1/rbac/delegations")
 async def create_delegated_permission_route(
     req: DelegatedPermissionRequest, user: CurrentUserDep
-):
+) -> Any:
     if not user.has_permission("trips:share") and not user.has_permission(
         "trips:manage"
     ):
@@ -2018,7 +2022,7 @@ async def create_delegated_permission_route(
 
 
 @app.post("/api/v1/trips/share")
-async def share_trip_route(req: TripShareRequest, user: CurrentUserDep):
+async def share_trip_route(req: TripShareRequest, user: CurrentUserDep) -> Any:
     if not user.has_permission("trips:share") and not user.has_permission(
         "trips:manage"
     ):
@@ -2063,7 +2067,7 @@ async def share_trip_route(req: TripShareRequest, user: CurrentUserDep):
 # Enterprise Identity & Per-Org SCIM Tokens
 # ---------------------------------------------------------------------------
 @app.get("/api/v1/orgs/{org_id}/idp-config", response_model=IdPConfigResponse)
-async def get_idp_config_route(org_id: str, user: CurrentUserDep):
+async def get_idp_config_route(org_id: str, user: CurrentUserDep) -> Any:
     _require_org_scope(user, org_id, "sso:read")
     cfg = await enterprise_service.get_idp_config(org_id)
     if not cfg:
@@ -2077,7 +2081,7 @@ async def challenge_org_domain_route(
     domain: str,
     user: CurrentUserDep,
     reauth: ReauthDep,
-):
+) -> Any:
     _require_org_scope(user, org_id, "sso:manage")
     domain_clean = domain.lower().strip().lstrip("@")
     if "." not in domain_clean:
@@ -2101,7 +2105,7 @@ async def verify_org_domain_route(
     user: CurrentUserDep,
     reauth: ReauthDep,
     verification_token: str | None = None,
-):
+) -> Any:
     _require_org_scope(user, org_id, "sso:manage")
     domain_clean = domain.lower().strip().lstrip("@")
     if "." not in domain_clean:
@@ -2120,7 +2124,7 @@ async def verify_org_domain_route(
 @app.post("/api/v1/orgs/{org_id}/idp-config", response_model=IdPConfigResponse)
 async def set_idp_config_route(
     org_id: str, req: IdPConfigRequest, user: CurrentUserDep, reauth: ReauthDep
-):
+) -> Any:
     _require_org_scope(user, org_id, "sso:manage")
     for raw_domain in req.allowed_domains:
         d_clean = raw_domain.lower().strip().lstrip("@")
@@ -2152,7 +2156,9 @@ async def set_idp_config_route(
 
 
 @app.post("/api/v1/orgs/{org_id}/scim-tokens")
-async def issue_org_scim_token(org_id: str, user: CurrentUserDep, reauth: ReauthDep):
+async def issue_org_scim_token(
+    org_id: str, user: CurrentUserDep, reauth: ReauthDep
+) -> Any:
     _require_org_scope(user, org_id, "scim:manage")
     raw_token = f"scim_{secrets.token_urlsafe(32)}"
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
@@ -2180,7 +2186,7 @@ async def verify_scim_token(request: Request, authorization: str = Header(None))
         )
     org_id = tok_rec["org_id"]
     request.state.scim_org_id = org_id
-    return org_id
+    return str(org_id)
 
 
 SCIMAuthDep = Depends(verify_scim_token)
@@ -2191,7 +2197,7 @@ SCIMAuthDep = Depends(verify_scim_token)
 # SCIM 2.0 Discovery & Service Provider Configuration Endpoints (RFC 7643 / 7644)
 # ---------------------------------------------------------------------------
 @app.get("/scim/v2/ServiceProviderConfig")
-async def scim_service_provider_config():
+async def scim_service_provider_config() -> Any:
     return JSONResponse(
         content={
             "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
@@ -2221,7 +2227,7 @@ async def scim_service_provider_config():
 
 
 @app.get("/scim/v2/ResourceTypes")
-async def scim_resource_types():
+async def scim_resource_types() -> Any:
     return JSONResponse(
         content={
             "schemas": ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
@@ -2250,7 +2256,7 @@ async def scim_resource_types():
 
 
 @app.get("/scim/v2/Schemas")
-async def scim_schemas():
+async def scim_schemas() -> Any:
     return JSONResponse(
         content={
             "schemas": ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
@@ -2273,7 +2279,7 @@ async def scim_schemas():
 
 
 @app.get("/api/v1/orgs/{org_id}/scim-tokens")
-async def list_org_scim_tokens(org_id: str, user: CurrentUserDep):
+async def list_org_scim_tokens(org_id: str, user: CurrentUserDep) -> Any:
     if "organization_owner" not in user.roles and "platform_owner" not in user.roles:
         raise HTTPException(
             status_code=403, detail="Insufficient authorization to list SCIM tokens."
@@ -2285,7 +2291,7 @@ async def list_org_scim_tokens(org_id: str, user: CurrentUserDep):
 @app.delete("/api/v1/orgs/{org_id}/scim-tokens/{token_id}")
 async def revoke_org_scim_token(
     org_id: str, token_id: str, user: CurrentUserDep, reauth: ReauthDep
-):
+) -> Any:
     if "organization_owner" not in user.roles and "platform_owner" not in user.roles:
         raise HTTPException(
             status_code=403, detail="Insufficient authorization to revoke SCIM tokens."
@@ -2305,7 +2311,7 @@ async def scim_list_users(
     count: int = 100,
     sortBy: str | None = None,
     sortOrder: str = "ascending",
-):
+) -> Any:
     return await scim_service.list_users(
         org_id=org_id,
         filter_query=filter,
@@ -2319,7 +2325,7 @@ async def scim_list_users(
 @app.post("/scim/v2/Users", response_model=SCIMUserSchema, status_code=201)
 async def scim_create_user(
     request: Request, user: SCIMUserSchema, org_id: str = SCIMAuthDep
-):
+) -> Any:
     try:
         return await scim_service.create_user(user, org_id=org_id)
     except ValueError as exc:
@@ -2327,7 +2333,9 @@ async def scim_create_user(
 
 
 @app.get("/scim/v2/Users/{user_id}", response_model=SCIMUserSchema)
-async def scim_get_user(request: Request, user_id: str, org_id: str = SCIMAuthDep):
+async def scim_get_user(
+    request: Request, user_id: str, org_id: str = SCIMAuthDep
+) -> Any:
     u = await scim_service.get_user(user_id, org_id=org_id)
     if not u:
         raise HTTPException(status_code=404, detail="SCIM User not found.")
@@ -2341,7 +2349,7 @@ async def scim_update_user(
     user: SCIMUserSchema,
     org_id: str = SCIMAuthDep,
     if_match: str | None = Header(None, alias="If-Match"),
-):
+) -> Any:
     try:
         return await scim_service.update_user(
             user_id, user, org_id=org_id, if_match=if_match
@@ -2359,7 +2367,7 @@ async def scim_patch_user(
     patch: SCIMPatchRequest,
     org_id: str = SCIMAuthDep,
     if_match: str | None = Header(None, alias="If-Match"),
-):
+) -> Any:
     try:
         return await scim_service.patch_user(
             user_id, patch.Operations, org_id=org_id, if_match=if_match
@@ -2376,7 +2384,7 @@ async def scim_delete_user(
     user_id: str,
     org_id: str = SCIMAuthDep,
     if_match: str | None = Header(None, alias="If-Match"),
-):
+) -> Any:
     try:
         deleted = await scim_service.delete_user(
             user_id, org_id=org_id, if_match=if_match
@@ -2399,7 +2407,7 @@ async def scim_list_groups(
     count: int = 100,
     sortBy: str | None = None,
     sortOrder: str = "ascending",
-):
+) -> Any:
     return await scim_service.list_groups(
         org_id=org_id,
         filter_query=filter,
@@ -2413,12 +2421,14 @@ async def scim_list_groups(
 @app.post("/scim/v2/Groups", response_model=SCIMGroupSchema, status_code=201)
 async def scim_create_group(
     request: Request, group: SCIMGroupSchema, org_id: str = SCIMAuthDep
-):
+) -> Any:
     return await scim_service.create_group(group, org_id=org_id)
 
 
 @app.get("/scim/v2/Groups/{group_id}", response_model=SCIMGroupSchema)
-async def scim_get_group(request: Request, group_id: str, org_id: str = SCIMAuthDep):
+async def scim_get_group(
+    request: Request, group_id: str, org_id: str = SCIMAuthDep
+) -> Any:
     group = await scim_service.get_group(group_id, org_id=org_id)
     if not group:
         raise HTTPException(status_code=404, detail="SCIM Group not found")
@@ -2432,7 +2442,7 @@ async def scim_update_group(
     group: SCIMGroupSchema,
     org_id: str = SCIMAuthDep,
     if_match: str | None = Header(None, alias="If-Match"),
-):
+) -> Any:
     try:
         return await scim_service.update_group(
             group_id, group, org_id=org_id, if_match=if_match
@@ -2450,7 +2460,7 @@ async def scim_patch_group(
     patch: SCIMPatchRequest,
     org_id: str = SCIMAuthDep,
     if_match: str | None = Header(None, alias="If-Match"),
-):
+) -> Any:
     try:
         return await scim_service.patch_group(
             group_id, patch.Operations, org_id=org_id, if_match=if_match
@@ -2467,7 +2477,7 @@ async def scim_delete_group(
     group_id: str,
     org_id: str = SCIMAuthDep,
     if_match: str | None = Header(None, alias="If-Match"),
-):
+) -> Any:
     try:
         deleted = await scim_service.delete_group(
             group_id, org_id=org_id, if_match=if_match
@@ -2482,7 +2492,7 @@ async def scim_delete_group(
 
 
 @app.get("/api/v1/auth/saml/metadata")
-async def saml_sp_metadata_route():
+async def saml_sp_metadata_route() -> Any:
     from services.auth_service.adapters import SAML2Adapter
 
     metadata_xml = SAML2Adapter.generate_sp_metadata(
@@ -2493,7 +2503,9 @@ async def saml_sp_metadata_route():
 
 
 @app.post("/api/v1/admin/users/{user_id}/mfa/reset")
-async def admin_reset_mfa_route(user_id: str, user: CurrentUserDep, reauth: ReauthDep):
+async def admin_reset_mfa_route(
+    user_id: str, user: CurrentUserDep, reauth: ReauthDep
+) -> Any:
     caller_rank = get_max_caller_rank(user.roles)
     if caller_rank < 60:
         raise HTTPException(

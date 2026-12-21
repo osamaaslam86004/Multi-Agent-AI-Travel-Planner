@@ -170,10 +170,10 @@ class EventBus:
             if self._allow_dummy_mode:
 
                 class DummyPubSub:
-                    async def subscribe(self, *a, **kw):
+                    async def subscribe(self, *a: Any, **kw: Any) -> Any:
                         pass
 
-                    async def get_message(self, *a, **kw):
+                    async def get_message(self, *a: Any, **kw: Any) -> Any:
                         return None
 
                 return DummyPubSub()

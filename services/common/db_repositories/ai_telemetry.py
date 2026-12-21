@@ -70,14 +70,14 @@ async def db_record_ai_generation(generation: dict[str, Any]) -> str:
                         ),
                     )
                     row = await cur.fetchone()
-                    return row[0]
+                    return str(row[0])
     for existing in _in_memory_db["ai_generation_records"]:
         if (
             existing.get("tenant_id") == tenant_id
             and existing.get("idempotency_key") == idempotency_key
         ):
             existing.update({k: v for k, v in generation.items() if v is not None})
-            return existing["generation_id"]
+            return str(existing["generation_id"])
     generation["generation_id"] = generation_id
     _in_memory_db["ai_generation_records"].append(generation)
     return generation_id

@@ -233,7 +233,7 @@ def _get_nested_attr(obj: Any, path: str) -> Any:
     return curr
 
 
-def evaluate_scim_filter(resource_dict: dict, filter_query: str) -> bool:
+def evaluate_scim_filter(resource_dict: dict[str, Any], filter_query: str) -> bool:
     if not filter_query or not filter_query.strip():
         return True
     q = filter_query.strip()
@@ -283,17 +283,19 @@ def evaluate_scim_filter(resource_dict: dict, filter_query: str) -> bool:
     elif op == "ew":
         return s_val.endswith(t_val)
     elif op == "gt":
-        return val > target_val
+        return bool(val > target_val)
     elif op == "ge":
-        return val >= target_val
+        return bool(val >= target_val)
     elif op == "lt":
-        return val < target_val
+        return bool(val < target_val)
     elif op == "le":
-        return val <= target_val
+        return bool(val <= target_val)
     return True
 
 
-def apply_scim_patch(resource_dict: dict, operations: list[SCIMPatchOperation]) -> dict:
+def apply_scim_patch(
+    resource_dict: dict[str, Any], operations: list[SCIMPatchOperation]
+) -> dict[str, Any]:
     updated = json.loads(json.dumps(resource_dict))
     for op in operations:
         op_type = op.op.lower()
@@ -333,10 +335,10 @@ def apply_scim_patch(resource_dict: dict, operations: list[SCIMPatchOperation]) 
                 curr[last_part] = val
             elif op_type == "remove":
                 curr.pop(last_part, None)
-    return updated
+    return dict(updated)
 
 
-def calculate_scim_version(resource_dict: dict) -> str:
+def calculate_scim_version(resource_dict: dict[str, Any]) -> str:
     serialized = json.dumps(resource_dict, sort_keys=True)
     h = hashlib.md5(serialized.encode("utf-8")).hexdigest()
     return f'W/"{h}"'
