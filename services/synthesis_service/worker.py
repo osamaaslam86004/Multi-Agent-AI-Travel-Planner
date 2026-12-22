@@ -61,10 +61,10 @@ from services.contracts.streams import (
 )
 from services.core.config import get_settings
 from services.synthesis_service.barrier import BarrierStateMachine
+from services.synthesis_service.itinerary_contracts import project_to_legacy
 from services.synthesis_service.synthesizer import (
     SynthesisEngine,
     detect_domain_conflicts,
-    normalize_synthesis_output,
 )
 
 configure_structured_logging()
@@ -239,18 +239,22 @@ async def execute_synthesis(
         synthesis_timeout = get_settings().workflow.synthesis_timeout_seconds
         with tracer.start_as_current_span("synthesis.execute", context=otel_ctx):
             async with asyncio.timeout(synthesis_timeout):
-                itinerary, final_response = await engine.synthesize_plan(
+                structured_result = await engine.synthesize_canonical(
                     user_query=clean_query,
-                    flight_results=clean_flights,
-                    hotel_results=clean_hotels,
-                    weather_results=clean_weather,
-                    destination_results=clean_dest,
-                    activities_results=clean_act,
-                    transport_results=clean_trans,
-                    requirements_results=clean_req,
                     tenant_id=tenant_id,
+                    evidence_by_domain={
+                        "flight": clean_flights,
+                        "hotel": clean_hotels,
+                        "weather": clean_weather,
+                        "destination": clean_dest,
+                        "activities": clean_act,
+                        "transport": clean_trans,
+                        "requirements": clean_req,
+                    },
                     provider_metadata=provider_results_metadata,
                 )
+                itinerary = structured_result.narrative
+                final_response = structured_result.narrative
         workflow_mode = data.get("workflow_mode") or data.get("mode") or "full"
         target_day = (
             int(data["target_day"])
@@ -265,7 +269,7 @@ async def execute_synthesis(
             and str(data.get("expected_version_number")).isdigit()
             else None
         )
-        gen_items, gen_budgets = normalize_synthesis_output(clean_query, itinerary, final_response)
+        gen_items, gen_budgets = project_to_legacy(structured_result.structured_data)
         out_payload = SynthesisCompletedPayload(
             correlation_id=correlation_id,
             user_id=user_id,
@@ -298,8 +302,11 @@ async def execute_synthesis(
             expected_version_number=expected_version,
             itinerary_items=gen_items,
             budget_entries=gen_budgets,
-            llm_calls=1,
             provider_results_metadata=provider_results_metadata,
+            schema_version=structured_result.schema_version,
+            structured_itinerary=structured_result.structured_data.model_dump(mode="json"),
+            itinerary_validation=structured_result.validation.model_dump(mode="json"),
+            llm_calls=structured_result.generation.repair_attempts + 1,
         )
         out_event = CloudEvent[SynthesisCompletedPayload](
             id=f"{correlation_id}:synthesis:{expected_version if expected_version is not None else 'base'}",
