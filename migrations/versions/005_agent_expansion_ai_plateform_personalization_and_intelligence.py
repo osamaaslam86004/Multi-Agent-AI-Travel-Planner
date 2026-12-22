@@ -13,12 +13,33 @@ depends_on = None
 def upgrade() -> None:
     op.execute("SET lock_timeout = '5s';")
     op.execute("""
+        ALTER TABLE user_preferences
+            ADD COLUMN IF NOT EXISTS personalization_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS inferred_preferences_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS preference_sources JSONB NOT NULL DEFAULT '{}'::jsonb,
+            ADD COLUMN IF NOT EXISTS preference_scope VARCHAR(24) NOT NULL DEFAULT 'user',
+            ADD COLUMN IF NOT EXISTS preference_confirmed BOOLEAN NOT NULL DEFAULT TRUE,
+            ADD COLUMN IF NOT EXISTS additional_preferences JSONB NOT NULL DEFAULT '{}'::jsonb;
+        CREATE TABLE IF NOT EXISTS user_preference_audit (
+            audit_id VARCHAR(64) PRIMARY KEY,
+            tenant_id VARCHAR(64) NOT NULL,
+            user_id VARCHAR(64) NOT NULL,
+            action VARCHAR(24) NOT NULL,
+            changed_fields JSONB NOT NULL DEFAULT '[]'::jsonb,
+            occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        ALTER TABLE user_preference_audit ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE user_preference_audit FORCE ROW LEVEL SECURITY;
+        CREATE POLICY tenant_iso_user_preference_audit ON user_preference_audit FOR ALL
+            USING (tenant_id = current_setting('app.current_tenant_id', false))
+            WITH CHECK (tenant_id = current_setting('app.current_tenant_id', false));
         ALTER TABLE llm_usage
             ADD COLUMN IF NOT EXISTS trip_id VARCHAR(64),
             ADD COLUMN IF NOT EXISTS attempt_id VARCHAR(64),
             ADD COLUMN IF NOT EXISTS event_id VARCHAR(128),
             ADD COLUMN IF NOT EXISTS agent_name VARCHAR(96),
             ADD COLUMN IF NOT EXISTS task_name VARCHAR(128),
+            ADD COLUMN IF NOT EXISTS prompt_id VARCHAR(128),
             ADD COLUMN IF NOT EXISTS prompt_version VARCHAR(96),
             ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(192);
         ALTER TABLE provider_provenance
@@ -39,11 +60,20 @@ def upgrade() -> None:
             correlation_id VARCHAR(128) NOT NULL,
             attempt_id VARCHAR(64),
             event_id VARCHAR(128),
+            user_id VARCHAR(64),
+            agent_id VARCHAR(96),
             agent_name VARCHAR(96) NOT NULL,
+            task_type VARCHAR(96),
             task_name VARCHAR(128) NOT NULL,
             provider VARCHAR(64),
             model VARCHAR(96),
+            prompt_id VARCHAR(128),
             prompt_version VARCHAR(96),
+            output_schema_version VARCHAR(24),
+            validation_status VARCHAR(24),
+            fallback_used BOOLEAN NOT NULL DEFAULT FALSE,
+            fallback_decisions JSONB NOT NULL DEFAULT '[]'::jsonb,
+            traceparent VARCHAR(256),
             status VARCHAR(24) NOT NULL,
             input_hash VARCHAR(64),
             output_hash VARCHAR(64),

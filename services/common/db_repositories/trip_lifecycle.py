@@ -16,6 +16,7 @@ from services.common.db_repositories.connections import (
     get_tenant_conn,
     init_db_pool,
 )
+from services.common.agents.planner import AgentPlanner
 from services.core.config import get_settings
 from services.shared.exceptions import TripStateConflictError
 
@@ -364,6 +365,12 @@ async def db_start_trip_planning(
                     s_date = str(t_row[8]) if t_row[8] else None
                     e_date = str(t_row[9]) if t_row[9] else None
                     dates_str = f"{s_date} to {e_date}" if s_date and e_date else None
+                    execution_plan = AgentPlanner().plan(
+                        {"origin": departure_city, "destination": destination, "dates": dates_str,
+                         "query": effective_query}, set(requested_domains or ["flight", "hotel", "weather", "synthesis"])
+                    )
+                    selected_domains = sorted({domain for agent in execution_plan.selected_agents
+                                               for domain in AgentPlanner().registry.get(agent).domains})
                     # 3. Build PlanningInitiatedPayload dictionary
                     payload_dict = {
                         "trip_id": real_trip_id,
@@ -381,13 +388,15 @@ async def db_start_trip_planning(
                         "workflow_mode": mode,
                         "target_day": target_day,
                         "target_section": target_section,
-                        "requested_domains": requested_domains
-                        or [
-                            "flight",
-                            "hotel",
-                            "weather",
-                            "synthesis",
-                        ],
+                        "requested_domains": selected_domains,
+                        "agent_execution_plan": {
+                            "plan_version": execution_plan.plan_version,
+                            "registry_version": execution_plan.registry_version,
+                            "selected_agents": execution_plan.selected_agents,
+                            "skipped_agents": execution_plan.skipped_agents,
+                            "execution_order": execution_plan.execution_order,
+                            "budgets": execution_plan.budgets,
+                        },
                         "preserve_user_edits": preserve_user_edits,
                         "expected_version_number": lock_ver,
                         "idempotency_key": idem_key,
@@ -419,9 +428,9 @@ async def db_start_trip_planning(
                         INSERT INTO trip_workflow_attempts (
                             attempt_id, tenant_id, trip_id, correlation_id, idempotency_key,
                             workflow_mode, status, requested_domains, attempt_number,
-                            started_at, deadline_at, created_by, created_at, updated_at
+                            domain_states, started_at, deadline_at, created_by, created_at, updated_at
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s, 'RUNNING', %s::jsonb, %s, NOW(), NOW() + INTERVAL '300 seconds', %s, NOW(), NOW())
+                        VALUES (%s, %s, %s, %s, %s, %s, 'RUNNING', %s::jsonb, %s, %s::jsonb, NOW(), NOW() + INTERVAL '300 seconds', %s, NOW(), NOW())
                         ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;
                         """,
                         (
@@ -431,10 +440,9 @@ async def db_start_trip_planning(
                             cid,
                             idem_key,
                             mode,
-                            json.dumps(
-                                requested_domains or ["flight", "hotel", "weather", "synthesis"]
-                            ),
+                            json.dumps(selected_domains),
                             attempt_count,
+                            json.dumps({"agent_execution_plan": payload_dict["agent_execution_plan"]}),
                             user_id,
                         ),
                     )

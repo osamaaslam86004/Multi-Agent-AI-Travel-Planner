@@ -114,6 +114,7 @@ from .db_repositories.outbox import (
     write_outbox,
 )
 from .db_repositories.preferences import (
+    db_delete_user_preferences,
     db_get_user_preferences,
     db_save_user_preferences,
 )
@@ -262,6 +263,7 @@ __all__ = [
     "db_get_user_org_memberships",
     "db_get_user_password",
     "db_get_user_preferences",
+    "db_delete_user_preferences",
     "db_get_user_roles_for_org",
     "db_get_version_diff",
     "db_get_workflow_attempt",

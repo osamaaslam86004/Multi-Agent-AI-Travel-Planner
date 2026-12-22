@@ -39,6 +39,7 @@ __all__ = (
     "db_delete_scim_token",
     "db_delete_scim_user",
     "db_delete_travel_document",
+    "db_delete_user_preferences",
     "db_duplicate_trip",
     "db_get_active_sessions",
     "db_get_budget_entries",
@@ -171,6 +172,7 @@ _ASYNC_CALLS = frozenset(
         "db_delete_scim_token",
         "db_delete_scim_user",
         "db_delete_travel_document",
+        "db_delete_user_preferences",
         "db_duplicate_trip",
         "db_get_active_sessions",
         "db_get_budget_entries",
@@ -338,6 +340,7 @@ db_delete_scim_group = _make_async_dispatch("db_delete_scim_group")
 db_delete_scim_token = _make_async_dispatch("db_delete_scim_token")
 db_delete_scim_user = _make_async_dispatch("db_delete_scim_user")
 db_delete_travel_document = _make_async_dispatch("db_delete_travel_document")
+db_delete_user_preferences = _make_async_dispatch("db_delete_user_preferences")
 db_duplicate_trip = _make_async_dispatch("db_duplicate_trip")
 db_get_active_sessions = _make_async_dispatch("db_get_active_sessions")
 db_get_budget_entries = _make_async_dispatch("db_get_budget_entries")
@@ -363,6 +366,7 @@ db_get_user_linked_providers = _make_async_dispatch("db_get_user_linked_provider
 db_get_user_org_memberships = _make_async_dispatch("db_get_user_org_memberships")
 db_get_user_password = _make_async_dispatch("db_get_user_password")
 db_get_user_preferences = _make_async_dispatch("db_get_user_preferences")
+db_delete_user_preferences = _make_async_dispatch("db_delete_user_preferences")
 db_get_user_roles_for_org = _make_async_dispatch("db_get_user_roles_for_org")
 db_get_version_diff = _make_async_dispatch("db_get_version_diff")
 db_get_workflow_attempt = _make_async_dispatch("db_get_workflow_attempt")

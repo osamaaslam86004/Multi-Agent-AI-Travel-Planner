@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date as Date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
@@ -49,8 +49,8 @@ class FlightDetails(BaseModel):
 class AccommodationDetails(BaseModel):
     model_config = ConfigDict(extra="forbid")
     property_name: str | None = None
-    check_in: date | None = None
-    check_out: date | None = None
+    check_in: Date | None = None
+    check_out: Date | None = None
     address: str | None = None
 
 
@@ -84,7 +84,7 @@ class ItineraryItemContract(BaseModel):
 class ItineraryDayContract(BaseModel):
     model_config = ConfigDict(extra="forbid")
     day_number: int = Field(ge=1, le=366)
-    date: date | None = None
+    date: Date | None = None
     destination: str | None = None
     items: list[ItineraryItemContract] = Field(default_factory=list)
 
@@ -97,18 +97,29 @@ class BudgetLineContract(BaseModel):
     evidence_refs: list[str] = Field(default_factory=list)
 
 
+class ClaimContract(BaseModel):
+    claim_id: str
+    text: str
+    domain: str
+    evidence_refs: list[str] = Field(default_factory=list)
+    status: str = "AI_INFERENCE"
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    conflicts: list[str] = Field(default_factory=list)
+
+
 class ItineraryDocument(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: str = "1.0"
     title: str
     destination: str | None = None
-    start_date: date | None = None
-    end_date: date | None = None
+    start_date: Date | None = None
+    end_date: Date | None = None
     days: list[ItineraryDayContract] = Field(default_factory=list)
     budget_lines: list[BudgetLineContract] = Field(default_factory=list)
     budget_total: Decimal | None = Field(default=None, ge=0)
     budget_currency: str | None = Field(default=None, min_length=3, max_length=3)
     evidence: list[EvidenceReference] = Field(default_factory=list)
+    claims: list[ClaimContract] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     confidence: float | None = Field(default=None, ge=0, le=1)
 
@@ -138,6 +149,8 @@ class GenerationMetadata(BaseModel):
     model: str | None = None
     generated_at: datetime = Field(default_factory=datetime.utcnow)
     repair_attempts: int = 0
+    personalization_applied: list[str] = Field(default_factory=list)
+    personalization_ignored: list[str] = Field(default_factory=list)
 
 
 class ItineraryResponseEnvelope(BaseModel):
@@ -195,7 +208,7 @@ def validate_itinerary(document: ItineraryDocument) -> ItineraryValidation:
         if (
             document.start_date
             and day.date
-            and day.date != date.fromordinal(document.start_date.toordinal() + day.day_number - 1)
+            and day.date != Date.fromordinal(document.start_date.toordinal() + day.day_number - 1)
         ):
             add(
                 "DAY_DATE_MISMATCH",

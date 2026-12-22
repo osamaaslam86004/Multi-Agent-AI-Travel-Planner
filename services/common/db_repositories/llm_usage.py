@@ -40,6 +40,7 @@ async def record_llm_usage(
     event_id: str | None = None,
     agent_name: str | None = None,
     task_name: str | None = None,
+    prompt_id: str | None = None,
     prompt_version: str | None = None,
     idempotency_key: str | None = None,
 ) -> str:
@@ -58,8 +59,8 @@ async def record_llm_usage(
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "INSERT INTO llm_usage (id, tenant_id, user_id, correlation_id, provider, model, prompt_tokens, completion_tokens, total_tokens, latency_ms, cost_estimate, trip_id, attempt_id, event_id, agent_name, task_name, prompt_version, idempotency_key) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                        "INSERT INTO llm_usage (id, tenant_id, user_id, correlation_id, provider, model, prompt_tokens, completion_tokens, total_tokens, latency_ms, cost_estimate, trip_id, attempt_id, event_id, agent_name, task_name, prompt_id, prompt_version, idempotency_key) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                         "ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING;",
                         (
                             usage_id,
@@ -78,6 +79,7 @@ async def record_llm_usage(
                             event_id,
                             agent_name,
                             task_name,
+                            prompt_id,
                             prompt_version,
                             idempotency_key,
                         ),
@@ -107,6 +109,7 @@ async def record_llm_usage(
             "event_id": event_id,
             "agent_name": agent_name,
             "task_name": task_name,
+            "prompt_id": prompt_id,
             "prompt_version": prompt_version,
             "idempotency_key": idempotency_key,
         }

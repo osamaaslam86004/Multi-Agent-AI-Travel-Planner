@@ -14,6 +14,24 @@ from services.common.db_repositories.connections import (
 logger = logging.getLogger("travelbrain.db")
 
 
+async def db_delete_user_preferences(user_id: str, tenant_id: str = "default") -> bool:
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute("DELETE FROM user_preferences WHERE user_id = %s AND tenant_id = %s", (user_id, tenant_id))
+                    deleted = cur.rowcount > 0
+                    if deleted:
+                        await cur.execute("INSERT INTO user_preference_audit (audit_id, tenant_id, user_id, action, changed_fields) VALUES (%s, %s, %s, 'DELETE', '[\"all\"]'::jsonb)", (f"pa_{uuid.uuid4().hex[:16]}", tenant_id, user_id))
+                    return deleted
+    prefs = _in_memory_db["user_preferences"].get(user_id)
+    if prefs and prefs.get("tenant_id", "default") == tenant_id:
+        del _in_memory_db["user_preferences"][user_id]
+        return True
+    return False
+
+
 async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
     pref_id = prefs.get("preference_id") or f"pref_{uuid.uuid4().hex[:12]}"
     user_id = prefs["user_id"]
@@ -32,13 +50,18 @@ async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
                         "INSERT INTO user_preferences (preference_id, user_id, tenant_id, preferred_currency, preferred_pace, "
-                        "budget_tier, dietary_restrictions, preferred_airlines, preferred_hotel_chains, accessibility_needs) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb) "
+                        "budget_tier, dietary_restrictions, preferred_airlines, preferred_hotel_chains, accessibility_needs, "
+                        "personalization_enabled, inferred_preferences_enabled, preference_sources, preference_scope, preference_confirmed, "
+                        "additional_preferences) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s::jsonb) "
                         "ON CONFLICT (user_id) DO UPDATE SET "
                         "preferred_currency = EXCLUDED.preferred_currency, preferred_pace = EXCLUDED.preferred_pace, "
                         "budget_tier = EXCLUDED.budget_tier, dietary_restrictions = EXCLUDED.dietary_restrictions, "
                         "preferred_airlines = EXCLUDED.preferred_airlines, preferred_hotel_chains = EXCLUDED.preferred_hotel_chains, "
-                        "accessibility_needs = EXCLUDED.accessibility_needs, updated_at = NOW();",
+                        "accessibility_needs = EXCLUDED.accessibility_needs, personalization_enabled = EXCLUDED.personalization_enabled, "
+                        "inferred_preferences_enabled = EXCLUDED.inferred_preferences_enabled, preference_sources = EXCLUDED.preference_sources, "
+                        "preference_scope = EXCLUDED.preference_scope, preference_confirmed = EXCLUDED.preference_confirmed, "
+                        "additional_preferences = EXCLUDED.additional_preferences, updated_at = NOW();",
                         (
                             pref_id,
                             user_id,
@@ -50,10 +73,20 @@ async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
                             airlines,
                             hotels,
                             accessibility,
+                            bool(prefs.get("personalization_enabled", False)),
+                            bool(prefs.get("inferred_preferences_enabled", False)),
+                            json.dumps(prefs.get("preference_sources", {})),
+                            prefs.get("preference_scope", "user"),
+                            bool(prefs.get("preference_confirmed", True)),
+                            json.dumps(prefs.get("additional_preferences", {})),
                         ),
                     )
+                    await cur.execute(
+                        "INSERT INTO user_preference_audit (audit_id, tenant_id, user_id, action, changed_fields) VALUES (%s, %s, %s, 'UPSERT', %s::jsonb)",
+                        (f"pa_{uuid.uuid4().hex[:16]}", tenant_id, user_id, json.dumps(sorted(prefs.keys() - {"user_id", "tenant_id"}))),
+                    )
                 return
-    _in_memory_db["user_preferences"][user_id] = prefs
+    _in_memory_db["user_preferences"][user_id] = dict(prefs, preference_id=pref_id, tenant_id=tenant_id)
 
 
 async def db_get_user_preferences(
@@ -66,7 +99,8 @@ async def db_get_user_preferences(
                 async with conn.cursor() as cur:
                     await cur.execute(
                         "SELECT preference_id, user_id, tenant_id, preferred_currency, preferred_pace, budget_tier, "
-                        "dietary_restrictions, preferred_airlines, preferred_hotel_chains, accessibility_needs, created_at, updated_at "
+                        "dietary_restrictions, preferred_airlines, preferred_hotel_chains, accessibility_needs, created_at, updated_at, "
+                        "personalization_enabled, inferred_preferences_enabled, preference_sources, preference_scope, preference_confirmed, additional_preferences "
                         "FROM user_preferences WHERE user_id = %s;",
                         (user_id,),
                     )
@@ -93,6 +127,12 @@ async def db_get_user_preferences(
                             else row[9],
                             "created_at": str(row[10]) if row[10] else None,
                             "updated_at": str(row[11]) if row[11] else None,
+                            "personalization_enabled": bool(row[12]),
+                            "inferred_preferences_enabled": bool(row[13]),
+                            "preference_sources": json.loads(row[14]) if isinstance(row[14], str) else row[14],
+                            "preference_scope": row[15],
+                            "preference_confirmed": bool(row[16]),
+                            "additional_preferences": json.loads(row[17]) if isinstance(row[17], str) else row[17],
                         }
                     return None
     pref = _in_memory_db["user_preferences"].get(user_id)

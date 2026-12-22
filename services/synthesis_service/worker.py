@@ -10,6 +10,8 @@ import json
 import logging
 import os
 import signal
+import time
+from datetime import UTC, datetime
 from typing import Any
 
 from aiohttp import web
@@ -23,6 +25,7 @@ except ImportError:
     pass
 from services.common.db import (
     db_health_check,
+    db_get_user_preferences,
     db_is_event_processed,
     db_is_workflow_cancelled,
     db_is_workflow_current,
@@ -239,22 +242,51 @@ async def execute_synthesis(
         synthesis_timeout = get_settings().workflow.synthesis_timeout_seconds
         with tracer.start_as_current_span("synthesis.execute", context=otel_ctx):
             async with asyncio.timeout(synthesis_timeout):
-                structured_result = await engine.synthesize_canonical(
-                    user_query=clean_query,
-                    tenant_id=tenant_id,
-                    evidence_by_domain={
-                        "flight": clean_flights,
-                        "hotel": clean_hotels,
-                        "weather": clean_weather,
-                        "destination": clean_dest,
-                        "activities": clean_act,
-                        "transport": clean_trans,
-                        "requirements": clean_req,
-                    },
-                    provider_metadata=provider_results_metadata,
-                )
+                generation_started = time.perf_counter()
+                saved_preferences = await db_get_user_preferences(user_id, tenant_id=tenant_id)
+                from services.common.personalization import resolve_preferences
+                preference_context = resolve_preferences(saved_preferences, relevant_fields={
+                    "preferred_currency", "preferred_pace", "budget_tier", "dietary_restrictions",
+                    "preferred_airlines", "preferred_hotel_chains", "accessibility_needs",
+                    "additional_preferences",
+                }, inferred_opt_in=bool((saved_preferences or {}).get("inferred_preferences_enabled", False)))
+                try:
+                    structured_result = await engine.synthesize_canonical(
+                        user_query=clean_query, tenant_id=tenant_id,
+                        evidence_by_domain={"flight": clean_flights, "hotel": clean_hotels,
+                                             "weather": clean_weather, "destination": clean_dest,
+                                             "activities": clean_act, "transport": clean_trans,
+                                             "requirements": clean_req},
+                        provider_metadata=provider_results_metadata,
+                        personalization_context=preference_context.values,
+                    )
+                except Exception as generation_error:
+                    failed_llm = engine.last_result
+                    await db_record_ai_generation({
+                        "tenant_id": tenant_id, "trip_id": trip_id, "correlation_id": correlation_id,
+                        "attempt_id": attempt_id, "user_id": user_id, "agent_name": "synthesis",
+                        "traceparent": traceparent,
+                        "task_name": "trip_plan_synthesis", "prompt_id": engine.PROMPT_ID,
+                        "prompt_version": engine.PROMPT_VERSION,
+                        "output_schema_version": "1.0", "validation_status": "FAILED",
+                        "fallback_used": any(d.get("outcome") == "failed" for d in engine.chain.last_route_decisions),
+                        "fallback_decisions": engine.chain.last_route_decisions,
+                        "selected_provider": engine.chain.last_route_decisions[-1].get("provider") if engine.chain.last_route_decisions else None,
+                        "selected_model": engine.chain.last_route_decisions[-1].get("model") if engine.chain.last_route_decisions else None,
+                        "provider": failed_llm.provider_name if failed_llm else None,
+                        "model": failed_llm.model_name if failed_llm else None,
+                        "status": "FAILED", "error_code": type(generation_error).__name__[:64],
+                        "input_hash": hashlib.sha256(clean_query.encode()).hexdigest(),
+                        "latency_ms": (time.perf_counter() - generation_started) * 1000,
+                        "started_at": datetime.fromtimestamp(time.time() - (time.perf_counter() - generation_started), UTC).isoformat(),
+                        "completed_at": datetime.now(UTC).isoformat(),
+                        "idempotency_key": f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_generation",
+                    })
+                    raise
                 itinerary = structured_result.narrative
                 final_response = structured_result.narrative
+                structured_result.generation.personalization_applied = list(preference_context.applied)
+                structured_result.generation.personalization_ignored = list(preference_context.ignored)
         workflow_mode = data.get("workflow_mode") or data.get("mode") or "full"
         target_day = (
             int(data["target_day"])
@@ -333,6 +365,7 @@ async def execute_synthesis(
                 event_id=out_event.id,
                 agent_name="synthesis",
                 task_name="trip_plan_synthesis",
+                prompt_id=engine.PROMPT_ID,
                 prompt_version=engine.PROMPT_VERSION,
                 idempotency_key=f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_llm",
             )
@@ -356,24 +389,31 @@ async def execute_synthesis(
                 "correlation_id": correlation_id,
                 "attempt_id": attempt_id,
                 "event_id": out_event.id,
+                "user_id": user_id,
+                "traceparent": traceparent,
                 "agent_name": "synthesis",
                 "task_name": "trip_plan_synthesis",
+                "prompt_id": engine.PROMPT_ID,
                 "prompt_version": engine.PROMPT_VERSION,
+                "output_schema_version": structured_result.schema_version,
+                "validation_status": "VALID" if structured_result.validation.valid else "INVALID",
+                "fallback_used": any(d.get("outcome") == "failed" for d in engine.chain.last_route_decisions),
+                "fallback_decisions": engine.chain.last_route_decisions,
                 "provider": last_llm.provider_name if last_llm else None,
                 "model": last_llm.model_name if last_llm else None,
                 "status": generation_status,
                 "input_hash": input_digest,
                 "output_hash": output_digest,
                 "structured_output": {
-                    "itinerary_items": gen_items,
-                    "budget_entries": gen_budgets,
+                    "envelope": structured_result.model_dump(mode="json"),
                 },
                 "prompt_tokens": (last_llm.token_usage.get("prompt_tokens", 0) if last_llm else 0),
                 "completion_tokens": (
                     last_llm.token_usage.get("completion_tokens", 0) if last_llm else 0
                 ),
                 "total_tokens": (last_llm.token_usage.get("total_tokens", 0) if last_llm else 0),
-                "latency_ms": last_llm.latency_ms if last_llm else None,
+                "started_at": structured_result.generation.generated_at.isoformat(),
+                "latency_ms": (time.perf_counter() - generation_started) * 1000,
                 "idempotency_key": f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_generation",
                 "completed_at": out_payload.completed_at,
             }

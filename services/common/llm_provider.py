@@ -236,6 +236,10 @@ class GeminiLLMProvider(BaseLLMProvider):
             "contents": contents,
             "generationConfig": {"temperature": temperature},
         }
+        if "top_p" in kwargs:
+            body["generationConfig"]["topP"] = kwargs.pop("top_p")
+        if "max_tokens" in kwargs:
+            body["generationConfig"]["maxOutputTokens"] = kwargs.pop("max_tokens")
         if system_instruction:
             body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
         start_time = time.perf_counter()
@@ -281,6 +285,10 @@ class GeminiLLMProvider(BaseLLMProvider):
                 "responseMimeType": "application/json",
             },
         }
+        if "top_p" in kwargs:
+            body["generationConfig"]["topP"] = kwargs.pop("top_p")
+        if "max_tokens" in kwargs:
+            body["generationConfig"]["maxOutputTokens"] = kwargs.pop("max_tokens")
         if system_instruction:
             body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
         start_time = time.perf_counter()

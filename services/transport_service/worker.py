@@ -99,7 +99,7 @@ async def handle_planning_initiated(
     # Domain filtering check
     if requested_domains:
         valid_targets = {"transport", "ground_transport", "transit"}
-        if not any(d in valid_targets for d in requested_domains):
+        if not any(str(d).lower() in valid_targets for d in requested_domains):
             logger.info(
                 f"Transport domain not in requested_domains {requested_domains}; skipping event '{event.id}'."
             )

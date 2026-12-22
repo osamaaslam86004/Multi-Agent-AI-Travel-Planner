@@ -27,12 +27,13 @@ async def db_record_ai_generation(generation: dict[str, Any]) -> str:
                     await cur.execute(
                         """INSERT INTO ai_generation_records (
                             generation_id, tenant_id, trip_id, correlation_id, attempt_id,
-                            event_id, agent_name, task_name, provider, model, prompt_version,
+                            event_id, user_id, agent_id, task_type, agent_name, task_name, provider, model, prompt_id, prompt_version,
+                            output_schema_version, validation_status, fallback_used, fallback_decisions, traceparent,
                             status, input_hash, output_hash, structured_output, prompt_tokens,
                             completion_tokens, total_tokens, latency_ms, cost_estimate,
                             error_code, idempotency_key, started_at, completed_at
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                                  %s::jsonb, %s, %s, %s, %s, %s, %s, %s,
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                                  %s::jsonb, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,
                                   COALESCE(%s::timestamptz, NOW()), %s::timestamptz)
                         ON CONFLICT (tenant_id, idempotency_key) DO UPDATE SET
                             status = EXCLUDED.status,
@@ -47,11 +48,20 @@ async def db_record_ai_generation(generation: dict[str, Any]) -> str:
                             generation["correlation_id"],
                             generation.get("attempt_id"),
                             generation.get("event_id"),
+                            generation.get("user_id"),
+                            generation.get("agent_id"),
+                            generation.get("task_type"),
                             generation.get("agent_name", "unknown"),
                             generation.get("task_name", "unknown"),
                             generation.get("provider"),
                             generation.get("model"),
+                            generation.get("prompt_id"),
                             generation.get("prompt_version"),
+                            generation.get("output_schema_version"),
+                            generation.get("validation_status"),
+                            bool(generation.get("fallback_used", False)),
+                            json.dumps(generation.get("fallback_decisions", [])),
+                            generation.get("traceparent"),
                             generation.get("status", "COMPLETED"),
                             generation.get("input_hash"),
                             generation.get("output_hash"),

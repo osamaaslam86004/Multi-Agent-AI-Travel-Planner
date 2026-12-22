@@ -50,11 +50,13 @@ from services.common.db import (
     db_create_draft_trip,
     db_create_itinerary_item,
     db_delete_itinerary_item,
+    db_delete_user_preferences,
     db_duplicate_trip,
     db_get_login_history,
     db_get_planning_status,
     db_get_trip_detail,
     db_get_trip_versions,
+    db_get_user_preferences,
     db_get_version_diff,
     db_health_check,
     db_list_user_trips,
@@ -64,6 +66,7 @@ from services.common.db import (
     db_restore_trip_version,
     db_soft_delete_trip,
     db_start_trip_planning,
+    db_save_user_preferences,
     db_update_itinerary_item,
     db_update_trip_metadata,
     init_db_pool,
@@ -1642,3 +1645,60 @@ async def bff_saml_acs(request: Request) -> Any:
         status_code=upstream_resp.status_code,
         media_type="application/json",
     )
+
+
+class PreferenceUpdateRequest(BaseModel):
+    preferred_currency: str = "USD"
+    preferred_pace: str = "moderate"
+    budget_tier: str = "mid_range"
+    dietary_restrictions: list[str] = Field(default_factory=list)
+    preferred_airlines: list[str] = Field(default_factory=list)
+    preferred_hotel_chains: list[str] = Field(default_factory=list)
+    accessibility_needs: list[str] = Field(default_factory=list)
+    personalization_enabled: bool = False
+    inferred_preferences_enabled: bool = False
+    preference_sources: dict[str, str] = Field(default_factory=dict)
+    additional_preferences: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.get("/api/v1/me/preferences")
+async def review_my_preferences(request: Request) -> Any:
+    session = await session_manager.validate_request(request, check_csrf=False)
+    return await db_get_user_preferences(session["user_id"], tenant_id=_require_tenant_id(session))
+
+
+@app.put("/api/v1/me/preferences")
+async def edit_my_preferences(payload: PreferenceUpdateRequest, request: Request) -> Any:
+    session = await session_manager.validate_request(request, check_csrf=True)
+    tenant_id, user_id = _require_tenant_id(session), session["user_id"]
+    values = payload.model_dump()
+    allowed_preference_keys = {"accommodation_type", "hotel_star_range", "activity_interests",
+                               "avoided_activities", "preferred_transportation", "travel_style",
+                               "preferred_trip_duration_days", "climate_preferences", "group_context"}
+    if values["additional_preferences"].keys() - allowed_preference_keys:
+        raise HTTPException(status_code=422, detail="Unsupported preference category")
+    if values["preferred_pace"] not in {"relaxed", "moderate", "fast"}:
+        raise HTTPException(status_code=422, detail="Invalid preferred_pace")
+    if values["budget_tier"] not in {"budget", "mid_range", "luxury"}:
+        raise HTTPException(status_code=422, detail="Invalid budget_tier")
+    values.update(user_id=user_id, tenant_id=tenant_id)
+    await db_save_user_preferences(values)
+    return await db_get_user_preferences(user_id, tenant_id=tenant_id)
+
+
+@app.delete("/api/v1/me/preferences", status_code=204, response_class=Response, response_model=None)
+async def delete_my_preferences(request: Request) -> Response:
+    session = await session_manager.validate_request(request, check_csrf=True)
+    await db_delete_user_preferences(session["user_id"], tenant_id=_require_tenant_id(session))
+    return Response(status_code=204)
+
+
+@app.post("/api/v1/me/preferences/clear")
+async def clear_my_preferences(request: Request) -> Any:
+    session = await session_manager.validate_request(request, check_csrf=True)
+    tenant_id, user_id = _require_tenant_id(session), session["user_id"]
+    await db_save_user_preferences({"user_id": user_id, "tenant_id": tenant_id,
+                                    "personalization_enabled": False,
+                                    "inferred_preferences_enabled": False,
+                                    "preference_sources": {}})
+    return {"cleared": True, "personalization_enabled": False}

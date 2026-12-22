@@ -26,6 +26,16 @@ class LLMSettings(BaseDomainSettings):
     timeout_seconds: float = 30.0
     max_retries: int = 3
     finops_daily_token_budget: int = 1000000
+    task_model_preferences: dict[str, list[str]] = Field(default_factory=lambda: {
+        "classification": ["groq", "local", "gemini"],
+        "extraction": ["groq", "local", "gemini"],
+        "itinerary_synthesis": ["gemini", "groq", "local"],
+        "structured_repair": ["groq", "gemini", "local"],
+        "summarization": ["groq", "local", "gemini"],
+    })
+    task_max_input_tokens: dict[str, int] = Field(default_factory=dict)
+    task_max_output_tokens: dict[str, int] = Field(default_factory=dict)
+    task_allow_local: dict[str, bool] = Field(default_factory=dict)
 
     @classmethod
     def load(cls) -> "LLMSettings":
@@ -42,6 +52,10 @@ class LLMSettings(BaseDomainSettings):
             "local_llm_max_context_tokens": "LOCAL_LLM_MAX_CONTEXT_TOKENS",
             "local_llm_structured_mode": "LOCAL_LLM_STRUCTURED_MODE",
             "enable_in_process_inference": "ENABLE_IN_PROCESS_INFERENCE",
+            "task_model_preferences": "LLM_TASK_MODEL_PREFERENCES",
+            "task_max_input_tokens": "LLM_TASK_MAX_INPUT_TOKENS",
+            "task_max_output_tokens": "LLM_TASK_MAX_OUTPUT_TOKENS",
+            "task_allow_local": "LLM_TASK_ALLOW_LOCAL",
         }
         return cls.load_from_env(prefix="LLM", aliases=aliases)
 
