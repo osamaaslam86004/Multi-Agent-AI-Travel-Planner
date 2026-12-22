@@ -133,7 +133,7 @@ class SynthesisEngine:
             if raw_evidence.strip():
                 evidence_catalog.append(
                     EvidenceReference(
-                        evidence_id=f"{domain}:provider-result",
+                        evidence_id=str(metadata.get("provenance_id") or f"{domain}:provider-result"),
                         domain=domain,
                         provider_id=str(metadata["provider_id"])
                         if metadata.get("provider_id")

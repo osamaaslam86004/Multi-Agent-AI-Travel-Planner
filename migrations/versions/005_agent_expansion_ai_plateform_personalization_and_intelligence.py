@@ -20,6 +20,10 @@ def upgrade() -> None:
             ADD COLUMN IF NOT EXISTS preference_scope VARCHAR(24) NOT NULL DEFAULT 'user',
             ADD COLUMN IF NOT EXISTS preference_confirmed BOOLEAN NOT NULL DEFAULT TRUE,
             ADD COLUMN IF NOT EXISTS additional_preferences JSONB NOT NULL DEFAULT '{}'::jsonb;
+        ALTER TABLE user_feedback
+            ADD COLUMN IF NOT EXISTS recommendation_id VARCHAR(128),
+            ADD COLUMN IF NOT EXISTS trip_version_id VARCHAR(64),
+            ADD COLUMN IF NOT EXISTS feedback_category VARCHAR(48);
         CREATE TABLE IF NOT EXISTS user_preference_audit (
             audit_id VARCHAR(64) PRIMARY KEY,
             tenant_id VARCHAR(64) NOT NULL,

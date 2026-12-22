@@ -83,15 +83,18 @@ async def db_create_user_feedback(fb_dict: dict[str, Any]) -> str:
     rating = fb_dict["rating"]
     comments = fb_dict.get("comments")
     score = fb_dict.get("generation_quality_score")
+    recommendation_id = fb_dict.get("recommendation_id")
+    trip_version_id = fb_dict.get("trip_version_id")
+    feedback_category = fb_dict.get("feedback_category")
     pool = await init_db_pool()
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "INSERT INTO user_feedback (feedback_id, user_id, trip_id, tenant_id, rating, comments, generation_quality_score) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s);",
-                        (fid, user_id, trip_id, tenant_id, rating, comments, score),
+                        "INSERT INTO user_feedback (feedback_id, user_id, trip_id, tenant_id, rating, comments, generation_quality_score, recommendation_id, trip_version_id, feedback_category) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s);",
+                        (fid, user_id, trip_id, tenant_id, rating, comments, score, recommendation_id, trip_version_id, feedback_category),
                     )
                 return fid
     fb_dict["feedback_id"] = fid

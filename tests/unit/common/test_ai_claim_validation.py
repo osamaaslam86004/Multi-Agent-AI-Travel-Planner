@@ -26,3 +26,11 @@ def test_itinerary_document_carries_claim_status_and_provenance_reference() -> N
         evidence_refs=["flight:provider-result"], status=ClaimStatus.ESTIMATE.value,
     )])
     assert document.claims[0].evidence_refs == ["flight:provider-result"]
+
+
+def test_claim_reference_must_match_persisted_provenance_id() -> None:
+    validator = ClaimValidator((EvidenceRecord("prov_123", "flight", "LIVE", quality_score=0.9),))
+    valid = validator.validate(Claim("c1", "Depart 09:00", "flight", ("prov_123",)))
+    spoofed = validator.validate(Claim("c2", "Depart 09:00", "flight", ("flight:provider-result",)))
+    assert valid.status == ClaimStatus.VERIFIED_SOURCE_FACT
+    assert spoofed.status == ClaimStatus.UNSUPPORTED

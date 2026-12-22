@@ -618,7 +618,7 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
         )
         if has_provider_identity:
             stable_key = provider_metadata["idempotency_key"]
-            await db_record_provider_provenance(
+            provenance_id = await db_record_provider_provenance(
                 {
                     "trip_id": trip_id,
                     "tenant_id": tenant_id,
@@ -640,6 +640,7 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
                     "idempotency_key": stable_key,
                 }
             )
+            provider_metadata["provenance_id"] = provenance_id
             usage_id = await db_record_provider_usage(
                 {
                     "tenant_id": tenant_id,

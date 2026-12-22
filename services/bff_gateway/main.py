@@ -56,6 +56,8 @@ from services.common.db import (
     db_get_planning_status,
     db_get_trip_detail,
     db_get_trip_versions,
+    db_get_trip_version,
+    db_create_user_feedback,
     db_get_user_preferences,
     db_get_version_diff,
     db_health_check,
@@ -1702,3 +1704,44 @@ async def clear_my_preferences(request: Request) -> Any:
                                     "inferred_preferences_enabled": False,
                                     "preference_sources": {}})
     return {"cleared": True, "personalization_enabled": False}
+
+
+class RecommendationFeedbackRequest(BaseModel):
+    trip_id: str
+    trip_version_id: str
+    recommendation_id: str
+    rating: int = Field(ge=1, le=5)
+    feedback_category: str = Field(min_length=1, max_length=48)
+    comments: str | None = Field(default=None, max_length=4000)
+
+
+@app.post("/api/v1/me/recommendation-feedback", status_code=201)
+async def submit_recommendation_feedback(payload: RecommendationFeedbackRequest, request: Request) -> Any:
+    session = await session_manager.validate_request(request, check_csrf=True)
+    user_id, tenant_id = session["user_id"], _require_tenant_id(session)
+    await require_trip_permission(payload.trip_id, user_id, tenant_id, required_role="viewer")
+    versions = await db_get_trip_versions(payload.trip_id, tenant_id=tenant_id, replica=False)
+    version = next((item for item in versions if item.get("version_id") == payload.trip_version_id), None)
+    if version is None:
+        raise HTTPException(status_code=404, detail="Trip version not found")
+    snapshot = version.get("snapshot_payload") or {}
+
+    def contains_claim(value: Any) -> bool:
+        if isinstance(value, dict):
+            if value.get("claim_id") == payload.recommendation_id:
+                return True
+            return any(contains_claim(child) for child in value.values())
+        if isinstance(value, list):
+            return any(contains_claim(child) for child in value)
+        return False
+
+    if not contains_claim(snapshot):
+        raise HTTPException(status_code=404, detail="Recommendation not found in the requested trip version")
+    feedback_id = await db_create_user_feedback({
+        "user_id": user_id, "tenant_id": tenant_id, "trip_id": payload.trip_id,
+        "trip_version_id": payload.trip_version_id, "recommendation_id": payload.recommendation_id,
+        "rating": payload.rating, "feedback_category": payload.feedback_category,
+        "comments": payload.comments,
+    })
+    return {"feedback_id": feedback_id, "trip_version_id": payload.trip_version_id,
+            "recommendation_id": payload.recommendation_id}
