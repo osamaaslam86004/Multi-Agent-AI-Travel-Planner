@@ -1,0 +1,75 @@
+name: ✨ Feature Request
+description: Propose a new feature, capability expansion, or architectural improvement.
+title: "[FEAT]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for proposing a feature for TravelBrain! Please provide context on the problem and proposed capability.
+
+  - type: dropdown
+    id: target_phase
+    attributes:
+      label: Target Roadmap Phase / Area
+      description: Select the architectural phase or area this feature belongs to.
+      options:
+        - "Phase 3: Persistence & Database Architecture"
+        - "Phase 4: Trip Lifecycle Execution & Workflow Resilience"
+        - "Phase 5: Travel Intelligence & Agent Capability Expansion"
+        - "Phase 6: Governance, Audit & Quality Alignment"
+        - "Developer Experience / CI/CD Automation"
+        - "User Experience & Frontend"
+        - "Unspecified / General Proposal"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem_statement
+    attributes:
+      label: Problem Statement / Context
+      description: Is your feature request related to a problem or limitation? Please describe clearly.
+      placeholder: "I am frustrated when trying to..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_solution
+    attributes:
+      label: Proposed Solution & Capability
+      description: Describe the solution you'd like to see added.
+      placeholder: "Detailed description of the proposed feature, API changes, or agent additions..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternative_solutions
+    attributes:
+      label: Alternative Solutions Considered
+      description: Describe any alternative solutions or workarounds you've considered.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: architectural_impact
+    attributes:
+      label: Architectural Impact Assessment
+      description: What system components will require updates?
+      options:
+        - "New Domain Agent / Provider Integration (Phase 5 Provider Registry)"
+        - "Database Schema Change (Alembic Expand-Contract Migration)"
+        - "BFF API Gateway / SSE Endpoint Addition"
+        - "Event Bus / CloudEvent Schema Update"
+        - "Frontend UI Component Only"
+        - "Infrastructure / CI/CD Only"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: invariants_acknowledgement
+    attributes:
+      label: Architectural Alignment Checklist
+      options:
+        - label: "This feature preserves PostgreSQL as the ultimate source of truth."
+        - label: "This feature maintains multi-tenant Row-Level Security (RLS) isolation."
+        - label: "This feature preserves backward compatibility for existing CloudEvent schemas."

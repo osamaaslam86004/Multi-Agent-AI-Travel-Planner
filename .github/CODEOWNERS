@@ -1,0 +1,56 @@
+# TravelBrain AI Platform CODEOWNERS
+# Standard GitHub Code Ownership Configuration
+
+# Default global maintainers for all files
+*                                      @travelbrain/lead-maintainers
+
+# GitHub Actions CI/CD & Repository Governance
+.github/                               @travelbrain/platform-infra
+.github/workflows/                    @travelbrain/platform-infra
+
+# Production Kubernetes Manifests & Infrastructure Topology
+k8s/                                   @travelbrain/platform-infra
+alembic.ini                            @travelbrain/data-platform
+docker-compose.yml                     @travelbrain/platform-infra
+Dockerfile.*                           @travelbrain/platform-infra
+
+# Database Lineage, RLS Policies & Relational Schema Migrations
+migrations/                            @travelbrain/data-platform
+services/common/db.py                  @travelbrain/data-platform
+services/common/db_repositories/       @travelbrain/data-platform
+tools/migrate_*                        @travelbrain/data-platform
+tools/cleanup_*                        @travelbrain/data-platform
+tools/postgres_*                       @travelbrain/data-platform
+
+# Auth, Enterprise Identity, Session Management & Security Middlewares
+services/auth_service/                 @travelbrain/security-identity
+services/bff_gateway/                  @travelbrain/security-identity @travelbrain/gateway-team
+services/common/auth_middleware.py     @travelbrain/security-identity
+services/common/pii_redactor.py        @travelbrain/security-identity
+services/core/config/security.py       @travelbrain/security-identity
+
+# API Gateway, FinOps & Event Outbox
+services/bff_gateway/main.py           @travelbrain/gateway-team
+services/common/event_bus.py           @travelbrain/platform-infra
+services/common/resilience.py         @travelbrain/platform-infra
+
+# AI Provider Framework, Event Contracts & Shared Models
+services/common/providers/            @travelbrain/ai-engine
+services/common/provider_models.py    @travelbrain/ai-engine
+services/contracts/                    @travelbrain/ai-engine
+
+# Synthesis Barrier & Multi-Agent Orchestration
+services/synthesis_service/           @travelbrain/ai-engine
+services/trip_store/                   @travelbrain/data-platform
+
+# Domain Research Worker Agents (Phase 5 Expansion)
+services/flight_service/              @travelbrain/domain-agents
+services/hotel_service/               @travelbrain/domain-agents
+services/destination_service/         @travelbrain/domain-agents
+services/activities_service/          @travelbrain/domain-agents
+services/transport_service/           @travelbrain/domain-agents
+services/requirements_service/        @travelbrain/domain-agents
+services/weather_service/             @travelbrain/domain-agents
+
+# Web Frontend & UI Assets
+frontend/                              @travelbrain/frontend-team

@@ -1,0 +1,100 @@
+name: 🐛 Bug Report
+description: Create a report to help us fix a defect or error in TravelBrain microservices.
+title: "[BUG]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please fill out the details below to help us investigate.
+
+  - type: dropdown
+    id: affected_component
+    attributes:
+      label: Affected Component / Service
+      description: Select the microservice or module where the issue occurred.
+      options:
+        - "bff_gateway (API Gateway / SSE)"
+        - "auth_service (Authentication / Security)"
+        - "trip_store (Trip State & PostgreSQL RLS)"
+        - "synthesis_service (Multi-Agent Orchestration)"
+        - "flight_service (Domain Worker)"
+        - "hotel_service (Domain Worker)"
+        - "destination_service (Domain Worker)"
+        - "activities_service (Domain Worker)"
+        - "transport_service (Domain Worker)"
+        - "requirements_service (Domain Worker)"
+        - "weather_service (Domain Worker)"
+        - "common / event_bus (Redis CloudEvents / Infrastructure)"
+        - "frontend (Web UI)"
+        - "CI/CD / Infrastructure (K8s, Alembic)"
+        - "Other / Unknown"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      options:
+        - Local Development (Docker Compose)
+        - Non-HA Staging / Test Integration
+        - Production
+    validations:
+      required: true
+
+  - type: input
+    id: correlation_id
+    attributes:
+      label: Correlation ID / Request ID
+      description: If available in logs or SSE headers (e.g., X-Correlation-ID or X-Tenant-ID).
+      placeholder: "e.g., req_98f4b23a-7182-4c91"
+    validations:
+      required: false
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Bug Description
+      description: A clear and concise description of what the bug is.
+      placeholder: "Describe the unexpected behavior..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps_to_reproduce
+    attributes:
+      label: Steps to Reproduce
+      description: Detailed steps to trigger the bug.
+      placeholder: |
+        1. Send request to '...'
+        2. Trigger CloudEvent '...'
+        3. Observe error or unexpected response '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: Expected Behavior
+      description: What you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs_stacktrace
+    attributes:
+      label: Error Logs & Stack Trace
+      description: Paste any relevant container logs, stack traces, or CloudEvent payloads.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: architectural_checks
+    attributes:
+      label: Architectural Invariants & Scope
+      options:
+        - label: "Does this bug involve database migration lock contention or RLS policy failure?"
+        - label: "Does this bug cause event stream / CloudEvent payload corruption?"
+        - label: "Is this a regression following a recent deployment?"
