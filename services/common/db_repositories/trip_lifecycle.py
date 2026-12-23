@@ -6,6 +6,8 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from services.common.agents.planner import AgentPlanner
+from services.common.agents.registry import DEFAULT_AGENT_REGISTRY
 from services.common.db_repositories._dispatch import (
     db_create_trip_version,
     db_get_workflow_attempt,
@@ -16,9 +18,14 @@ from services.common.db_repositories.connections import (
     get_tenant_conn,
     init_db_pool,
 )
-from services.common.agents.planner import AgentPlanner
 from services.common.telemetry import get_tracer
 from services.core.config import get_settings
+from services.core.feature_flags import get_feature_flag_manager
+
+try:
+    from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+except ImportError:
+    TraceContextTextMapPropagator = None  # type: ignore[assignment,misc]
 from services.shared.exceptions import TripStateConflictError
 
 logger = logging.getLogger("travelbrain.db")
@@ -362,7 +369,9 @@ async def db_start_trip_planning(
                     attempt_count = (t_row[4] or 0) + 1
                     lock_ver = (t_row[5] or 0) + 1
                     effective_query = user_query or existing_query or ""
-                    from services.common.db_repositories.ai_telemetry import db_get_ai_budget_remaining
+                    from services.common.db_repositories.ai_telemetry import (
+                        db_get_ai_budget_remaining,
+                    )
                     from services.core.config import get_settings
                     llm_policy = get_settings().llm
                     remaining_budget = await db_get_ai_budget_remaining(
@@ -374,6 +383,16 @@ async def db_start_trip_planning(
                     s_date = str(t_row[8]) if t_row[8] else None
                     e_date = str(t_row[9]) if t_row[9] else None
                     dates_str = f"{s_date} to {e_date}" if s_date and e_date else None
+                    flag_manager = get_feature_flag_manager()
+                    enabled_agents: set[str] = set()
+                    environment_disabled_agents = set(get_settings().feature_flags.disabled_agents)
+                    for capability in DEFAULT_AGENT_REGISTRY.all():
+                        tenant_enabled = await flag_manager.is_enabled(
+                            f"enable_agent_{capability.agent_id}", tenant_id=tenant_id,
+                            default=True,
+                        )
+                        if capability.enabled and capability.agent_id not in environment_disabled_agents and tenant_enabled:
+                            enabled_agents.add(capability.agent_id)
                     with tracer.start_as_current_span("ai.plan.execution") as plan_span:
                         plan_span.set_attribute("ai.tenant_id", tenant_id)
                         plan_span.set_attribute("ai.trip_id", str(real_trip_id))
@@ -382,12 +401,16 @@ async def db_start_trip_planning(
                         execution_plan = AgentPlanner().plan(
                             {"origin": departure_city, "destination": destination, "dates": dates_str,
                              "query": effective_query}, set(requested_domains or ["flight", "hotel", "weather", "synthesis"]),
+                            tenant_allowed_agents=enabled_agents,
                             available_cost_budget=min(remaining_budget.values()),
                         )
                         selected_domains = sorted({domain for agent in execution_plan.selected_agents
                                                    for domain in AgentPlanner().registry.get(agent).domains})
                         plan_span.set_attribute("ai.agent.selected_count", len(execution_plan.selected_agents))
                         plan_span.set_attribute("ai.domain.selected_count", len(selected_domains))
+                        carrier: dict[str, str] = {}
+                        if TraceContextTextMapPropagator is not None:
+                            TraceContextTextMapPropagator().inject(carrier)
                     # 3. Build PlanningInitiatedPayload dictionary
                     payload_dict = {
                         "trip_id": real_trip_id,
@@ -419,6 +442,8 @@ async def db_start_trip_planning(
                         "idempotency_key": idem_key,
                         "created_at": datetime.now(UTC).isoformat(),
                     }
+                    if carrier.get("traceparent"):
+                        payload_dict["_traceparent"] = carrier["traceparent"]
                     # 4. Transition trip via CAS
                     t_res = await transition_trip(
                         tenant_id=tenant_id,

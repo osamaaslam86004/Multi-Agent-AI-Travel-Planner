@@ -25,9 +25,16 @@ except ImportError:
 
 from pydantic import BaseModel, Field
 
+from services.common.ai_trust.claims import Claim as TrustClaim
+from services.common.ai_trust.claims import ClaimValidator, EvidenceRecord
+from services.common.llm.routing import TaskProfile
 from services.common.pii_redactor import redact_pii, sanitize_tool_output
+from services.common.prompts.registry import default_prompt_registry
 from services.common.resilient_chain import ResilientLLMChain
 from services.common.schemas import LLMResult
+from services.common.telemetry import get_tracer, record_ai_validation
+from services.core.config import get_settings
+from services.core.feature_flags import get_feature_flag_manager
 from services.synthesis_service.itinerary_contracts import (
     EvidenceReference,
     GenerationMetadata,
@@ -36,11 +43,6 @@ from services.synthesis_service.itinerary_contracts import (
     render_narrative,
     validate_itinerary,
 )
-from services.common.llm.routing import TaskProfile
-from services.common.prompts.registry import default_prompt_registry
-from services.common.telemetry import get_tracer, record_ai_validation
-from services.core.config import get_settings
-from services.common.ai_trust.claims import Claim as TrustClaim, ClaimValidator, EvidenceRecord
 
 logger = logging.getLogger("travelbrain.synthesis_engine")
 tracer = get_tracer("travelbrain.synthesis")
@@ -148,7 +150,15 @@ class SynthesisEngine:
                     )
                 )
         settings = get_settings().llm
-        if not settings.enable_prompt_registry:
+        claim_validation_enabled = settings.enable_claim_validation and await get_feature_flag_manager().is_enabled(
+            "enable_claim_validation", tenant_id=tenant_id,
+            default=True,
+        )
+        prompt_enabled = await get_feature_flag_manager().is_enabled(
+            "enable_prompt_registry", tenant_id=tenant_id,
+            default=settings.enable_prompt_registry, strict=True,
+        )
+        if not settings.enable_prompt_registry or not prompt_enabled:
             raise RuntimeError("Prompt registry is disabled; synthesis is unavailable")
         prompt_definition = default_prompt_registry.get(self.PROMPT_ID, self.PROMPT_VERSION)
         with tracer.start_as_current_span("ai.prompt.render") as prompt_span:
@@ -211,7 +221,7 @@ class SynthesisEngine:
                 if isinstance(fetched_at, str):
                     try:
                         from datetime import datetime
-                        fetched_at = datetime.fromisoformat(fetched_at.replace("Z", "+00:00"))
+                        fetched_at = datetime.fromisoformat(fetched_at)
                     except ValueError:
                         fetched_at = None
                 provenance.append(EvidenceRecord(
@@ -235,16 +245,25 @@ class SynthesisEngine:
                             evidence_refs=list(item.evidence_refs),
                         ))
             with tracer.start_as_current_span("ai.trust.validation") as trust_span:
+                trust_span.set_attribute("ai.claim_validation.enabled", claim_validation_enabled)
                 trust_span.set_attribute("ai.claim.count", len(document.claims))
+                if not claim_validation_enabled and document.claims:
+                    document.warnings.append("Claim trust validation is disabled; claims are labeled as AI inference.")
                 for index, claim in enumerate(document.claims):
-                    checked = trust_validator.validate(TrustClaim(
-                        claim_id=claim.claim_id or f"claim-{index + 1}", text=claim.text, domain=claim.domain,
-                        evidence_refs=tuple(claim.evidence_refs), confidence=claim.confidence,
-                        conflicts=tuple(claim.conflicts),
-                    ))
-                    claim.status = checked.status.value
-                    claim.confidence = checked.confidence
-                    if checked.status.value == "UNSUPPORTED":
+                    checked_status: str | None = None
+                    if claim_validation_enabled:
+                        checked = trust_validator.validate(TrustClaim(
+                            claim_id=claim.claim_id or f"claim-{index + 1}", text=claim.text, domain=claim.domain,
+                            evidence_refs=tuple(claim.evidence_refs), confidence=claim.confidence,
+                            conflicts=tuple(claim.conflicts),
+                        ))
+                        claim.status = checked.status.value
+                        claim.confidence = checked.confidence
+                        checked_status = checked.status.value
+                    else:
+                        claim.status = "AI_INFERENCE"
+                        claim.confidence = min(claim.confidence or 0.25, 0.25)
+                    if checked_status == "UNSUPPORTED":
                         document.warnings.append(f"Claim qualified as unsupported: {claim.claim_id}")
             record_ai_validation("itinerary_synthesis", "valid" if validation.valid else "invalid",
                                  attempts, sum(1 for claim in document.claims if claim.status == "UNSUPPORTED"))

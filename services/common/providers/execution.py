@@ -30,8 +30,10 @@ from services.common.providers.selection import (
 )
 from services.common.resilience import CircuitBreaker, parse_retry_after
 from services.common.schemas import ProviderResult
+from services.common.telemetry import get_tracer
 
 logger = logging.getLogger("travelbrain.providers.execution")
+tracer = get_tracer("travelbrain.agent_execution")
 
 
 class ErrorClassification(str, Enum):
@@ -256,7 +258,13 @@ class ProviderExecutionEngine:
                             )
                             return ProviderResult.model_validate(result)
 
-                    res: ProviderResult = await breaker.call(_raw_call)
+                    with tracer.start_as_current_span("ai.agent.provider.invoke") as provider_span:
+                        provider_span.set_attribute("ai.tenant_id", ctx.tenant_id)
+                        provider_span.set_attribute("ai.agent.domain", domain)
+                        provider_span.set_attribute("ai.provider.id", pid)
+                        provider_span.set_attribute("ai.provider.operation", operation)
+                        provider_span.set_attribute("ai.provider.attempt", attempt_num)
+                        res: ProviderResult = await breaker.call(_raw_call)
                     call_latency = (time.perf_counter() - call_start) * 1000.0
                     attempt_rec.latency_ms = round(call_latency, 2)
                     attempt_rec.success = True

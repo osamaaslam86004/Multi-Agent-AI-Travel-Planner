@@ -1,8 +1,7 @@
 """Immutable, version-controlled prompt definitions and strict renderer."""
+from collections.abc import Mapping
 from dataclasses import dataclass
-from string import Formatter
 from types import MappingProxyType
-from typing import Mapping
 
 
 @dataclass(frozen=True)

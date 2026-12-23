@@ -32,6 +32,7 @@ from services.common.telemetry import (
     get_tracer,
     set_log_context,
     setup_telemetry,
+    traced_event_handler,
 )
 from services.contracts.streams import PLANNING_INITIATED, REQUIREMENTS_COMPLETED
 from services.core.config import get_settings
@@ -80,6 +81,7 @@ async def start_health_server() -> None:
     logger.info("Requirements worker health HTTP server running on port 8096")
 
 
+@traced_event_handler("ai.agent.requirements")
 async def process_planning_event(event_id: str, cloud_event: CloudEvent[Any]) -> None:
     raw_data = cloud_event.data
     if isinstance(raw_data, str):
@@ -180,6 +182,7 @@ async def process_planning_event(event_id: str, cloud_event: CloudEvent[Any]) ->
                 data=result_event.model_dump(),
                 tenant_id=tenant_id,
                 correlation_id=correlation_id,
+                traceparent=cloud_event.traceparent,
             )
             if await db_is_workflow_cancelled(
                 tenant_id, correlation_id

@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [Unreleased] - Phase 6 AI platform
+
+### Added
+* Versioned canonical itinerary output and deterministic validation/repair alongside the legacy narrative response.
+* AI generation, provider usage, budget reservation, preference audit, and claim-feedback attribution records in the consolidated Phase 6 schema revision.
+* Tenant-scoped, audited AI controls for configured models, task routing, prompt registry, claim validation, preference memory, and optional agents. Model environment allowlists and mandatory agents remain enforced.
+* Trace propagation from BFF planning requests through outbox events, domain agents, synthesis, persistence, and feedback. Metrics avoid user and trip labels.
+* Phase 6 operations and rollout guidance, including staged enablement and safe rollback by control/policy.
+
+### Compatibility
+* Existing event names and narrative fields remain available while structured itinerary and attribution fields are additive.
+* Semantic response caching remains disabled and cannot be enabled until tenant-scoped freshness and invalidation behavior is deployed.
+
 ## [1.7.3] - 2026-12-14
 
 ### Added (Phase 5 — Travel Intelligence & Agent Capability Expansion)

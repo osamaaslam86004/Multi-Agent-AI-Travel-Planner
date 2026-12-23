@@ -45,6 +45,7 @@ class LLMSettings(BaseDomainSettings):
     enable_prompt_registry: bool = True
     enable_claim_validation: bool = True
     enable_preference_memory: bool = True
+    enable_semantic_cache: bool = False
 
     @classmethod
     def load(cls) -> "LLMSettings":
@@ -70,6 +71,7 @@ class LLMSettings(BaseDomainSettings):
             "enable_prompt_registry": "LLM_ENABLE_PROMPT_REGISTRY",
             "enable_claim_validation": "LLM_ENABLE_CLAIM_VALIDATION",
             "enable_preference_memory": "LLM_ENABLE_PREFERENCE_MEMORY",
+            "enable_semantic_cache": "LLM_ENABLE_SEMANTIC_CACHE",
         }
         return cls.load_from_env(prefix="LLM", aliases=aliases)
 
@@ -78,6 +80,8 @@ class LLMSettings(BaseDomainSettings):
         import os
 
         environment = os.getenv("APP_ENV", os.getenv("ENVIRONMENT", "development")).lower()
+        if self.enable_semantic_cache:
+            raise ValueError("Semantic cache is unavailable until tenant-safe cache behavior is implemented")
         if self.enable_in_process_inference and environment in {
             "staging",
             "production",

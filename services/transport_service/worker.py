@@ -32,6 +32,7 @@ from services.common.telemetry import (
     get_tracer,
     set_log_context,
     setup_telemetry,
+    traced_event_handler,
 )
 from services.contracts.streams import PLANNING_INITIATED, TRANSPORT_COMPLETED
 from services.core.config import get_settings
@@ -81,6 +82,7 @@ async def start_health_server() -> None:
     logger.info(f"Transport worker health probe server listening on port {port}")
 
 
+@traced_event_handler("ai.agent.transport")
 async def handle_planning_initiated(
     event: CloudEvent[PlanningInitiatedPayload],
 ) -> None:

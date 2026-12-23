@@ -24,7 +24,7 @@ async def db_delete_user_preferences(user_id: str, tenant_id: str = "default") -
                     deleted = cur.rowcount > 0
                     if deleted:
                         await cur.execute("INSERT INTO user_preference_audit (audit_id, tenant_id, user_id, action, changed_fields) VALUES (%s, %s, %s, 'DELETE', '[\"all\"]'::jsonb)", (f"pa_{uuid.uuid4().hex[:16]}", tenant_id, user_id))
-                    return deleted
+                    return bool(deleted)
     prefs = _in_memory_db["user_preferences"].get(user_id)
     if prefs and prefs.get("tenant_id", "default") == tenant_id:
         del _in_memory_db["user_preferences"][user_id]

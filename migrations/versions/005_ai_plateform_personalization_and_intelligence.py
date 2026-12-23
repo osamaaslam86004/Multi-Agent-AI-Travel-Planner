@@ -1,4 +1,4 @@
-"""Phase 5 durable AI generation and provider intelligence accounting.
+"""Consolidated Phase 6 AI platform schema additions.
 Fresh-database baseline. All tenant-owned tables enforce strict RLS.
 """
 
@@ -218,9 +218,22 @@ def downgrade() -> None:
         DROP POLICY IF EXISTS tenant_iso_provider_quality_observations ON provider_quality_observations;
         DROP POLICY IF EXISTS tenant_iso_provider_usage ON provider_usage;
         DROP POLICY IF EXISTS tenant_iso_ai_generation_records ON ai_generation_records;
+        DROP TABLE IF EXISTS llm_budget_reservations;
         DROP TABLE IF EXISTS provider_quality_observations;
         DROP TABLE IF EXISTS provider_usage;
         DROP TABLE IF EXISTS ai_generation_records;
+        DROP TABLE IF EXISTS user_preference_audit;
+        ALTER TABLE user_feedback
+            DROP COLUMN IF EXISTS feedback_category,
+            DROP COLUMN IF EXISTS trip_version_id,
+            DROP COLUMN IF EXISTS recommendation_id;
+        ALTER TABLE user_preferences
+            DROP COLUMN IF EXISTS additional_preferences,
+            DROP COLUMN IF EXISTS preference_confirmed,
+            DROP COLUMN IF EXISTS preference_scope,
+            DROP COLUMN IF EXISTS preference_sources,
+            DROP COLUMN IF EXISTS inferred_preferences_enabled,
+            DROP COLUMN IF EXISTS personalization_enabled;
         DROP INDEX IF EXISTS uq_provider_provenance_tenant_idempotency;
         DROP INDEX IF EXISTS uq_llm_usage_tenant_idempotency;
         DROP INDEX IF EXISTS idx_provider_quality_provider_domain;
@@ -248,7 +261,14 @@ def downgrade() -> None:
             DROP COLUMN IF EXISTS correlation_id;
         ALTER TABLE llm_usage
             DROP COLUMN IF EXISTS idempotency_key,
+            DROP COLUMN IF EXISTS prompt_model_version,
+            DROP COLUMN IF EXISTS cache_scope,
+            DROP COLUMN IF EXISTS cache_age_seconds,
+            DROP COLUMN IF EXISTS cache_ttl_seconds,
+            DROP COLUMN IF EXISTS cache_hit_tokens,
+            DROP COLUMN IF EXISTS cache_status,
             DROP COLUMN IF EXISTS prompt_version,
+            DROP COLUMN IF EXISTS prompt_id,
             DROP COLUMN IF EXISTS task_name,
             DROP COLUMN IF EXISTS agent_name,
             DROP COLUMN IF EXISTS event_id,

@@ -24,18 +24,18 @@ try:
 except ImportError:
     pass
 from services.common.db import (
-    db_health_check,
     db_get_user_preferences,
+    db_health_check,
     db_is_event_processed,
     db_is_workflow_cancelled,
     db_is_workflow_current,
     db_mark_event_processed,
     db_record_ai_generation,
-    db_reserve_ai_budget,
-    db_settle_ai_budget,
     db_record_provider_provenance,
     db_record_provider_quality_observation,
     db_record_provider_usage,
+    db_reserve_ai_budget,
+    db_settle_ai_budget,
     db_update_domain_attempt_state,
     init_db_pool,
     record_llm_usage,
@@ -53,6 +53,7 @@ from services.common.telemetry import (
     get_tracer,
     set_log_context,
     setup_telemetry,
+    traced_event_handler,
 )
 from services.contracts.streams import (
     ACTIVITIES_COMPLETED,
@@ -107,7 +108,18 @@ async def persist_generation_record(record: dict[str, Any]) -> str:
                            ("status", record.get("status"))):
             if value is not None:
                 span.set_attribute(f"ai.{key}", str(value))
-        return await db_record_ai_generation(record)
+        generation_id = await db_record_ai_generation(record)
+        span.set_attribute("ai.generation_id", generation_id)
+        return generation_id
+
+
+async def persist_attributed_record(span_name: str, writer: Any, record: dict[str, Any]) -> Any:
+    """Trace provider evidence/usage persistence with workflow identifiers."""
+    with tracer.start_as_current_span(span_name) as span:
+        for key in ("tenant_id", "trip_id", "correlation_id", "attempt_id", "event_id", "domain"):
+            if record.get(key) is not None:
+                span.set_attribute(f"ai.{key}", str(record[key]))
+        return await writer(record)
 
 
 async def handle_liveness(request: web.Request) -> web.Response:
@@ -260,8 +272,10 @@ async def execute_synthesis(
             async with asyncio.timeout(synthesis_timeout):
                 generation_started = time.perf_counter()
                 from services.common.llm.cost import estimate_request_cost
-                cost_input = " ".join([clean_query, clean_flights, clean_hotels, clean_weather,
-                                       clean_dest, clean_act, clean_trans, clean_req])
+                cost_input = (
+                    f"{clean_query} {clean_flights} {clean_hotels} {clean_weather} "
+                    f"{clean_dest} {clean_act} {clean_trans} {clean_req}"
+                )
                 estimate = estimate_request_cost(cost_input, "gemini", 4096)
                 reservation_key = f"{tenant_id}:{attempt_id or correlation_id}:synthesis:model_call"
                 reserved = await db_reserve_ai_budget({
@@ -275,14 +289,18 @@ async def execute_synthesis(
                 if not reserved:
                     raise RuntimeError("AI workflow budget exhausted or duplicate model call suppressed")
                 settings = get_settings().llm
+                from services.core.feature_flags import get_feature_flag_manager
+                preference_memory_enabled = settings.enable_preference_memory and await get_feature_flag_manager().is_enabled(
+                    "enable_preference_memory", tenant_id=tenant_id, default=True,
+                )
                 saved_preferences = (
                     await db_get_user_preferences(user_id, tenant_id=tenant_id)
-                    if settings.enable_preference_memory
+                    if preference_memory_enabled
                     else None
                 )
                 from services.common.personalization import resolve_preferences
                 with tracer.start_as_current_span("ai.context.resolve") as context_span:
-                    context_span.set_attribute("ai.preference_memory.enabled", settings.enable_preference_memory)
+                    context_span.set_attribute("ai.preference_memory.enabled", preference_memory_enabled)
                     preference_context = resolve_preferences(saved_preferences, relevant_fields={
                         "preferred_currency", "preferred_pace", "budget_tier", "dietary_restrictions",
                         "preferred_airlines", "preferred_hotel_chains", "accessibility_needs",
@@ -543,6 +561,7 @@ def _spawn_synthesis_task(
     task.add_done_callback(_on_done)
 
 
+@traced_event_handler("ai.synthesis.planning_event")
 async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
     data = event.data if isinstance(event.data, dict) else event.data.model_dump()
     cid = data.get("correlation_id")
@@ -583,6 +602,7 @@ async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
 
 
+@traced_event_handler("ai.synthesis.agent_result")
 async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
     data = event.data if isinstance(event.data, dict) else event.data.model_dump()
     cid = data.get("correlation_id")
@@ -682,7 +702,8 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
         )
         if has_provider_identity:
             stable_key = provider_metadata["idempotency_key"]
-            provenance_id = await db_record_provider_provenance(
+            provenance_id = await persist_attributed_record(
+                "ai.persistence.provider_provenance", db_record_provider_provenance,
                 {
                     "trip_id": trip_id,
                     "tenant_id": tenant_id,
@@ -705,7 +726,8 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
                 }
             )
             provider_metadata["provenance_id"] = provenance_id
-            usage_id = await db_record_provider_usage(
+            usage_id = await persist_attributed_record(
+                "ai.persistence.provider_usage", db_record_provider_usage,
                 {
                     "tenant_id": tenant_id,
                     "trip_id": trip_id,
@@ -730,7 +752,8 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
                     "idempotency_key": stable_key,
                 }
             )
-            await db_record_provider_quality_observation(
+            await persist_attributed_record(
+                "ai.persistence.provider_quality", db_record_provider_quality_observation,
                 {
                     "tenant_id": tenant_id,
                     "trip_id": trip_id,

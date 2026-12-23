@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   lint-and-test:
-    name: Linting, Type Check & Unit Tests
+    name: Linting, Type Check & Non-HA Test Suite
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -32,9 +32,9 @@ jobs:
       - name: Run Mypy Type Check
         shell: bash
         run: mypy services/ --ignore-missing-imports
-      - name: Run Unit Tests
+      - name: Run Complete Non-HA Test Suite
         shell: bash
-        run: PYTHONPATH=. pytest tests/unit -v
+        run: PYTHONPATH=. pytest -v
   docker-build-and-scan:
     name: Build & Scan Docker Images
     runs-on: ubuntu-latest

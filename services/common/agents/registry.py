@@ -1,6 +1,5 @@
 """Agent capability registry, separate from external provider adapters."""
 from dataclasses import dataclass
-from typing import Callable
 
 
 @dataclass(frozen=True)

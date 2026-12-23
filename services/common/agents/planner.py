@@ -1,10 +1,10 @@
 """Deterministic, explainable planning for domain-agent execution."""
+import json
 from dataclasses import dataclass
 from hashlib import sha256
-import json
 from typing import Any
 
-from services.common.agents.registry import AgentRegistry, DEFAULT_AGENT_REGISTRY
+from services.common.agents.registry import DEFAULT_AGENT_REGISTRY, AgentRegistry
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,15 @@ class AgentPlanner:
             for agent_id in tuple(selected):
                 for dependency in self.registry.get(agent_id).dependencies:
                     if dependency not in selected:
+                        dependency_capability = self.registry.get(dependency)
+                        if not dependency_capability.enabled or (
+                            allow is not None
+                            and dependency not in allow
+                            and not dependency_capability.mandatory
+                        ):
+                            # Tenant/environment policy may omit optional evidence agents;
+                            # synthesis then receives an explicit degraded evidence set.
+                            continue
                         selected.add(dependency)
                         changed = True
         ordered = tuple(agent for agent in self.registry.execution_order() if agent in selected)

@@ -1,5 +1,6 @@
-import pytest
 from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from services.common.db_repositories import ai_telemetry
 from services.common.llm.cost import estimate_request_cost

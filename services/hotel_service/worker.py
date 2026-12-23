@@ -33,6 +33,7 @@ from services.common.telemetry import (
     get_tracer,
     set_log_context,
     setup_telemetry,
+    traced_event_handler,
 )
 from services.contracts.streams import HOTELS_COMPLETED, PLANNING_INITIATED
 from services.core.config import get_settings
@@ -79,6 +80,7 @@ async def start_health_server() -> None:
     await site.start()
 
 
+@traced_event_handler("ai.agent.hotel")
 async def handle_planning_initiated(
     event: CloudEvent[PlanningInitiatedPayload] | dict[str, Any],
 ) -> bool:

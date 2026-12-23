@@ -1,4 +1,3 @@
-from datetime import UTC, datetime, timedelta
 
 from services.common.ai_trust.claims import Claim, ClaimStatus, ClaimValidator, EvidenceRecord
 from services.synthesis_service.itinerary_contracts import ClaimContract, ItineraryDocument

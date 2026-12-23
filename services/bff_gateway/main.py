@@ -49,16 +49,15 @@ from services.common.db import (
     db_create_and_start_trip_plan,
     db_create_draft_trip,
     db_create_itinerary_item,
+    db_create_user_feedback,
     db_delete_itinerary_item,
     db_delete_user_preferences,
     db_duplicate_trip,
+    db_get_ai_cost_report,
     db_get_login_history,
     db_get_planning_status,
     db_get_trip_detail,
     db_get_trip_versions,
-    db_get_ai_cost_report,
-    db_get_trip_version,
-    db_create_user_feedback,
     db_get_user_preferences,
     db_get_version_diff,
     db_health_check,
@@ -67,9 +66,9 @@ from services.common.db import (
     db_reorder_itinerary_items,
     db_restore_trip,
     db_restore_trip_version,
+    db_save_user_preferences,
     db_soft_delete_trip,
     db_start_trip_planning,
-    db_save_user_preferences,
     db_update_itinerary_item,
     db_update_trip_metadata,
     init_db_pool,
@@ -84,6 +83,7 @@ from services.common.telemetry import (
     setup_telemetry,
 )
 from services.core.config import get_settings
+from services.core.feature_flags import get_feature_flag_manager
 from services.core.lifecycle import lifespan_manager
 from services.shared.exceptions import (
     NotFoundError,
@@ -1225,19 +1225,25 @@ async def initiate_trip_plan(
         or request.headers.get("Idempotency-Key")
         or f"plan_{uuid.uuid4().hex[:16]}"
     )
-    plan_res = await db_create_and_start_trip_plan(
-        tenant_id=tenant_id,
-        user_id=user_id,
-        title=plan_req.destination or "New Trip Plan",
-        user_query=plan_req.message,
-        destination=plan_req.destination,
-        departure_city=plan_req.departure_city,
-        start_date=plan_req.start_date,
-        end_date=plan_req.end_date,
-        mode="full",
-        idempotency_key=idempotency_key,
-    )
-    return plan_res
+    with tracer.start_as_current_span("ai.plan.request") as request_span:
+        request_span.set_attribute("ai.tenant_id", tenant_id)
+        request_span.set_attribute("ai.user_id", str(user_id))
+        plan_res = await db_create_and_start_trip_plan(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            title=plan_req.destination or "New Trip Plan",
+            user_query=plan_req.message,
+            destination=plan_req.destination,
+            departure_city=plan_req.departure_city,
+            start_date=plan_req.start_date,
+            end_date=plan_req.end_date,
+            mode="full",
+            idempotency_key=idempotency_key,
+        )
+        request_span.set_attribute("ai.trip_id", str(plan_res.get("trip_id", "")))
+        request_span.set_attribute("ai.correlation_id", str(plan_res.get("correlation_id", "")))
+        request_span.set_attribute("ai.attempt_id", str(plan_res.get("attempt_id", "")))
+        return plan_res
 
 
 @app.get("/api/v1/trips/{correlation_id}/stream")
@@ -1716,12 +1722,36 @@ class RecommendationFeedbackRequest(BaseModel):
     comments: str | None = Field(default=None, max_length=4000)
 
 
+class AIOperationalToggleRequest(BaseModel):
+    flag_name: str = Field(min_length=1, max_length=128)
+    enabled: bool
+
+
+@app.put("/api/v1/tenant/ai-controls")
+async def update_tenant_ai_control(payload: AIOperationalToggleRequest, request: Request) -> Any:
+    session = await session_manager.validate_request(request, check_csrf=True)
+    roles = {str(role).lower() for role in session.get("roles", [])}
+    if not roles.intersection({"owner", "admin", "tenant_admin"}):
+        raise HTTPException(status_code=403, detail="Tenant administrator role required")
+    tenant_id = _require_tenant_id(session)
+    try:
+        await get_feature_flag_manager().set_override(
+            payload.flag_name, payload.enabled, actor_id=str(session["user_id"]),
+            actor_roles=roles, tenant_id=tenant_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Operational control store is unavailable") from exc
+    return {"flag_name": payload.flag_name, "enabled": payload.enabled, "scope": "tenant"}
+
+
 @app.post("/api/v1/me/recommendation-feedback", status_code=201)
 async def submit_recommendation_feedback(payload: RecommendationFeedbackRequest, request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
-    await require_trip_permission(payload.trip_id, user_id, tenant_id, required_role="viewer")
-    versions = await db_get_trip_versions(payload.trip_id, tenant_id=tenant_id, replica=False)
+    await require_trip_permission(user_id, payload.trip_id, tenant_id, action="read")
+    versions = await db_get_trip_versions(tenant_id, trip_id=payload.trip_id, replica=False)
     version = next((item for item in versions if item.get("version_id") == payload.trip_version_id), None)
     if version is None:
         raise HTTPException(status_code=404, detail="Trip version not found")

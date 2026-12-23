@@ -1,6 +1,8 @@
 """LLM-specific model capability registry and deterministic task router."""
 from dataclasses import dataclass
-from typing import Literal
+from typing import ClassVar, Literal
+
+from services.core.config.llm import LLMSettings
 
 
 @dataclass(frozen=True)
@@ -9,7 +11,7 @@ class LLMRequestOptions:
     max_output_tokens: int = 2048
     top_p: float | None = None
     structured: bool = False
-    supported_by_provider = {
+    supported_by_provider: ClassVar[dict[str, frozenset[str]]] = {
         "groq": frozenset({"temperature", "max_output_tokens", "top_p", "structured"}),
         "gemini": frozenset({"temperature", "max_output_tokens", "top_p", "structured"}),
         "local_huggingface": frozenset({"temperature", "max_output_tokens", "top_p", "structured"}),
@@ -71,7 +73,7 @@ class ModelRegistry:
 
 global_model_registry = ModelRegistry()
 
-def configured_registry(settings: object) -> ModelRegistry:
+def configured_registry(settings: LLMSettings) -> ModelRegistry:
     """Build descriptors from typed LLM settings; ordering remains explicit policy."""
     registry = ModelRegistry()
     enabled = set(settings.enabled_models)

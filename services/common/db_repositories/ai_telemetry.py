@@ -42,7 +42,8 @@ async def db_reserve_ai_budget(reservation: dict[str, Any], budget_usd: float, *
                     await cur.execute("INSERT INTO llm_budget_reservations (reservation_id, tenant_id, user_id, trip_id, attempt_id, agent_id, idempotency_key, reserved_usd) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                                       (reservation.get("reservation_id") or f"res_{uuid.uuid4().hex[:16]}", tenant, reservation["user_id"], reservation.get("trip_id"), reservation.get("attempt_id"), reservation["agent_id"], key, amount))
                     return True
-    spend = lambda r: float(r["settled_usd"] if r.get("settled_usd") is not None else r["reserved_usd"])
+    def spend(record: dict[str, Any]) -> float:
+        return float(record["settled_usd"] if record.get("settled_usd") is not None else record["reserved_usd"])
     current = sum(spend(r) for r in _in_memory_db.setdefault("llm_budget_reservations", [])
                   if r.get("tenant_id") == tenant and r.get("attempt_id") == reservation.get("attempt_id"))
     records = _in_memory_db["llm_budget_reservations"]
@@ -112,11 +113,11 @@ async def db_get_ai_cost_report(tenant_id: str, *, since_hours: int = 24) -> dic
                         GROUP BY provider,model,agent_name,task_name ORDER BY SUM(cost_estimate) DESC""",
                         (tenant_id, max(1, min(8760, since_hours))))
                     rows = await cur.fetchall()
-                    groups = [{"provider":r[0],"model":r[1],"agent":r[2],"task":r[3],"calls":r[4],"tokens":r[5],"estimated_cost_usd":float(r[6]),"average_latency_ms":float(r[7]),"cache_hits":r[8],"average_cache_age_seconds":float(r[9]) if r[9] is not None else None,"max_reported_cache_ttl_seconds":r[10],"cache_bypasses":r[11]} for r in rows]
-                    return {"tenant_id":tenant_id,"since_hours":since_hours,"groups":groups,
-                            "estimated_cost_usd":sum(g["estimated_cost_usd"] for g in groups),
+                    db_groups = [{"provider":r[0],"model":r[1],"agent":r[2],"task":r[3],"calls":r[4],"tokens":r[5],"estimated_cost_usd":float(r[6]),"average_latency_ms":float(r[7]),"cache_hits":r[8],"average_cache_age_seconds":float(r[9]) if r[9] is not None else None,"max_reported_cache_ttl_seconds":r[10],"cache_bypasses":r[11]} for r in rows]
+                    return {"tenant_id":tenant_id,"since_hours":since_hours,"groups":db_groups,
+                            "estimated_cost_usd":sum(g["estimated_cost_usd"] for g in db_groups),
                             "actual_billed_cost_usd":None,
-                            "calls":sum(g["calls"] for g in groups),"tokens":sum(g["tokens"] for g in groups)}
+                            "calls":sum(g["calls"] for g in db_groups),"tokens":sum(g["tokens"] for g in db_groups)}
     groups: dict[tuple[Any, ...], dict[str, Any]] = {}
     for row in _in_memory_db.get("llm_usage", []):
         if row.get("tenant_id") != tenant_id:

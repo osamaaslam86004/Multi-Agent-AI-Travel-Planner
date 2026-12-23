@@ -4,6 +4,7 @@ and Bounded Prometheus Metrics for Multi-Agent Infrastructure (Step 28).
 """
 
 import contextvars
+import functools
 import json
 import logging
 import os
@@ -11,10 +12,14 @@ import random
 import re
 import time
 import types
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, contextmanager
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 from services.core.config import get_settings
+
+_EventHandlerParams = ParamSpec("_EventHandlerParams")
+_EventHandlerResult = TypeVar("_EventHandlerResult")
 
 # OpenTelemetry Imports
 trace: Any
@@ -164,6 +169,54 @@ def get_tracer(name: str = "travelbrain") -> Any:
         if t is not None:
             return t
     return DummyTracer()
+
+
+def traced_event_handler(
+    name: str,
+) -> Callable[
+    [Callable[_EventHandlerParams, Awaitable[_EventHandlerResult]]],
+    Callable[_EventHandlerParams, Awaitable[_EventHandlerResult]],
+]:
+    """Extract CloudEvent trace context and wrap an async consumer in a linked span."""
+    def decorate(
+        handler: Callable[_EventHandlerParams, Awaitable[_EventHandlerResult]],
+    ) -> Callable[_EventHandlerParams, Awaitable[_EventHandlerResult]]:
+        @functools.wraps(handler)
+        async def wrapped(
+            *args: _EventHandlerParams.args, **kwargs: _EventHandlerParams.kwargs
+        ) -> _EventHandlerResult:
+            event: Any = next((item for item in (*args, *kwargs.values())
+                               if getattr(item, "traceparent", None)), None)
+            context = None
+            propagator_type = None
+            try:
+                from opentelemetry.trace.propagation.tracecontext import (
+                    TraceContextTextMapPropagator,
+                )
+                propagator_type = TraceContextTextMapPropagator
+            except ImportError:
+                pass
+            if event is not None and propagator_type is not None:
+                context = propagator_type().extract({"traceparent": event.traceparent})
+            with get_tracer("travelbrain.events").start_as_current_span(name, context=context) as span:
+                if name.startswith("ai.agent."):
+                    domain = name.removeprefix("ai.agent.")
+                    span.set_attribute("ai.agent.name", domain)
+                    span.set_attribute("ai.agent.id", f"travelbrain.{domain}")
+                if event is not None:
+                    for attr, value in (("messaging.event_id", getattr(event, "id", None)),
+                                        ("ai.correlation_id", getattr(event, "correlation_id", None)),
+                                        ("ai.tenant_id", getattr(event, "tenant_id", None))):
+                        if value is not None:
+                            span.set_attribute(attr, str(value))
+                    data = getattr(event, "data", None)
+                    if isinstance(data, dict):
+                        for key in ("user_id", "trip_id", "attempt_id"):
+                            if data.get(key) is not None:
+                                span.set_attribute(f"ai.{key}", str(data[key]))
+                return await handler(*args, **kwargs)
+        return wrapped
+    return decorate
 
 
 class LogContextManager:

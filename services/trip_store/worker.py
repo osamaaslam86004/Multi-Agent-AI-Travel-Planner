@@ -25,6 +25,7 @@ from services.common.telemetry import (
     configure_structured_logging,
     set_log_context,
     setup_telemetry,
+    traced_event_handler,
 )
 from services.contracts.streams import SYNTHESIS_COMPLETED
 from services.core.config import get_settings
@@ -81,6 +82,7 @@ async def start_health_server() -> None:
     logger.info("Trip store worker health probe server listening on port 8080")
 
 
+@traced_event_handler("ai.persistence.trip_store")
 async def handle_synthesis_completed(event: CloudEvent[Any]) -> None:
     data = event.data if isinstance(event.data, dict) else event.data.model_dump()
     cid = data.get("correlation_id") or event.subject

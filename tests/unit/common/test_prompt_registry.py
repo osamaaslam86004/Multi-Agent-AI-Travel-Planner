@@ -1,6 +1,10 @@
 import pytest
 
-from services.common.prompts.registry import PromptDefinition, PromptRegistry, default_prompt_registry
+from services.common.prompts.registry import (
+    PromptDefinition,
+    PromptRegistry,
+    default_prompt_registry,
+)
 
 
 def test_registered_prompt_renders_required_variables_and_bounds_values() -> None:
