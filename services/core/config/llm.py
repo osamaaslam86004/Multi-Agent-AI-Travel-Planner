@@ -36,6 +36,15 @@ class LLMSettings(BaseDomainSettings):
     task_max_input_tokens: dict[str, int] = Field(default_factory=dict)
     task_max_output_tokens: dict[str, int] = Field(default_factory=dict)
     task_allow_local: dict[str, bool] = Field(default_factory=dict)
+    workflow_cost_budget_usd: float = Field(default=2.0, ge=0)
+    per_agent_cost_budget_usd: float = Field(default=1.0, ge=0)
+    tenant_cost_budget_usd: float = Field(default=100.0, ge=0)
+    user_cost_budget_usd: float = Field(default=20.0, ge=0)
+    enabled_models: list[str] = Field(default_factory=lambda: ["groq", "gemini", "local_huggingface"])
+    enable_task_model_routing: bool = True
+    enable_prompt_registry: bool = True
+    enable_claim_validation: bool = True
+    enable_preference_memory: bool = True
 
     @classmethod
     def load(cls) -> "LLMSettings":
@@ -56,6 +65,11 @@ class LLMSettings(BaseDomainSettings):
             "task_max_input_tokens": "LLM_TASK_MAX_INPUT_TOKENS",
             "task_max_output_tokens": "LLM_TASK_MAX_OUTPUT_TOKENS",
             "task_allow_local": "LLM_TASK_ALLOW_LOCAL",
+            "enabled_models": "LLM_ENABLED_MODELS",
+            "enable_task_model_routing": "LLM_ENABLE_TASK_MODEL_ROUTING",
+            "enable_prompt_registry": "LLM_ENABLE_PROMPT_REGISTRY",
+            "enable_claim_validation": "LLM_ENABLE_CLAIM_VALIDATION",
+            "enable_preference_memory": "LLM_ENABLE_PREFERENCE_MEMORY",
         }
         return cls.load_from_env(prefix="LLM", aliases=aliases)
 

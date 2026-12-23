@@ -22,7 +22,8 @@ class AgentPlanner:
         self.registry = registry
 
     def plan(self, request: dict[str, Any], requested_domains: set[str] | None = None,
-             tenant_allowed_agents: set[str] | None = None) -> AgentExecutionPlan:
+             tenant_allowed_agents: set[str] | None = None,
+             available_cost_budget: float | None = None) -> AgentExecutionPlan:
         wanted = requested_domains or {d for cap in self.registry.all() for d in cap.domains if d != "synthesis"}
         allow = tenant_allowed_agents
         selected: set[str] = set()
@@ -51,6 +52,19 @@ class AgentPlanner:
                         selected.add(dependency)
                         changed = True
         ordered = tuple(agent for agent in self.registry.execution_order() if agent in selected)
+        if available_cost_budget is not None:
+            remaining = max(0.0, available_cost_budget)
+            budget_selected: list[str] = []
+            for agent in ordered:
+                capability = self.registry.get(agent)
+                if capability.mandatory or capability.cost_budget <= remaining:
+                    budget_selected.append(agent)
+                    if not capability.mandatory:
+                        remaining -= capability.cost_budget
+                else:
+                    skipped.append({"agent_id": agent, "reason": "cost_budget_exhausted"})
+            selected = set(budget_selected)
+            ordered = tuple(budget_selected)
         material = {"selected": ordered, "request_keys": sorted(request), "domains": sorted(wanted)}
         version = sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()[:16]
         budgets = {agent: {"timeout_seconds": self.registry.get(agent).timeout_seconds,

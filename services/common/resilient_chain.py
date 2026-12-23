@@ -338,7 +338,10 @@ class ResilientLLMChain:
             data_classification=task.data_classification,
             allow_local=settings.task_allow_local.get(task.task, task.allow_local),
         )
-        preferred_names = settings.task_model_preferences.get(task.task, settings.fallback_chain)
+        if settings.enable_task_model_routing:
+            preferred_names = settings.task_model_preferences.get(task.task, settings.fallback_chain)
+        else:
+            preferred_names = [settings.primary_provider, *settings.fallback_chain]
         preferred = ["local_huggingface" if name == "local" else name for name in preferred_names]
         descriptors = configured_registry(settings).route(task, preferred)
         available = {provider.provider_name: provider for provider in self.providers}

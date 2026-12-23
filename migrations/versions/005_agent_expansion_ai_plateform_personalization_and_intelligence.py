@@ -46,6 +46,13 @@ def upgrade() -> None:
             ADD COLUMN IF NOT EXISTS prompt_id VARCHAR(128),
             ADD COLUMN IF NOT EXISTS prompt_version VARCHAR(96),
             ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(192);
+        ALTER TABLE llm_usage
+            ADD COLUMN IF NOT EXISTS cache_status VARCHAR(16),
+            ADD COLUMN IF NOT EXISTS cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS cache_ttl_seconds INTEGER,
+            ADD COLUMN IF NOT EXISTS cache_age_seconds INTEGER,
+            ADD COLUMN IF NOT EXISTS cache_scope VARCHAR(32),
+            ADD COLUMN IF NOT EXISTS prompt_model_version VARCHAR(96);
         ALTER TABLE provider_provenance
             ADD COLUMN IF NOT EXISTS correlation_id VARCHAR(128),
             ADD COLUMN IF NOT EXISTS attempt_id VARCHAR(64),
@@ -122,6 +129,27 @@ def upgrade() -> None:
             FOREIGN KEY (trip_id, tenant_id) REFERENCES trips(trip_id, tenant_id) ON DELETE CASCADE,
             CONSTRAINT uq_provider_usage_tenant_idempotency UNIQUE (tenant_id, idempotency_key)
         );
+
+        CREATE TABLE IF NOT EXISTS llm_budget_reservations (
+            reservation_id VARCHAR(64) PRIMARY KEY,
+            tenant_id VARCHAR(64) NOT NULL,
+            user_id VARCHAR(64) NOT NULL,
+            trip_id VARCHAR(64),
+            attempt_id VARCHAR(64),
+            agent_id VARCHAR(96) NOT NULL,
+            idempotency_key VARCHAR(192) NOT NULL,
+            reserved_usd NUMERIC(14, 8) NOT NULL CHECK (reserved_usd >= 0),
+            settled_usd NUMERIC(14, 8),
+            status VARCHAR(24) NOT NULL DEFAULT 'RESERVED',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            settled_at TIMESTAMPTZ,
+            UNIQUE (tenant_id, idempotency_key)
+        );
+        ALTER TABLE llm_budget_reservations ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE llm_budget_reservations FORCE ROW LEVEL SECURITY;
+        CREATE POLICY tenant_iso_llm_budget_reservations ON llm_budget_reservations FOR ALL
+            USING (tenant_id = current_setting('app.current_tenant_id', false))
+            WITH CHECK (tenant_id = current_setting('app.current_tenant_id', false));
 
         CREATE TABLE provider_quality_observations (
             observation_id VARCHAR(64) PRIMARY KEY,

@@ -318,13 +318,16 @@ try:
     LLM_TOKENS_COUNTER = Counter(
         "travelbrain_llm_tokens_total",
         "Total LLM tokens consumed",
-        ["tenant_id", "provider", "model", "type"],
+        ["provider", "model", "type"],
     )
     LLM_COST_COUNTER = Counter(
         "travelbrain_llm_cost_dollars_total",
         "Total estimated LLM cost in USD",
-        ["tenant_id", "provider", "model"],
+        ["provider", "model"],
     )
+    AI_VALIDATION_COUNTER = Counter("travelbrain_ai_validation_total", "AI validation outcomes", ["task", "status"])
+    AI_REPAIR_COUNTER = Counter("travelbrain_ai_repairs_total", "Bounded AI repair attempts", ["task"])
+    AI_UNSUPPORTED_CLAIMS_COUNTER = Counter("travelbrain_ai_unsupported_claims_total", "Unsupported claims", ["domain"])
     # Expanded Bounded Step 28 Metrics
     PROVIDER_CALLS_COUNTER = Counter(
         "travelbrain_provider_calls_total",
@@ -504,27 +507,34 @@ def record_llm_metrics(
     """Record LLM token usage and cost metrics with strict cardinality control."""
     if not PROMETHEUS_AVAILABLE:
         return
-    clean_tenant = tenant_id[:50] if tenant_id else "default"
     clean_provider = provider[:30] if provider else "unknown"
     clean_model = model[:50] if model else "unknown"
     LLM_TOKENS_COUNTER.labels(
-        tenant_id=clean_tenant,
         provider=clean_provider,
         model=clean_model,
         type="prompt",
     ).inc(prompt_tokens)
     LLM_TOKENS_COUNTER.labels(
-        tenant_id=clean_tenant,
         provider=clean_provider,
         model=clean_model,
         type="completion",
     ).inc(completion_tokens)
     LLM_TOKENS_COUNTER.labels(
-        tenant_id=clean_tenant, provider=clean_provider, model=clean_model, type="total"
+        provider=clean_provider, model=clean_model, type="total"
     ).inc(total_tokens)
-    LLM_COST_COUNTER.labels(tenant_id=clean_tenant, provider=clean_provider, model=clean_model).inc(
+    LLM_COST_COUNTER.labels(provider=clean_provider, model=clean_model).inc(
         cost_estimate
     )
+
+
+def record_ai_validation(task: str, status: str, repairs: int, unsupported_claims: int) -> None:
+    if not PROMETHEUS_AVAILABLE:
+        return
+    AI_VALIDATION_COUNTER.labels(task=task[:48], status=status[:24]).inc()
+    if repairs > 0:
+        AI_REPAIR_COUNTER.labels(task=task[:48]).inc(repairs)
+    if unsupported_claims > 0:
+        AI_UNSUPPORTED_CLAIMS_COUNTER.labels(domain="mixed").inc(unsupported_claims)
 
 
 def record_provider_metrics(

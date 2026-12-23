@@ -252,6 +252,10 @@ class LLMResult(BaseModel):
     structured_data: dict[str, Any] | None = None
     response_cached: bool = False
     prompt_cache_hit_tokens: int = 0
+    cache_status: str = "bypass"
+    cache_scope: str | None = None
+    cache_ttl_seconds: int | None = None
+    cache_age_seconds: int | None = None
 
 
 class PlanningCancelledPayload(BaseModel):

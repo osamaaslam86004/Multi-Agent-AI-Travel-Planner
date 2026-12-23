@@ -42,6 +42,11 @@ async def record_llm_usage(
     task_name: str | None = None,
     prompt_id: str | None = None,
     prompt_version: str | None = None,
+    cache_status: str | None = None,
+    cache_hit_tokens: int = 0,
+    cache_ttl_seconds: int | None = None,
+    cache_age_seconds: int | None = None,
+    cache_scope: str | None = None,
     idempotency_key: str | None = None,
 ) -> str:
     usage_id = f"usg_{uuid.uuid4().hex[:12]}"
@@ -59,8 +64,8 @@ async def record_llm_usage(
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
-                        "INSERT INTO llm_usage (id, tenant_id, user_id, correlation_id, provider, model, prompt_tokens, completion_tokens, total_tokens, latency_ms, cost_estimate, trip_id, attempt_id, event_id, agent_name, task_name, prompt_id, prompt_version, idempotency_key) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                        "INSERT INTO llm_usage (id, tenant_id, user_id, correlation_id, provider, model, prompt_tokens, completion_tokens, total_tokens, latency_ms, cost_estimate, trip_id, attempt_id, event_id, agent_name, task_name, prompt_id, prompt_version, cache_status, cache_hit_tokens, cache_ttl_seconds, cache_age_seconds, cache_scope, prompt_model_version, idempotency_key) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                         "ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING;",
                         (
                             usage_id,
@@ -81,6 +86,12 @@ async def record_llm_usage(
                             task_name,
                             prompt_id,
                             prompt_version,
+                            cache_status,
+                            cache_hit_tokens,
+                            cache_ttl_seconds,
+                            cache_age_seconds,
+                            cache_scope,
+                            model,
                             idempotency_key,
                         ),
                     )
@@ -110,6 +121,11 @@ async def record_llm_usage(
             "agent_name": agent_name,
             "task_name": task_name,
             "prompt_id": prompt_id,
+            "cache_status": cache_status,
+            "cache_hit_tokens": cache_hit_tokens,
+            "cache_ttl_seconds": cache_ttl_seconds,
+            "cache_age_seconds": cache_age_seconds,
+            "cache_scope": cache_scope,
             "prompt_version": prompt_version,
             "idempotency_key": idempotency_key,
         }

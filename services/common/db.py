@@ -15,7 +15,11 @@ from services.shared.exceptions import (
 
 from .db_repositories import connections as _connections
 from .db_repositories.ai_telemetry import (
+    db_get_ai_budget_remaining,
+    db_get_ai_cost_report,
+    db_reserve_ai_budget,
     db_record_ai_generation,
+    db_settle_ai_budget,
 )
 from .db_repositories.budget import (
     db_add_budget_entry,
@@ -263,6 +267,8 @@ __all__ = [
     "db_get_user_org_memberships",
     "db_get_user_password",
     "db_get_user_preferences",
+    "db_get_ai_budget_remaining",
+    "db_get_ai_cost_report",
     "db_delete_user_preferences",
     "db_get_user_roles_for_org",
     "db_get_version_diff",
@@ -289,6 +295,8 @@ __all__ = [
     "db_purge_expired_trip_events",
     "db_purge_hard_deleted_accounts",
     "db_record_ai_generation",
+    "db_reserve_ai_budget",
+    "db_settle_ai_budget",
     "db_record_login_history",
     "db_record_provider_provenance",
     "db_record_provider_quality_observation",

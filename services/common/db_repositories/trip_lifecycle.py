@@ -17,10 +17,12 @@ from services.common.db_repositories.connections import (
     init_db_pool,
 )
 from services.common.agents.planner import AgentPlanner
+from services.common.telemetry import get_tracer
 from services.core.config import get_settings
 from services.shared.exceptions import TripStateConflictError
 
 logger = logging.getLogger("travelbrain.db")
+tracer = get_tracer("travelbrain.trip_lifecycle")
 
 
 ALLOWED_TRIP_TRANSITIONS: dict[str, set[str]] = {
@@ -360,17 +362,32 @@ async def db_start_trip_planning(
                     attempt_count = (t_row[4] or 0) + 1
                     lock_ver = (t_row[5] or 0) + 1
                     effective_query = user_query or existing_query or ""
+                    from services.common.db_repositories.ai_telemetry import db_get_ai_budget_remaining
+                    from services.core.config import get_settings
+                    llm_policy = get_settings().llm
+                    remaining_budget = await db_get_ai_budget_remaining(
+                        tenant_id, user_id, att_id, llm_policy.workflow_cost_budget_usd,
+                        llm_policy.tenant_cost_budget_usd, llm_policy.user_cost_budget_usd,
+                    )
                     destination = t_row[6]
                     departure_city = t_row[7]
                     s_date = str(t_row[8]) if t_row[8] else None
                     e_date = str(t_row[9]) if t_row[9] else None
                     dates_str = f"{s_date} to {e_date}" if s_date and e_date else None
-                    execution_plan = AgentPlanner().plan(
-                        {"origin": departure_city, "destination": destination, "dates": dates_str,
-                         "query": effective_query}, set(requested_domains or ["flight", "hotel", "weather", "synthesis"])
-                    )
-                    selected_domains = sorted({domain for agent in execution_plan.selected_agents
-                                               for domain in AgentPlanner().registry.get(agent).domains})
+                    with tracer.start_as_current_span("ai.plan.execution") as plan_span:
+                        plan_span.set_attribute("ai.tenant_id", tenant_id)
+                        plan_span.set_attribute("ai.trip_id", str(real_trip_id))
+                        plan_span.set_attribute("ai.correlation_id", cid)
+                        plan_span.set_attribute("ai.attempt_id", att_id)
+                        execution_plan = AgentPlanner().plan(
+                            {"origin": departure_city, "destination": destination, "dates": dates_str,
+                             "query": effective_query}, set(requested_domains or ["flight", "hotel", "weather", "synthesis"]),
+                            available_cost_budget=min(remaining_budget.values()),
+                        )
+                        selected_domains = sorted({domain for agent in execution_plan.selected_agents
+                                                   for domain in AgentPlanner().registry.get(agent).domains})
+                        plan_span.set_attribute("ai.agent.selected_count", len(execution_plan.selected_agents))
+                        plan_span.set_attribute("ai.domain.selected_count", len(selected_domains))
                     # 3. Build PlanningInitiatedPayload dictionary
                     payload_dict = {
                         "trip_id": real_trip_id,

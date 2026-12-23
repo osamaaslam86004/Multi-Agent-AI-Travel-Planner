@@ -74,7 +74,8 @@ global_model_registry = ModelRegistry()
 def configured_registry(settings: object) -> ModelRegistry:
     """Build descriptors from typed LLM settings; ordering remains explicit policy."""
     registry = ModelRegistry()
-    registry.register(ModelDescriptor("groq", settings.groq_model, frozenset({"classification", "extraction", "summarization", "itinerary_synthesis", "structured_repair"}), True, 32768, 8192, False, input_cost_per_million=0.59, output_cost_per_million=0.79, latency_rank=1, quality_rank=2))
-    registry.register(ModelDescriptor("gemini", settings.gemini_model, frozenset({"classification", "extraction", "summarization", "itinerary_synthesis", "structured_repair", "evidence_review"}), True, 1048576, 8192, False, input_cost_per_million=0.15, output_cost_per_million=0.60, latency_rank=2, quality_rank=1))
-    registry.register(ModelDescriptor("local_huggingface", settings.local_llm_model, frozenset({"classification", "extraction", "normalization", "summarization", "itinerary_synthesis", "structured_repair", "evidence_review"}), True, settings.local_llm_max_context_tokens, 4096, True, latency_rank=3, quality_rank=3, enabled=settings.local_runtime_backend != "disabled"))
+    enabled = set(settings.enabled_models)
+    registry.register(ModelDescriptor("groq", settings.groq_model, frozenset({"classification", "extraction", "summarization", "itinerary_synthesis", "structured_repair"}), True, 32768, 8192, False, enabled="groq" in enabled, input_cost_per_million=0.59, output_cost_per_million=0.79, latency_rank=1, quality_rank=2))
+    registry.register(ModelDescriptor("gemini", settings.gemini_model, frozenset({"classification", "extraction", "summarization", "itinerary_synthesis", "structured_repair", "evidence_review"}), True, 1048576, 8192, False, enabled="gemini" in enabled, input_cost_per_million=0.15, output_cost_per_million=0.60, latency_rank=2, quality_rank=1))
+    registry.register(ModelDescriptor("local_huggingface", settings.local_llm_model, frozenset({"classification", "extraction", "normalization", "summarization", "itinerary_synthesis", "structured_repair", "evidence_review"}), True, settings.local_llm_max_context_tokens, 4096, True, latency_rank=3, quality_rank=3, enabled=settings.local_runtime_backend != "disabled" and "local_huggingface" in enabled))
     return registry

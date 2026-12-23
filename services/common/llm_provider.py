@@ -441,6 +441,8 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
             latency_ms=round((time.perf_counter() - start_time) * 1000.0, 2),
             response_cached=cached > 0,
             prompt_cache_hit_tokens=cached,
+            cache_status="prompt_prefix_hit" if cached > 0 else "miss",
+            cache_scope="model_prompt_prefix" if cached > 0 else None,
         )
 
     async def generate_structured(
@@ -470,6 +472,8 @@ class ExternalLocalRuntimeProvider(BaseLLMProvider):
             structured_data=validated,
             response_cached=cached > 0,
             prompt_cache_hit_tokens=cached,
+            cache_status="prompt_prefix_hit" if cached > 0 else "miss",
+            cache_scope="model_prompt_prefix" if cached > 0 else None,
         )
 
 
