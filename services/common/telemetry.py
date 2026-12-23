@@ -89,6 +89,8 @@ def setup_telemetry(service_name: str = "travelbrain", app: Any = None) -> Any:
     and instruments FastAPI, HTTPX, and Redis if available.
     """
     global _tracer_provider
+    if os.getenv("OTEL_SDK_DISABLED", "false").lower() in {"true", "1", "yes", "on"}:
+        return None
     if not OPENTELEMETRY_AVAILABLE:
         return None
     try:

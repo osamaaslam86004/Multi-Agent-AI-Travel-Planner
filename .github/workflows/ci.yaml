@@ -34,6 +34,8 @@ jobs:
         run: mypy services/ --ignore-missing-imports
       - name: Run Complete Non-HA Test Suite
         shell: bash
+        env:
+          OTEL_SDK_DISABLED: "true"
         run: PYTHONPATH=. pytest -v
   docker-build-and-scan:
     name: Build & Scan Docker Images
