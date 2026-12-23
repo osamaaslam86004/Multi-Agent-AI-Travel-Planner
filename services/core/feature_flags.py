@@ -34,40 +34,63 @@ class FeatureFlagManager:
     ) -> None:
         """Set an allowlisted runtime flag and append an audit event atomically."""
         allowed = {
-            "enable_llm_failover", "enable_pii_redaction", "enable_circuit_breaker",
-            "enable_stream_caching", "enable_mcp_integrations", "enable_experimental_agents",
-            "enable_prompt_registry", "enable_task_model_routing", "enable_claim_validation",
-            "enable_preference_memory", "enable_semantic_cache",
-            "enable_model_groq", "enable_model_gemini", "enable_model_local_huggingface",
+            "enable_llm_failover",
+            "enable_pii_redaction",
+            "enable_circuit_breaker",
+            "enable_stream_caching",
+            "enable_mcp_integrations",
+            "enable_experimental_agents",
+            "enable_prompt_registry",
+            "enable_task_model_routing",
+            "enable_claim_validation",
+            "enable_preference_memory",
+            "enable_semantic_cache",
+            "enable_model_groq",
+            "enable_model_gemini",
+            "enable_model_local_huggingface",
         }
         from services.common.agents.registry import DEFAULT_AGENT_REGISTRY
 
         allowed.update(f"enable_agent_{cap.agent_id}" for cap in DEFAULT_AGENT_REGISTRY.all())
-        if flag_name in {"enable_agent_travelbrain.synthesis", "enable_agent_travelbrain.requirements"} and not enabled:
+        if (
+            flag_name
+            in {"enable_agent_travelbrain.synthesis", "enable_agent_travelbrain.requirements"}
+            and not enabled
+        ):
             raise ValueError("Required synthesis and travel-requirements agents cannot be disabled")
         if flag_name.startswith("enable_model_") and enabled:
             provider = flag_name.removeprefix("enable_model_")
             llm_settings = get_settings().llm
             if provider not in llm_settings.enabled_models:
-                raise ValueError("A model excluded by the environment allowlist cannot be enabled by tenant policy")
+                raise ValueError(
+                    "A model excluded by the environment allowlist cannot be enabled by tenant policy"
+                )
             if provider == "local_huggingface" and llm_settings.local_runtime_backend == "disabled":
                 raise ValueError("The local model runtime is disabled by environment policy")
         if flag_name.startswith("enable_agent_") and enabled:
             agent_id = flag_name.removeprefix("enable_agent_")
             if agent_id in get_settings().feature_flags.disabled_agents:
-                raise ValueError("An agent disabled by environment policy cannot be enabled by tenant policy")
+                raise ValueError(
+                    "An agent disabled by environment policy cannot be enabled by tenant policy"
+                )
         llm_control_fields = {
             "enable_task_model_routing": "enable_task_model_routing",
             "enable_prompt_registry": "enable_prompt_registry",
             "enable_claim_validation": "enable_claim_validation",
             "enable_preference_memory": "enable_preference_memory",
         }
-        if enabled and flag_name in llm_control_fields and not getattr(
-            get_settings().llm, llm_control_fields[flag_name]
+        if (
+            enabled
+            and flag_name in llm_control_fields
+            and not getattr(get_settings().llm, llm_control_fields[flag_name])
         ):
-            raise ValueError("A control disabled by environment policy cannot be enabled by tenant policy")
+            raise ValueError(
+                "A control disabled by environment policy cannot be enabled by tenant policy"
+            )
         if flag_name == "enable_semantic_cache" and enabled:
-            raise ValueError("Semantic caching is unavailable until its tenant-safe implementation is deployed")
+            raise ValueError(
+                "Semantic caching is unavailable until its tenant-safe implementation is deployed"
+            )
         roles = {role.lower() for role in actor_roles}
         if not roles.intersection({"owner", "admin", "tenant_admin"}):
             raise PermissionError("Administrative role required to change an operational toggle")
@@ -86,10 +109,16 @@ class FeatureFlagManager:
         previous = await redis_client.get(key)
         value = "true" if enabled else "false"
         audit = {
-            "action": "toggle_changed", "flag": flag_name, "scope": scope,
-            "tenant_id": tenant_id or "", "actor_id": actor_id,
-            "previous_value": previous.decode() if isinstance(previous, bytes) else previous or "inherited",
-            "new_value": value, "occurred_at": datetime.now(UTC).isoformat(),
+            "action": "toggle_changed",
+            "flag": flag_name,
+            "scope": scope,
+            "tenant_id": tenant_id or "",
+            "actor_id": actor_id,
+            "previous_value": previous.decode()
+            if isinstance(previous, bytes)
+            else previous or "inherited",
+            "new_value": value,
+            "occurred_at": datetime.now(UTC).isoformat(),
         }
         pipeline = redis_client.pipeline(transaction=True)
         pipeline.set(key, value)

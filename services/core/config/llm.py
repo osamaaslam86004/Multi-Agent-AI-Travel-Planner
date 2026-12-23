@@ -26,13 +26,15 @@ class LLMSettings(BaseDomainSettings):
     timeout_seconds: float = 30.0
     max_retries: int = 3
     finops_daily_token_budget: int = 1000000
-    task_model_preferences: dict[str, list[str]] = Field(default_factory=lambda: {
-        "classification": ["groq", "local", "gemini"],
-        "extraction": ["groq", "local", "gemini"],
-        "itinerary_synthesis": ["gemini", "groq", "local"],
-        "structured_repair": ["groq", "gemini", "local"],
-        "summarization": ["groq", "local", "gemini"],
-    })
+    task_model_preferences: dict[str, list[str]] = Field(
+        default_factory=lambda: {
+            "classification": ["groq", "local", "gemini"],
+            "extraction": ["groq", "local", "gemini"],
+            "itinerary_synthesis": ["gemini", "groq", "local"],
+            "structured_repair": ["groq", "gemini", "local"],
+            "summarization": ["groq", "local", "gemini"],
+        }
+    )
     task_max_input_tokens: dict[str, int] = Field(default_factory=dict)
     task_max_output_tokens: dict[str, int] = Field(default_factory=dict)
     task_allow_local: dict[str, bool] = Field(default_factory=dict)
@@ -40,7 +42,9 @@ class LLMSettings(BaseDomainSettings):
     per_agent_cost_budget_usd: float = Field(default=1.0, ge=0)
     tenant_cost_budget_usd: float = Field(default=100.0, ge=0)
     user_cost_budget_usd: float = Field(default=20.0, ge=0)
-    enabled_models: list[str] = Field(default_factory=lambda: ["groq", "gemini", "local_huggingface"])
+    enabled_models: list[str] = Field(
+        default_factory=lambda: ["groq", "gemini", "local_huggingface"]
+    )
     enable_task_model_routing: bool = True
     enable_prompt_registry: bool = True
     enable_claim_validation: bool = True
@@ -81,7 +85,9 @@ class LLMSettings(BaseDomainSettings):
 
         environment = os.getenv("APP_ENV", os.getenv("ENVIRONMENT", "development")).lower()
         if self.enable_semantic_cache:
-            raise ValueError("Semantic cache is unavailable until tenant-safe cache behavior is implemented")
+            raise ValueError(
+                "Semantic cache is unavailable until tenant-safe cache behavior is implemented"
+            )
         if self.enable_in_process_inference and environment in {
             "staging",
             "production",

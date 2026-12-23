@@ -348,8 +348,18 @@ def render_narrative(document: ItineraryDocument) -> str:
         for item in day.items:
             claim = next((c for c in document.claims if c.text.startswith(item.title)), None)
             claim_status = claim.status if claim else "AI_INFERENCE"
-            marker = "[Inference] " if claim_status == "AI_INFERENCE" else "[Estimate] " if claim_status == "ESTIMATE" else "[Unverified] " if claim_status in {"UNSUPPORTED", "CONFLICTED"} else ""
-            lines.append(f"- {marker}{item.title}" + (f": {item.description}" if item.description else ""))
+            marker = (
+                "[Inference] "
+                if claim_status == "AI_INFERENCE"
+                else "[Estimate] "
+                if claim_status == "ESTIMATE"
+                else "[Unverified] "
+                if claim_status in {"UNSUPPORTED", "CONFLICTED"}
+                else ""
+            )
+            lines.append(
+                f"- {marker}{item.title}" + (f": {item.description}" if item.description else "")
+            )
     if document.warnings:
         lines.append("\n## Warnings\n" + "\n".join(f"- {warning}" for warning in document.warnings))
     return "\n".join(lines)

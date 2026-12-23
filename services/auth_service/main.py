@@ -2213,7 +2213,9 @@ async def scim_patch_user(
         raise HTTPException(status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc))
 
 
-@app.delete("/scim/v2/Users/{user_id}", status_code=204, response_class=Response, response_model=None)
+@app.delete(
+    "/scim/v2/Users/{user_id}", status_code=204, response_class=Response, response_model=None
+)
 async def scim_delete_user(
     request: Request,
     user_id: str,
@@ -2294,7 +2296,9 @@ async def scim_patch_group(
         raise HTTPException(status_code=412 if "If-Match" in str(exc) else 400, detail=str(exc))
 
 
-@app.delete("/scim/v2/Groups/{group_id}", status_code=204, response_class=Response, response_model=None)
+@app.delete(
+    "/scim/v2/Groups/{group_id}", status_code=204, response_class=Response, response_model=None
+)
 async def scim_delete_group(
     request: Request,
     group_id: str,

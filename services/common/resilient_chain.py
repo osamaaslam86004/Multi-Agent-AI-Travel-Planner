@@ -114,13 +114,20 @@ class ResilientLLMChain:
         task_profile: TaskProfile | None = None,
         **kwargs: Any,
     ) -> LLMResult:
-        options = LLMRequestOptions(temperature=temperature, max_output_tokens=int(kwargs.pop("max_tokens", 2048)), top_p=kwargs.get("top_p"), structured=False)
+        options = LLMRequestOptions(
+            temperature=temperature,
+            max_output_tokens=int(kwargs.pop("max_tokens", 2048)),
+            top_p=kwargs.get("top_p"),
+            structured=False,
+        )
         kwargs["max_tokens"] = options.max_output_tokens
         last_error: Exception | None = None
         attempt_history: list[dict[str, Any]] = []
         with tracer.start_as_current_span("llm.request") as root_span:
             self.last_route_decisions = []
-            providers = await self._route_providers(task_profile, False, kwargs, messages, tenant_id)
+            providers = await self._route_providers(
+                task_profile, False, kwargs, messages, tenant_id
+            )
             if not providers:
                 raise RuntimeError("No eligible model supports requested task")
             for provider in providers:
@@ -187,7 +194,14 @@ class ResilientLLMChain:
                             f"(Latency: {result.latency_ms:.1f}ms, "
                             f"Tokens: {total_tokens}, Cost: ${cost_est:.6f})"
                         )
-                        self.last_route_decisions.append({"provider": provider_name, "model": model_name, "outcome": "selected", "reason": "eligible_route"})
+                        self.last_route_decisions.append(
+                            {
+                                "provider": provider_name,
+                                "model": model_name,
+                                "outcome": "selected",
+                                "reason": "eligible_route",
+                            }
+                        )
                         return LLMResult.model_validate(result)
                     except (
                         httpx.HTTPError,
@@ -207,7 +221,14 @@ class ResilientLLMChain:
                                 "latency_ms": latency_ms,
                             }
                         )
-                        self.last_route_decisions.append({"provider": provider_name, "model": model_name, "outcome": "failed", "reason": type(exc).__name__})
+                        self.last_route_decisions.append(
+                            {
+                                "provider": provider_name,
+                                "model": model_name,
+                                "outcome": "failed",
+                                "reason": type(exc).__name__,
+                            }
+                        )
                         if span and hasattr(span, "record_exception"):
                             span.record_exception(exc)
                         if span and hasattr(span, "set_status"):
@@ -232,7 +253,12 @@ class ResilientLLMChain:
         task_profile: TaskProfile | None = None,
         **kwargs: Any,
     ) -> LLMResult:
-        options = LLMRequestOptions(temperature=temperature, max_output_tokens=int(kwargs.pop("max_tokens", 4096)), top_p=kwargs.get("top_p"), structured=True)
+        options = LLMRequestOptions(
+            temperature=temperature,
+            max_output_tokens=int(kwargs.pop("max_tokens", 4096)),
+            top_p=kwargs.get("top_p"),
+            structured=True,
+        )
         kwargs["max_tokens"] = options.max_output_tokens
         last_error: Exception | None = None
         attempt_history: list[dict[str, Any]] = []
@@ -297,7 +323,14 @@ class ResilientLLMChain:
                             total_tokens=total_tokens,
                             cost_estimate=cost_est,
                         )
-                        self.last_route_decisions.append({"provider": provider_name, "model": model_name, "outcome": "selected", "reason": "eligible_route"})
+                        self.last_route_decisions.append(
+                            {
+                                "provider": provider_name,
+                                "model": model_name,
+                                "outcome": "selected",
+                                "reason": "eligible_route",
+                            }
+                        )
                         return LLMResult.model_validate(result)
                     except (
                         httpx.HTTPError,
@@ -309,7 +342,14 @@ class ResilientLLMChain:
                     ) as exc:
                         last_error = exc
                         attempt_history.append({"provider": provider_name, "error": str(exc)})
-                        self.last_route_decisions.append({"provider": provider_name, "model": model_name, "outcome": "failed", "reason": type(exc).__name__})
+                        self.last_route_decisions.append(
+                            {
+                                "provider": provider_name,
+                                "model": model_name,
+                                "outcome": "failed",
+                                "reason": type(exc).__name__,
+                            }
+                        )
                         if span and hasattr(span, "record_exception"):
                             span.record_exception(exc)
                         if span and hasattr(span, "set_status"):
@@ -324,17 +364,26 @@ class ResilientLLMChain:
                 f"ResilientLLMChain structured generation exhausted all providers: [{summary}]"
             ) from last_error
 
-    async def _route_providers(self, profile: TaskProfile | None, structured: bool,
-                         kwargs: dict[str, Any], messages: list[BaseMessage],
-                         tenant_id: str) -> list[BaseLLMProvider]:
+    async def _route_providers(
+        self,
+        profile: TaskProfile | None,
+        structured: bool,
+        kwargs: dict[str, Any],
+        messages: list[BaseMessage],
+        tenant_id: str,
+    ) -> list[BaseLLMProvider]:
         settings = get_settings().llm
         task = profile or TaskProfile(
-            "itinerary_synthesis" if structured else "summarization", structured=structured,
-            max_input_tokens=max(1, sum(len(str(getattr(m, "content", ""))) for m in messages) // 4),
+            "itinerary_synthesis" if structured else "summarization",
+            structured=structured,
+            max_input_tokens=max(
+                1, sum(len(str(getattr(m, "content", ""))) for m in messages) // 4
+            ),
             output_tokens=int(kwargs.get("max_tokens", 2048)),
         )
         task = TaskProfile(
-            task=task.task, structured=structured,
+            task=task.task,
+            structured=structured,
             max_input_tokens=settings.task_max_input_tokens.get(task.task, task.max_input_tokens),
             output_tokens=settings.task_max_output_tokens.get(task.task, task.output_tokens),
             data_classification=task.data_classification,
@@ -342,10 +391,14 @@ class ResilientLLMChain:
         )
         flag_manager = get_feature_flag_manager()
         routing_enabled = settings.enable_task_model_routing and await flag_manager.is_enabled(
-            "enable_task_model_routing", tenant_id=tenant_id, default=True,
+            "enable_task_model_routing",
+            tenant_id=tenant_id,
+            default=True,
         )
         if routing_enabled:
-            preferred_names = settings.task_model_preferences.get(task.task, settings.fallback_chain)
+            preferred_names = settings.task_model_preferences.get(
+                task.task, settings.fallback_chain
+            )
         else:
             preferred_names = [settings.primary_provider, *settings.fallback_chain]
         preferred = ["local_huggingface" if name == "local" else name for name in preferred_names]
@@ -353,7 +406,8 @@ class ResilientLLMChain:
         enabled_descriptors = []
         for descriptor in descriptors:
             enabled = await flag_manager.is_enabled(
-                f"enable_model_{descriptor.provider}", tenant_id=tenant_id,
+                f"enable_model_{descriptor.provider}",
+                tenant_id=tenant_id,
                 default=descriptor.enabled,
             )
             if descriptor.enabled and enabled:

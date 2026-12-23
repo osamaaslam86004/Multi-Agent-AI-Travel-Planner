@@ -13,7 +13,9 @@ def test_model_registry_respects_operational_allowlist() -> None:
     registry = configured_registry(settings)
 
     routed = registry.route(
-        TaskProfile("itinerary_synthesis", structured=True, max_input_tokens=100, output_tokens=100),
+        TaskProfile(
+            "itinerary_synthesis", structured=True, max_input_tokens=100, output_tokens=100
+        ),
         ["groq", "gemini", "local_huggingface"],
     )
 
@@ -38,7 +40,9 @@ async def test_disabled_prompt_registry_fails_closed(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_operational_toggle_change_is_written_with_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_operational_toggle_change_is_written_with_audit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from services.core import feature_flags
 
     class Pipeline:
@@ -71,7 +75,10 @@ async def test_operational_toggle_change_is_written_with_audit(monkeypatch: pyte
     monkeypatch.setattr(feature_flags, "get_redis_client", lambda: _resolved(Redis()))
     manager = feature_flags.FeatureFlagManager()
     await manager.set_override(
-        "enable_llm_failover", False, actor_id="admin-1", actor_roles={"tenant_admin"},
+        "enable_llm_failover",
+        False,
+        actor_id="admin-1",
+        actor_roles={"tenant_admin"},
         tenant_id="tenant-1",
     )
 
@@ -95,7 +102,9 @@ async def test_operational_toggle_rejects_non_admin(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(feature_flags, "get_redis_client", lambda: _resolved(None))
     manager = feature_flags.FeatureFlagManager()
     with pytest.raises(PermissionError):
-        await manager.set_override("enable_llm_failover", False, actor_id="user-1", actor_roles={"user"})
+        await manager.set_override(
+            "enable_llm_failover", False, actor_id="user-1", actor_roles={"user"}
+        )
 
 
 @pytest.mark.asyncio
@@ -106,8 +115,11 @@ async def test_required_agent_cannot_be_disabled(monkeypatch: pytest.MonkeyPatch
     manager = feature_flags.FeatureFlagManager()
     with pytest.raises(ValueError, match="cannot be disabled"):
         await manager.set_override(
-            "enable_agent_travelbrain.requirements", False,
-            actor_id="admin-1", actor_roles={"tenant_admin"}, tenant_id="tenant-1",
+            "enable_agent_travelbrain.requirements",
+            False,
+            actor_id="admin-1",
+            actor_roles={"tenant_admin"},
+            tenant_id="tenant-1",
         )
 
 
@@ -121,9 +133,11 @@ async def test_event_trace_decorator_runs_handler_with_cloud_event() -> None:
         return "done"
 
     event = CloudEvent[dict[str, str]](
-        id="evt-trace", source="test", type="test.event", traceparent=(
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-        ), data={"trip_id": "trip-1"},
+        id="evt-trace",
+        source="test",
+        type="test.event",
+        traceparent=("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        data={"trip_id": "trip-1"},
     )
     assert await consume(event) == "done"
     assert called == ["evt-trace"]
@@ -146,14 +160,19 @@ async def test_tenant_model_override_is_applied_to_route(monkeypatch: pytest.Mon
 
     providers = await chain._route_providers(
         TaskProfile("summarization", max_input_tokens=100, output_tokens=100),
-        False, {"max_tokens": 100}, [], "tenant-1",
+        False,
+        {"max_tokens": 100},
+        [],
+        "tenant-1",
     )
     assert providers
     assert all(provider.provider_name != "groq" for provider in providers)
 
 
 @pytest.mark.asyncio
-async def test_outbox_relay_moves_traceparent_to_cloud_event(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_outbox_relay_moves_traceparent_to_cloud_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from services.common.db_repositories import outbox
     from services.common.db_repositories.connections import _in_memory_db
 
@@ -167,8 +186,12 @@ async def test_outbox_relay_moves_traceparent_to_cloud_event(monkeypatch: pytest
     monkeypatch.setattr(outbox, "init_db_pool", lambda: _resolved(None))
     traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
     item = {
-        "id": "outbox-trace-1", "tenant_id": "tenant-1", "correlation_id": "corr-1",
-        "stream_name": "stream:test", "event_type": "test.started", "processed": False,
+        "id": "outbox-trace-1",
+        "tenant_id": "tenant-1",
+        "correlation_id": "corr-1",
+        "stream_name": "stream:test",
+        "event_type": "test.started",
+        "processed": False,
         "payload": {"trip_id": "trip-1", "_traceparent": traceparent},
     }
     _in_memory_db["outbox"].append(item)

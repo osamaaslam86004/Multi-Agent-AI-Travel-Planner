@@ -19,7 +19,9 @@ def test_registered_prompt_renders_required_variables_and_bounds_values() -> Non
 
 
 def test_prompt_activation_requires_review_and_keeps_revisions_immutable() -> None:
-    definition = PromptDefinition("p", "r1", "summary", "team", "desc", "{input}", frozenset({"input"}))
+    definition = PromptDefinition(
+        "p", "r1", "summary", "team", "desc", "{input}", frozenset({"input"})
+    )
     registry = PromptRegistry((definition,))
     with pytest.raises(PermissionError):
         registry.activate("p", "r1", approved_revisions=frozenset())

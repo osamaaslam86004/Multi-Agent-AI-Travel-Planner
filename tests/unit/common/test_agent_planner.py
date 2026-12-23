@@ -13,12 +13,16 @@ def test_planner_is_deterministic_and_keeps_mandatory_requirements() -> None:
     assert "travelbrain.flight" in first.selected_agents
     assert "travelbrain.requirements" in first.selected_agents
     assert "travelbrain.synthesis" in first.selected_agents
-    assert first.execution_order.index("travelbrain.requirements") < first.execution_order.index("travelbrain.synthesis")
+    assert first.execution_order.index("travelbrain.requirements") < first.execution_order.index(
+        "travelbrain.synthesis"
+    )
 
 
 def test_registry_rejects_dependency_cycle() -> None:
     with pytest.raises(ValueError, match="cycle"):
-        AgentRegistry((
-            AgentCapability("a", "1", ("a",), dependencies=("b",)),
-            AgentCapability("b", "1", ("b",), dependencies=("a",)),
-        ))
+        AgentRegistry(
+            (
+                AgentCapability("a", "1", ("a",), dependencies=("b",)),
+                AgentCapability("b", "1", ("b",), dependencies=("a",)),
+            )
+        )

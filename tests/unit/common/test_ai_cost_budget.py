@@ -17,9 +17,15 @@ def test_cost_estimate_reserves_input_and_output_tokens() -> None:
 async def test_budget_reservation_is_idempotent_and_enforces_limit() -> None:
     records = ai_telemetry._in_memory_db.setdefault("llm_budget_reservations", [])
     records.clear()
-    base = {"tenant_id": "tenant_budget_test", "user_id": "user", "trip_id": "trip",
-            "attempt_id": "attempt", "agent_id": "agent", "idempotency_key": "same-key",
-            "reserved_usd": 0.6}
+    base = {
+        "tenant_id": "tenant_budget_test",
+        "user_id": "user",
+        "trip_id": "trip",
+        "attempt_id": "attempt",
+        "agent_id": "agent",
+        "idempotency_key": "same-key",
+        "reserved_usd": 0.6,
+    }
     with patch.object(ai_telemetry, "init_db_pool", AsyncMock(return_value=None)):
         assert await ai_telemetry.db_reserve_ai_budget(base, 1.0)
         assert not await ai_telemetry.db_reserve_ai_budget(base, 1.0)
@@ -33,7 +39,18 @@ async def test_budget_reservation_is_idempotent_and_enforces_limit() -> None:
 async def test_cost_report_groups_by_provider_model_agent_and_task() -> None:
     usage = ai_telemetry._in_memory_db["llm_usage"]
     usage.clear()
-    usage.append({"tenant_id": "report_tenant", "provider": "groq", "model": "m1", "agent_name": "synthesis", "task_name": "plan", "total_tokens": 20, "cost_estimate": 0.01, "cache_status": "miss"})
+    usage.append(
+        {
+            "tenant_id": "report_tenant",
+            "provider": "groq",
+            "model": "m1",
+            "agent_name": "synthesis",
+            "task_name": "plan",
+            "total_tokens": 20,
+            "cost_estimate": 0.01,
+            "cache_status": "miss",
+        }
+    )
     with patch.object(ai_telemetry, "init_db_pool", AsyncMock(return_value=None)):
         report = await ai_telemetry.db_get_ai_cost_report("report_tenant")
     assert report["calls"] == 1 and report["tokens"] == 20

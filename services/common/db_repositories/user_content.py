@@ -94,7 +94,18 @@ async def db_create_user_feedback(fb_dict: dict[str, Any]) -> str:
                     await cur.execute(
                         "INSERT INTO user_feedback (feedback_id, user_id, trip_id, tenant_id, rating, comments, generation_quality_score, recommendation_id, trip_version_id, feedback_category) "
                         "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s);",
-                        (fid, user_id, trip_id, tenant_id, rating, comments, score, recommendation_id, trip_version_id, feedback_category),
+                        (
+                            fid,
+                            user_id,
+                            trip_id,
+                            tenant_id,
+                            rating,
+                            comments,
+                            score,
+                            recommendation_id,
+                            trip_version_id,
+                            feedback_category,
+                        ),
                     )
                 return fid
     fb_dict["feedback_id"] = fid

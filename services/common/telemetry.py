@@ -180,6 +180,7 @@ def traced_event_handler(
     Callable[_EventHandlerParams, Awaitable[_EventHandlerResult]],
 ]:
     """Extract CloudEvent trace context and wrap an async consumer in a linked span."""
+
     def decorate(
         handler: Callable[_EventHandlerParams, Awaitable[_EventHandlerResult]],
     ) -> Callable[_EventHandlerParams, Awaitable[_EventHandlerResult]]:
@@ -187,28 +188,35 @@ def traced_event_handler(
         async def wrapped(
             *args: _EventHandlerParams.args, **kwargs: _EventHandlerParams.kwargs
         ) -> _EventHandlerResult:
-            event: Any = next((item for item in (*args, *kwargs.values())
-                               if getattr(item, "traceparent", None)), None)
+            event: Any = next(
+                (item for item in (*args, *kwargs.values()) if getattr(item, "traceparent", None)),
+                None,
+            )
             context = None
             propagator_type = None
             try:
                 from opentelemetry.trace.propagation.tracecontext import (
                     TraceContextTextMapPropagator,
                 )
+
                 propagator_type = TraceContextTextMapPropagator
             except ImportError:
                 pass
             if event is not None and propagator_type is not None:
                 context = propagator_type().extract({"traceparent": event.traceparent})
-            with get_tracer("travelbrain.events").start_as_current_span(name, context=context) as span:
+            with get_tracer("travelbrain.events").start_as_current_span(
+                name, context=context
+            ) as span:
                 if name.startswith("ai.agent."):
                     domain = name.removeprefix("ai.agent.")
                     span.set_attribute("ai.agent.name", domain)
                     span.set_attribute("ai.agent.id", f"travelbrain.{domain}")
                 if event is not None:
-                    for attr, value in (("messaging.event_id", getattr(event, "id", None)),
-                                        ("ai.correlation_id", getattr(event, "correlation_id", None)),
-                                        ("ai.tenant_id", getattr(event, "tenant_id", None))):
+                    for attr, value in (
+                        ("messaging.event_id", getattr(event, "id", None)),
+                        ("ai.correlation_id", getattr(event, "correlation_id", None)),
+                        ("ai.tenant_id", getattr(event, "tenant_id", None)),
+                    ):
                         if value is not None:
                             span.set_attribute(attr, str(value))
                     data = getattr(event, "data", None)
@@ -217,7 +225,9 @@ def traced_event_handler(
                             if data.get(key) is not None:
                                 span.set_attribute(f"ai.{key}", str(data[key]))
                 return await handler(*args, **kwargs)
+
         return wrapped
+
     return decorate
 
 
@@ -380,9 +390,15 @@ try:
         "Total estimated LLM cost in USD",
         ["provider", "model"],
     )
-    AI_VALIDATION_COUNTER = Counter("travelbrain_ai_validation_total", "AI validation outcomes", ["task", "status"])
-    AI_REPAIR_COUNTER = Counter("travelbrain_ai_repairs_total", "Bounded AI repair attempts", ["task"])
-    AI_UNSUPPORTED_CLAIMS_COUNTER = Counter("travelbrain_ai_unsupported_claims_total", "Unsupported claims", ["domain"])
+    AI_VALIDATION_COUNTER = Counter(
+        "travelbrain_ai_validation_total", "AI validation outcomes", ["task", "status"]
+    )
+    AI_REPAIR_COUNTER = Counter(
+        "travelbrain_ai_repairs_total", "Bounded AI repair attempts", ["task"]
+    )
+    AI_UNSUPPORTED_CLAIMS_COUNTER = Counter(
+        "travelbrain_ai_unsupported_claims_total", "Unsupported claims", ["domain"]
+    )
     # Expanded Bounded Step 28 Metrics
     PROVIDER_CALLS_COUNTER = Counter(
         "travelbrain_provider_calls_total",
@@ -574,12 +590,10 @@ def record_llm_metrics(
         model=clean_model,
         type="completion",
     ).inc(completion_tokens)
-    LLM_TOKENS_COUNTER.labels(
-        provider=clean_provider, model=clean_model, type="total"
-    ).inc(total_tokens)
-    LLM_COST_COUNTER.labels(provider=clean_provider, model=clean_model).inc(
-        cost_estimate
+    LLM_TOKENS_COUNTER.labels(provider=clean_provider, model=clean_model, type="total").inc(
+        total_tokens
     )
+    LLM_COST_COUNTER.labels(provider=clean_provider, model=clean_model).inc(cost_estimate)
 
 
 def record_ai_validation(task: str, status: str, repairs: int, unsupported_claims: int) -> None:

@@ -1,4 +1,5 @@
 """LLM-specific model capability registry and deterministic task router."""
+
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
@@ -59,25 +60,111 @@ class ModelRegistry:
     def register(self, model: ModelDescriptor) -> None:
         self._models[model.provider] = model
 
-    def route(self, profile: TaskProfile, preferred: list[str] | None = None) -> list[ModelDescriptor]:
-        candidates = [m for m in self._models.values() if m.enabled and profile.task in m.tasks
-                      and (not profile.structured or m.structured)
-                      and m.context_tokens >= profile.max_input_tokens + profile.output_tokens
-                      and (profile.allow_local or not m.local)
-                      and (profile.data_classification != "sensitive" or m.local)]
+    def route(
+        self, profile: TaskProfile, preferred: list[str] | None = None
+    ) -> list[ModelDescriptor]:
+        candidates = [
+            m
+            for m in self._models.values()
+            if m.enabled
+            and profile.task in m.tasks
+            and (not profile.structured or m.structured)
+            and m.context_tokens >= profile.max_input_tokens + profile.output_tokens
+            and (profile.allow_local or not m.local)
+            and (profile.data_classification != "sensitive" or m.local)
+        ]
         rank = {provider: i for i, provider in enumerate(preferred or [])}
-        return sorted(candidates, key=lambda m: (rank.get(m.provider, len(rank)), m.quality_rank,
-                                                   m.input_cost_per_million + m.output_cost_per_million,
-                                                   m.latency_rank, m.provider, m.model_id))
+        return sorted(
+            candidates,
+            key=lambda m: (
+                rank.get(m.provider, len(rank)),
+                m.quality_rank,
+                m.input_cost_per_million + m.output_cost_per_million,
+                m.latency_rank,
+                m.provider,
+                m.model_id,
+            ),
+        )
 
 
 global_model_registry = ModelRegistry()
+
 
 def configured_registry(settings: LLMSettings) -> ModelRegistry:
     """Build descriptors from typed LLM settings; ordering remains explicit policy."""
     registry = ModelRegistry()
     enabled = set(settings.enabled_models)
-    registry.register(ModelDescriptor("groq", settings.groq_model, frozenset({"classification", "extraction", "summarization", "itinerary_synthesis", "structured_repair"}), True, 32768, 8192, False, enabled="groq" in enabled, input_cost_per_million=0.59, output_cost_per_million=0.79, latency_rank=1, quality_rank=2))
-    registry.register(ModelDescriptor("gemini", settings.gemini_model, frozenset({"classification", "extraction", "summarization", "itinerary_synthesis", "structured_repair", "evidence_review"}), True, 1048576, 8192, False, enabled="gemini" in enabled, input_cost_per_million=0.15, output_cost_per_million=0.60, latency_rank=2, quality_rank=1))
-    registry.register(ModelDescriptor("local_huggingface", settings.local_llm_model, frozenset({"classification", "extraction", "normalization", "summarization", "itinerary_synthesis", "structured_repair", "evidence_review"}), True, settings.local_llm_max_context_tokens, 4096, True, latency_rank=3, quality_rank=3, enabled=settings.local_runtime_backend != "disabled" and "local_huggingface" in enabled))
+    registry.register(
+        ModelDescriptor(
+            "groq",
+            settings.groq_model,
+            frozenset(
+                {
+                    "classification",
+                    "extraction",
+                    "summarization",
+                    "itinerary_synthesis",
+                    "structured_repair",
+                }
+            ),
+            True,
+            32768,
+            8192,
+            False,
+            enabled="groq" in enabled,
+            input_cost_per_million=0.59,
+            output_cost_per_million=0.79,
+            latency_rank=1,
+            quality_rank=2,
+        )
+    )
+    registry.register(
+        ModelDescriptor(
+            "gemini",
+            settings.gemini_model,
+            frozenset(
+                {
+                    "classification",
+                    "extraction",
+                    "summarization",
+                    "itinerary_synthesis",
+                    "structured_repair",
+                    "evidence_review",
+                }
+            ),
+            True,
+            1048576,
+            8192,
+            False,
+            enabled="gemini" in enabled,
+            input_cost_per_million=0.15,
+            output_cost_per_million=0.60,
+            latency_rank=2,
+            quality_rank=1,
+        )
+    )
+    registry.register(
+        ModelDescriptor(
+            "local_huggingface",
+            settings.local_llm_model,
+            frozenset(
+                {
+                    "classification",
+                    "extraction",
+                    "normalization",
+                    "summarization",
+                    "itinerary_synthesis",
+                    "structured_repair",
+                    "evidence_review",
+                }
+            ),
+            True,
+            settings.local_llm_max_context_tokens,
+            4096,
+            True,
+            latency_rank=3,
+            quality_rank=3,
+            enabled=settings.local_runtime_backend != "disabled" and "local_huggingface" in enabled,
+        )
+    )
     return registry

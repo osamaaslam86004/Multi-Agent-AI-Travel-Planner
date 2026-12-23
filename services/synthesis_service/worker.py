@@ -100,12 +100,14 @@ is_healthy = True
 async def persist_generation_record(record: dict[str, Any]) -> str:
     """Persist a generation while retaining its workflow attribution in the trace."""
     with tracer.start_as_current_span("ai.persistence.generation") as span:
-        for key, value in (("tenant_id", record.get("tenant_id")),
-                           ("trip_id", record.get("trip_id")),
-                           ("correlation_id", record.get("correlation_id")),
-                           ("attempt_id", record.get("attempt_id")),
-                           ("task", record.get("task_name")),
-                           ("status", record.get("status"))):
+        for key, value in (
+            ("tenant_id", record.get("tenant_id")),
+            ("trip_id", record.get("trip_id")),
+            ("correlation_id", record.get("correlation_id")),
+            ("attempt_id", record.get("attempt_id")),
+            ("task", record.get("task_name")),
+            ("status", record.get("status")),
+        ):
             if value is not None:
                 span.set_attribute(f"ai.{key}", str(value))
         generation_id = await db_record_ai_generation(record)
@@ -272,26 +274,42 @@ async def execute_synthesis(
             async with asyncio.timeout(synthesis_timeout):
                 generation_started = time.perf_counter()
                 from services.common.llm.cost import estimate_request_cost
+
                 cost_input = (
                     f"{clean_query} {clean_flights} {clean_hotels} {clean_weather} "
                     f"{clean_dest} {clean_act} {clean_trans} {clean_req}"
                 )
                 estimate = estimate_request_cost(cost_input, "gemini", 4096)
                 reservation_key = f"{tenant_id}:{attempt_id or correlation_id}:synthesis:model_call"
-                reserved = await db_reserve_ai_budget({
-                    "tenant_id": tenant_id, "user_id": user_id, "trip_id": trip_id,
-                    "attempt_id": attempt_id, "agent_id": "travelbrain.synthesis",
-                    "idempotency_key": reservation_key, "reserved_usd": estimate.estimated_usd,
-                }, get_settings().llm.workflow_cost_budget_usd,
+                reserved = await db_reserve_ai_budget(
+                    {
+                        "tenant_id": tenant_id,
+                        "user_id": user_id,
+                        "trip_id": trip_id,
+                        "attempt_id": attempt_id,
+                        "agent_id": "travelbrain.synthesis",
+                        "idempotency_key": reservation_key,
+                        "reserved_usd": estimate.estimated_usd,
+                    },
+                    get_settings().llm.workflow_cost_budget_usd,
                     tenant_budget_usd=get_settings().llm.tenant_cost_budget_usd,
                     user_budget_usd=get_settings().llm.user_cost_budget_usd,
-                    agent_budget_usd=get_settings().llm.per_agent_cost_budget_usd)
+                    agent_budget_usd=get_settings().llm.per_agent_cost_budget_usd,
+                )
                 if not reserved:
-                    raise RuntimeError("AI workflow budget exhausted or duplicate model call suppressed")
+                    raise RuntimeError(
+                        "AI workflow budget exhausted or duplicate model call suppressed"
+                    )
                 settings = get_settings().llm
                 from services.core.feature_flags import get_feature_flag_manager
-                preference_memory_enabled = settings.enable_preference_memory and await get_feature_flag_manager().is_enabled(
-                    "enable_preference_memory", tenant_id=tenant_id, default=True,
+
+                preference_memory_enabled = (
+                    settings.enable_preference_memory
+                    and await get_feature_flag_manager().is_enabled(
+                        "enable_preference_memory",
+                        tenant_id=tenant_id,
+                        default=True,
+                    )
                 )
                 saved_preferences = (
                     await db_get_user_preferences(user_id, tenant_id=tenant_id)
@@ -299,15 +317,33 @@ async def execute_synthesis(
                     else None
                 )
                 from services.common.personalization import resolve_preferences
+
                 with tracer.start_as_current_span("ai.context.resolve") as context_span:
-                    context_span.set_attribute("ai.preference_memory.enabled", preference_memory_enabled)
-                    preference_context = resolve_preferences(saved_preferences, relevant_fields={
-                        "preferred_currency", "preferred_pace", "budget_tier", "dietary_restrictions",
-                        "preferred_airlines", "preferred_hotel_chains", "accessibility_needs",
-                        "additional_preferences",
-                    }, inferred_opt_in=bool((saved_preferences or {}).get("inferred_preferences_enabled", False)))
-                    context_span.set_attribute("ai.preference.applied_count", len(preference_context.applied))
-                    context_span.set_attribute("ai.preference.ignored_count", len(preference_context.ignored))
+                    context_span.set_attribute(
+                        "ai.preference_memory.enabled", preference_memory_enabled
+                    )
+                    preference_context = resolve_preferences(
+                        saved_preferences,
+                        relevant_fields={
+                            "preferred_currency",
+                            "preferred_pace",
+                            "budget_tier",
+                            "dietary_restrictions",
+                            "preferred_airlines",
+                            "preferred_hotel_chains",
+                            "accessibility_needs",
+                            "additional_preferences",
+                        },
+                        inferred_opt_in=bool(
+                            (saved_preferences or {}).get("inferred_preferences_enabled", False)
+                        ),
+                    )
+                    context_span.set_attribute(
+                        "ai.preference.applied_count", len(preference_context.applied)
+                    )
+                    context_span.set_attribute(
+                        "ai.preference.ignored_count", len(preference_context.ignored)
+                    )
                 try:
                     generation_span = tracer.start_span("ai.generation")
                     generation_span.set_attribute("ai.task", "trip_plan_synthesis")
@@ -317,50 +353,86 @@ async def execute_synthesis(
                     generation_span.set_attribute("ai.correlation_id", correlation_id)
                     generation_span.set_attribute("ai.attempt_id", str(attempt_id or ""))
                     structured_result = await engine.synthesize_canonical(
-                        user_query=clean_query, tenant_id=tenant_id,
-                        evidence_by_domain={"flight": clean_flights, "hotel": clean_hotels,
-                                             "weather": clean_weather, "destination": clean_dest,
-                                             "activities": clean_act, "transport": clean_trans,
-                                             "requirements": clean_req},
+                        user_query=clean_query,
+                        tenant_id=tenant_id,
+                        evidence_by_domain={
+                            "flight": clean_flights,
+                            "hotel": clean_hotels,
+                            "weather": clean_weather,
+                            "destination": clean_dest,
+                            "activities": clean_act,
+                            "transport": clean_trans,
+                            "requirements": clean_req,
+                        },
                         provider_metadata=provider_results_metadata,
                         personalization_context=preference_context.values,
                     )
                 except Exception as generation_error:
                     failed_llm = engine.last_result
-                    await persist_generation_record({
-                        "tenant_id": tenant_id, "trip_id": trip_id, "correlation_id": correlation_id,
-                        "attempt_id": attempt_id, "user_id": user_id, "agent_name": "synthesis",
-                        "traceparent": traceparent,
-                        "task_name": "trip_plan_synthesis", "prompt_id": engine.PROMPT_ID,
-                        "prompt_version": engine.PROMPT_VERSION,
-                        "output_schema_version": "1.0", "validation_status": "FAILED",
-                        "fallback_used": any(d.get("outcome") == "failed" for d in engine.chain.last_route_decisions),
-                        "fallback_decisions": engine.chain.last_route_decisions,
-                        "selected_provider": engine.chain.last_route_decisions[-1].get("provider") if engine.chain.last_route_decisions else None,
-                        "selected_model": engine.chain.last_route_decisions[-1].get("model") if engine.chain.last_route_decisions else None,
-                        "provider": failed_llm.provider_name if failed_llm else None,
-                        "model": failed_llm.model_name if failed_llm else None,
-                        "status": "FAILED", "error_code": type(generation_error).__name__[:64],
-                        "input_hash": hashlib.sha256(clean_query.encode()).hexdigest(),
-                        "latency_ms": (time.perf_counter() - generation_started) * 1000,
-                        "started_at": datetime.fromtimestamp(time.time() - (time.perf_counter() - generation_started), UTC).isoformat(),
-                        "completed_at": datetime.now(UTC).isoformat(),
-                        "idempotency_key": f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_generation",
-                    })
+                    await persist_generation_record(
+                        {
+                            "tenant_id": tenant_id,
+                            "trip_id": trip_id,
+                            "correlation_id": correlation_id,
+                            "attempt_id": attempt_id,
+                            "user_id": user_id,
+                            "agent_name": "synthesis",
+                            "traceparent": traceparent,
+                            "task_name": "trip_plan_synthesis",
+                            "prompt_id": engine.PROMPT_ID,
+                            "prompt_version": engine.PROMPT_VERSION,
+                            "output_schema_version": "1.0",
+                            "validation_status": "FAILED",
+                            "fallback_used": any(
+                                d.get("outcome") == "failed"
+                                for d in engine.chain.last_route_decisions
+                            ),
+                            "fallback_decisions": engine.chain.last_route_decisions,
+                            "selected_provider": engine.chain.last_route_decisions[-1].get(
+                                "provider"
+                            )
+                            if engine.chain.last_route_decisions
+                            else None,
+                            "selected_model": engine.chain.last_route_decisions[-1].get("model")
+                            if engine.chain.last_route_decisions
+                            else None,
+                            "provider": failed_llm.provider_name if failed_llm else None,
+                            "model": failed_llm.model_name if failed_llm else None,
+                            "status": "FAILED",
+                            "error_code": type(generation_error).__name__[:64],
+                            "input_hash": hashlib.sha256(clean_query.encode()).hexdigest(),
+                            "latency_ms": (time.perf_counter() - generation_started) * 1000,
+                            "started_at": datetime.fromtimestamp(
+                                time.time() - (time.perf_counter() - generation_started), UTC
+                            ).isoformat(),
+                            "completed_at": datetime.now(UTC).isoformat(),
+                            "idempotency_key": f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_generation",
+                        }
+                    )
                     await db_settle_ai_budget(tenant_id, reservation_key, 0.0)
                     raise
                 successful_llm = engine.last_result
                 if successful_llm:
                     from services.common.resilient_chain import calculate_cost_estimate
-                    await db_settle_ai_budget(tenant_id, reservation_key, calculate_cost_estimate(
-                        successful_llm.provider_name, successful_llm.model_name,
-                        successful_llm.token_usage.get("prompt_tokens", 0),
-                        successful_llm.token_usage.get("completion_tokens", 0),
-                    ))
+
+                    await db_settle_ai_budget(
+                        tenant_id,
+                        reservation_key,
+                        calculate_cost_estimate(
+                            successful_llm.provider_name,
+                            successful_llm.model_name,
+                            successful_llm.token_usage.get("prompt_tokens", 0),
+                            successful_llm.token_usage.get("completion_tokens", 0),
+                        ),
+                    )
                 itinerary = structured_result.narrative
                 final_response = structured_result.narrative
-                structured_result.generation.personalization_applied = list(preference_context.applied)
-                structured_result.generation.personalization_ignored = list(preference_context.ignored)
+                structured_result.generation.personalization_applied = list(
+                    preference_context.applied
+                )
+                structured_result.generation.personalization_ignored = list(
+                    preference_context.ignored
+                )
         workflow_mode = data.get("workflow_mode") or data.get("mode") or "full"
         target_day = (
             int(data["target_day"])
@@ -430,14 +502,22 @@ async def execute_synthesis(
                 usage_span.set_attribute("ai.correlation_id", correlation_id)
                 usage_span.set_attribute("ai.attempt_id", str(attempt_id or ""))
                 await record_llm_usage(
-                    tenant_id=tenant_id, user_id=user_id, correlation_id=correlation_id,
-                    provider=last_llm.provider_name, model=last_llm.model_name,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    correlation_id=correlation_id,
+                    provider=last_llm.provider_name,
+                    model=last_llm.model_name,
                     prompt_tokens=last_llm.token_usage.get("prompt_tokens", 0),
                     completion_tokens=last_llm.token_usage.get("completion_tokens", 0),
                     total_tokens=last_llm.token_usage.get("total_tokens", 0),
-                    latency_ms=last_llm.latency_ms, trip_id=trip_id, attempt_id=attempt_id,
-                    event_id=out_event.id, agent_name="synthesis", task_name="trip_plan_synthesis",
-                    prompt_id=engine.PROMPT_ID, prompt_version=engine.PROMPT_VERSION,
+                    latency_ms=last_llm.latency_ms,
+                    trip_id=trip_id,
+                    attempt_id=attempt_id,
+                    event_id=out_event.id,
+                    agent_name="synthesis",
+                    task_name="trip_plan_synthesis",
+                    prompt_id=engine.PROMPT_ID,
+                    prompt_version=engine.PROMPT_VERSION,
                     cache_status=last_llm.cache_status,
                     cache_hit_tokens=last_llm.prompt_cache_hit_tokens,
                     cache_ttl_seconds=last_llm.cache_ttl_seconds,
@@ -473,7 +553,9 @@ async def execute_synthesis(
                 "prompt_version": engine.PROMPT_VERSION,
                 "output_schema_version": structured_result.schema_version,
                 "validation_status": "VALID" if structured_result.validation.valid else "INVALID",
-                "fallback_used": any(d.get("outcome") == "failed" for d in engine.chain.last_route_decisions),
+                "fallback_used": any(
+                    d.get("outcome") == "failed" for d in engine.chain.last_route_decisions
+                ),
                 "fallback_decisions": engine.chain.last_route_decisions,
                 "provider": last_llm.provider_name if last_llm else None,
                 "model": last_llm.model_name if last_llm else None,
@@ -703,7 +785,8 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
         if has_provider_identity:
             stable_key = provider_metadata["idempotency_key"]
             provenance_id = await persist_attributed_record(
-                "ai.persistence.provider_provenance", db_record_provider_provenance,
+                "ai.persistence.provider_provenance",
+                db_record_provider_provenance,
                 {
                     "trip_id": trip_id,
                     "tenant_id": tenant_id,
@@ -723,11 +806,12 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
                     "source_url": provider_metadata.get("source_url"),
                     "metadata": provider_metadata,
                     "idempotency_key": stable_key,
-                }
+                },
             )
             provider_metadata["provenance_id"] = provenance_id
             usage_id = await persist_attributed_record(
-                "ai.persistence.provider_usage", db_record_provider_usage,
+                "ai.persistence.provider_usage",
+                db_record_provider_usage,
                 {
                     "tenant_id": tenant_id,
                     "trip_id": trip_id,
@@ -750,10 +834,11 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
                     "fetched_at": provider_metadata.get("fetched_at"),
                     "expires_at": provider_metadata.get("expires_at"),
                     "idempotency_key": stable_key,
-                }
+                },
             )
             await persist_attributed_record(
-                "ai.persistence.provider_quality", db_record_provider_quality_observation,
+                "ai.persistence.provider_quality",
+                db_record_provider_quality_observation,
                 {
                     "tenant_id": tenant_id,
                     "trip_id": trip_id,
@@ -769,7 +854,7 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
                     else [],
                     "schema_version": provider_metadata.get("schema_version", "1.0"),
                     "idempotency_key": f"{stable_key}:quality",
-                }
+                },
             )
         await barrier_sm.record_agent_result(
             correlation_id=cid,

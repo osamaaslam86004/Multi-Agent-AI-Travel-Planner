@@ -84,7 +84,11 @@ async def relay_outbox(event_bus: Any) -> int:
                             if not ce.subject:
                                 ce.subject = cid
                         else:
-                            traceparent = payload.pop("_traceparent", None) if isinstance(payload, dict) else None
+                            traceparent = (
+                                payload.pop("_traceparent", None)
+                                if isinstance(payload, dict)
+                                else None
+                            )
                             ce = CloudEvent[Any](
                                 id=f"outbox:{outbox_id}",
                                 source="/services/outbox-relay",
@@ -110,7 +114,9 @@ async def relay_outbox(event_bus: Any) -> int:
             ):
                 ce = CloudEvent[Any](**payload)
             else:
-                traceparent = payload.pop("_traceparent", None) if isinstance(payload, dict) else None
+                traceparent = (
+                    payload.pop("_traceparent", None) if isinstance(payload, dict) else None
+                )
                 stable_id = (
                     item.get("id")
                     or f"outbox:{item['tenant_id']}:{item['correlation_id']}:{item['event_type']}"

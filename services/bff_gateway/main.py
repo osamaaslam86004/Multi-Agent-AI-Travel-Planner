@@ -1681,9 +1681,17 @@ async def edit_my_preferences(payload: PreferenceUpdateRequest, request: Request
     session = await session_manager.validate_request(request, check_csrf=True)
     tenant_id, user_id = _require_tenant_id(session), session["user_id"]
     values = payload.model_dump()
-    allowed_preference_keys = {"accommodation_type", "hotel_star_range", "activity_interests",
-                               "avoided_activities", "preferred_transportation", "travel_style",
-                               "preferred_trip_duration_days", "climate_preferences", "group_context"}
+    allowed_preference_keys = {
+        "accommodation_type",
+        "hotel_star_range",
+        "activity_interests",
+        "avoided_activities",
+        "preferred_transportation",
+        "travel_style",
+        "preferred_trip_duration_days",
+        "climate_preferences",
+        "group_context",
+    }
     if values["additional_preferences"].keys() - allowed_preference_keys:
         raise HTTPException(status_code=422, detail="Unsupported preference category")
     if values["preferred_pace"] not in {"relaxed", "moderate", "fast"}:
@@ -1706,10 +1714,15 @@ async def delete_my_preferences(request: Request) -> Response:
 async def clear_my_preferences(request: Request) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     tenant_id, user_id = _require_tenant_id(session), session["user_id"]
-    await db_save_user_preferences({"user_id": user_id, "tenant_id": tenant_id,
-                                    "personalization_enabled": False,
-                                    "inferred_preferences_enabled": False,
-                                    "preference_sources": {}})
+    await db_save_user_preferences(
+        {
+            "user_id": user_id,
+            "tenant_id": tenant_id,
+            "personalization_enabled": False,
+            "inferred_preferences_enabled": False,
+            "preference_sources": {},
+        }
+    )
     return {"cleared": True, "personalization_enabled": False}
 
 
@@ -1736,23 +1749,32 @@ async def update_tenant_ai_control(payload: AIOperationalToggleRequest, request:
     tenant_id = _require_tenant_id(session)
     try:
         await get_feature_flag_manager().set_override(
-            payload.flag_name, payload.enabled, actor_id=str(session["user_id"]),
-            actor_roles=roles, tenant_id=tenant_id,
+            payload.flag_name,
+            payload.enabled,
+            actor_id=str(session["user_id"]),
+            actor_roles=roles,
+            tenant_id=tenant_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail="Operational control store is unavailable") from exc
+        raise HTTPException(
+            status_code=503, detail="Operational control store is unavailable"
+        ) from exc
     return {"flag_name": payload.flag_name, "enabled": payload.enabled, "scope": "tenant"}
 
 
 @app.post("/api/v1/me/recommendation-feedback", status_code=201)
-async def submit_recommendation_feedback(payload: RecommendationFeedbackRequest, request: Request) -> Any:
+async def submit_recommendation_feedback(
+    payload: RecommendationFeedbackRequest, request: Request
+) -> Any:
     session = await session_manager.validate_request(request, check_csrf=True)
     user_id, tenant_id = session["user_id"], _require_tenant_id(session)
     await require_trip_permission(user_id, payload.trip_id, tenant_id, action="read")
     versions = await db_get_trip_versions(tenant_id, trip_id=payload.trip_id, replica=False)
-    version = next((item for item in versions if item.get("version_id") == payload.trip_version_id), None)
+    version = next(
+        (item for item in versions if item.get("version_id") == payload.trip_version_id), None
+    )
     if version is None:
         raise HTTPException(status_code=404, detail="Trip version not found")
     snapshot = version.get("snapshot_payload") or {}
@@ -1767,7 +1789,9 @@ async def submit_recommendation_feedback(payload: RecommendationFeedbackRequest,
         return False
 
     if not contains_claim(snapshot):
-        raise HTTPException(status_code=404, detail="Recommendation not found in the requested trip version")
+        raise HTTPException(
+            status_code=404, detail="Recommendation not found in the requested trip version"
+        )
     with tracer.start_as_current_span("ai.feedback.persist") as feedback_span:
         feedback_span.set_attribute("ai.tenant_id", tenant_id)
         feedback_span.set_attribute("ai.user_id", str(user_id))
@@ -1775,14 +1799,23 @@ async def submit_recommendation_feedback(payload: RecommendationFeedbackRequest,
         feedback_span.set_attribute("ai.trip_version_id", payload.trip_version_id)
         feedback_span.set_attribute("ai.recommendation_id", payload.recommendation_id)
         feedback_span.set_attribute("ai.feedback.category", payload.feedback_category)
-        feedback_id = await db_create_user_feedback({
-            "user_id": user_id, "tenant_id": tenant_id, "trip_id": payload.trip_id,
-            "trip_version_id": payload.trip_version_id, "recommendation_id": payload.recommendation_id,
-            "rating": payload.rating, "feedback_category": payload.feedback_category,
-            "comments": payload.comments,
-        })
-    return {"feedback_id": feedback_id, "trip_version_id": payload.trip_version_id,
-            "recommendation_id": payload.recommendation_id}
+        feedback_id = await db_create_user_feedback(
+            {
+                "user_id": user_id,
+                "tenant_id": tenant_id,
+                "trip_id": payload.trip_id,
+                "trip_version_id": payload.trip_version_id,
+                "recommendation_id": payload.recommendation_id,
+                "rating": payload.rating,
+                "feedback_category": payload.feedback_category,
+                "comments": payload.comments,
+            }
+        )
+    return {
+        "feedback_id": feedback_id,
+        "trip_version_id": payload.trip_version_id,
+        "recommendation_id": payload.recommendation_id,
+    }
 
 
 @app.get("/api/v1/tenant/ai-costs")
@@ -1791,4 +1824,6 @@ async def tenant_ai_cost_report(request: Request, since_hours: int = 24) -> Any:
     roles = {str(role).lower() for role in session.get("roles", [])}
     if not roles.intersection({"owner", "admin", "tenant_admin"}):
         raise HTTPException(status_code=403, detail="Tenant administrator role required")
-    return await db_get_ai_cost_report(_require_tenant_id(session), since_hours=max(1, min(8760, since_hours)))
+    return await db_get_ai_cost_report(
+        _require_tenant_id(session), since_hours=max(1, min(8760, since_hours))
+    )

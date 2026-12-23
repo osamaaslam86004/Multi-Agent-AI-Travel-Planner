@@ -1,4 +1,5 @@
 """Agent capability registry, separate from external provider adapters."""
+
 from dataclasses import dataclass
 
 
@@ -42,8 +43,10 @@ class AgentRegistry:
         pending = set(self._items)
         ordered: list[str] = []
         while pending:
-            ready = sorted((name for name in pending if set(self._items[name].dependencies) <= set(ordered)),
-                           key=lambda name: (self._items[name].priority, name))
+            ready = sorted(
+                (name for name in pending if set(self._items[name].dependencies) <= set(ordered)),
+                key=lambda name: (self._items[name].priority, name),
+            )
             if not ready:
                 raise ValueError("agent capability dependency graph contains a cycle")
             ordered.extend(ready)
@@ -51,13 +54,41 @@ class AgentRegistry:
         return tuple(ordered)
 
 
-DEFAULT_AGENT_REGISTRY = AgentRegistry((
-    AgentCapability("travelbrain.flight", "1", ("flight",), ("origin", "destination", "dates"), priority=20),
-    AgentCapability("travelbrain.hotel", "1", ("hotel",), ("destination", "dates"), priority=30),
-    AgentCapability("travelbrain.weather", "1", ("weather",), ("destination", "dates"), priority=40),
-    AgentCapability("travelbrain.destination", "1", ("destination",), ("destination",), priority=50),
-    AgentCapability("travelbrain.activities", "1", ("activities",), ("destination",), priority=60),
-    AgentCapability("travelbrain.transport", "1", ("transport",), ("destination",), priority=70),
-    AgentCapability("travelbrain.requirements", "1", ("requirements",), ("destination",), priority=10, mandatory=True),
-    AgentCapability("travelbrain.synthesis", "1", ("synthesis",), dependencies=("travelbrain.flight", "travelbrain.hotel", "travelbrain.requirements"), priority=100, task_profile="itinerary_synthesis"),
-))
+DEFAULT_AGENT_REGISTRY = AgentRegistry(
+    (
+        AgentCapability(
+            "travelbrain.flight", "1", ("flight",), ("origin", "destination", "dates"), priority=20
+        ),
+        AgentCapability(
+            "travelbrain.hotel", "1", ("hotel",), ("destination", "dates"), priority=30
+        ),
+        AgentCapability(
+            "travelbrain.weather", "1", ("weather",), ("destination", "dates"), priority=40
+        ),
+        AgentCapability(
+            "travelbrain.destination", "1", ("destination",), ("destination",), priority=50
+        ),
+        AgentCapability(
+            "travelbrain.activities", "1", ("activities",), ("destination",), priority=60
+        ),
+        AgentCapability(
+            "travelbrain.transport", "1", ("transport",), ("destination",), priority=70
+        ),
+        AgentCapability(
+            "travelbrain.requirements",
+            "1",
+            ("requirements",),
+            ("destination",),
+            priority=10,
+            mandatory=True,
+        ),
+        AgentCapability(
+            "travelbrain.synthesis",
+            "1",
+            ("synthesis",),
+            dependencies=("travelbrain.flight", "travelbrain.hotel", "travelbrain.requirements"),
+            priority=100,
+            task_profile="itinerary_synthesis",
+        ),
+    )
+)

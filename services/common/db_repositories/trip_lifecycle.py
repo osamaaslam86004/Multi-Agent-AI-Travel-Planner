@@ -373,10 +373,15 @@ async def db_start_trip_planning(
                         db_get_ai_budget_remaining,
                     )
                     from services.core.config import get_settings
+
                     llm_policy = get_settings().llm
                     remaining_budget = await db_get_ai_budget_remaining(
-                        tenant_id, user_id, att_id, llm_policy.workflow_cost_budget_usd,
-                        llm_policy.tenant_cost_budget_usd, llm_policy.user_cost_budget_usd,
+                        tenant_id,
+                        user_id,
+                        att_id,
+                        llm_policy.workflow_cost_budget_usd,
+                        llm_policy.tenant_cost_budget_usd,
+                        llm_policy.user_cost_budget_usd,
                     )
                     destination = t_row[6]
                     departure_city = t_row[7]
@@ -388,10 +393,15 @@ async def db_start_trip_planning(
                     environment_disabled_agents = set(get_settings().feature_flags.disabled_agents)
                     for capability in DEFAULT_AGENT_REGISTRY.all():
                         tenant_enabled = await flag_manager.is_enabled(
-                            f"enable_agent_{capability.agent_id}", tenant_id=tenant_id,
+                            f"enable_agent_{capability.agent_id}",
+                            tenant_id=tenant_id,
                             default=True,
                         )
-                        if capability.enabled and capability.agent_id not in environment_disabled_agents and tenant_enabled:
+                        if (
+                            capability.enabled
+                            and capability.agent_id not in environment_disabled_agents
+                            and tenant_enabled
+                        ):
                             enabled_agents.add(capability.agent_id)
                     with tracer.start_as_current_span("ai.plan.execution") as plan_span:
                         plan_span.set_attribute("ai.tenant_id", tenant_id)
@@ -399,14 +409,26 @@ async def db_start_trip_planning(
                         plan_span.set_attribute("ai.correlation_id", cid)
                         plan_span.set_attribute("ai.attempt_id", att_id)
                         execution_plan = AgentPlanner().plan(
-                            {"origin": departure_city, "destination": destination, "dates": dates_str,
-                             "query": effective_query}, set(requested_domains or ["flight", "hotel", "weather", "synthesis"]),
+                            {
+                                "origin": departure_city,
+                                "destination": destination,
+                                "dates": dates_str,
+                                "query": effective_query,
+                            },
+                            set(requested_domains or ["flight", "hotel", "weather", "synthesis"]),
                             tenant_allowed_agents=enabled_agents,
                             available_cost_budget=min(remaining_budget.values()),
                         )
-                        selected_domains = sorted({domain for agent in execution_plan.selected_agents
-                                                   for domain in AgentPlanner().registry.get(agent).domains})
-                        plan_span.set_attribute("ai.agent.selected_count", len(execution_plan.selected_agents))
+                        selected_domains = sorted(
+                            {
+                                domain
+                                for agent in execution_plan.selected_agents
+                                for domain in AgentPlanner().registry.get(agent).domains
+                            }
+                        )
+                        plan_span.set_attribute(
+                            "ai.agent.selected_count", len(execution_plan.selected_agents)
+                        )
                         plan_span.set_attribute("ai.domain.selected_count", len(selected_domains))
                         carrier: dict[str, str] = {}
                         if TraceContextTextMapPropagator is not None:
@@ -484,7 +506,9 @@ async def db_start_trip_planning(
                             mode,
                             json.dumps(selected_domains),
                             attempt_count,
-                            json.dumps({"agent_execution_plan": payload_dict["agent_execution_plan"]}),
+                            json.dumps(
+                                {"agent_execution_plan": payload_dict["agent_execution_plan"]}
+                            ),
                             user_id,
                         ),
                     )
