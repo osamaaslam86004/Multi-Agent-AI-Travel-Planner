@@ -1,107 +1,81 @@
-"""Bounded, reference-counted keyed asyncio locks.
-
-The manager coalesces concurrent work for the same key while preventing the
-process-local lock registry from growing without bound. Entries are removed as
-soon as their last waiter/user exits; the capacity guard also prunes idle
-entries before rejecting new keys.
-"""
-
-from __future__ import annotations
-
 import asyncio
-from collections import OrderedDict
-from collections.abc import AsyncIterator, Hashable
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+import contextlib
+from collections.abc import AsyncGenerator
 
 
-@dataclass(slots=True)
+class LockCapacityError(Exception):
+    """Raised when lock manager capacity limit is reached."""
+
+
 class _LockEntry:
-    lock: asyncio.Lock
-    users: int = 0
-
-
-class LockCapacityError(RuntimeError):
-    """Raised when all keyed-lock slots are occupied by active users."""
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.ref_count = 0
 
 
 class BoundedLockManager:
-    """Manage at most ``max_locks`` keyed locks safely across asyncio tasks."""
+    """In-memory lock manager with capacity bounding for cache stampede prevention."""
 
     def __init__(self, max_locks: int = 1000) -> None:
-        if isinstance(max_locks, bool) or max_locks < 1:
-            raise ValueError("max_locks must be a positive integer")
-        self.max_locks = int(max_locks)
-        self._entries: OrderedDict[Hashable, _LockEntry] = OrderedDict()
+        self.max_locks = max_locks
+        self._locks: dict[str, _LockEntry] = {}
         self._guard = asyncio.Lock()
 
     @property
     def size(self) -> int:
-        """Current number of registered keys (primarily useful for diagnostics)."""
-        return len(self._entries)
-
-    async def _acquire_entry(self, key: Hashable) -> _LockEntry:
-        async with self._guard:
-            entry = self._entries.get(key)
-            if entry is None:
-                # Idle entries should normally have been removed on release. This
-                # defensive sweep handles cancellation/legacy state gracefully.
-                for stale_key, stale_entry in tuple(self._entries.items()):
-                    if stale_entry.users == 0 and not stale_entry.lock.locked():
-                        self._entries.pop(stale_key, None)
-                        if len(self._entries) < self.max_locks:
-                            break
-                if len(self._entries) >= self.max_locks:
-                    raise LockCapacityError(f"keyed lock capacity ({self.max_locks}) exhausted")
-                entry = _LockEntry(lock=asyncio.Lock())
-                self._entries[key] = entry
-            entry.users += 1
-            self._entries.move_to_end(key)
-            return entry
-
-    async def _release_entry(self, key: Hashable, entry: _LockEntry) -> None:
-        async with self._guard:
-            entry.users -= 1
-            # Identity check avoids deleting a replacement entry
-            if entry.users <= 0 and not entry.lock.locked() and self._entries.get(key) is entry:
-                self._entries.pop(key, None)
-
-    async def acquire(self, key: Hashable) -> None:
-        """Acquire a keyed lock (compatibility API paired with :meth:`release`)."""
-        entry = await self._acquire_entry(key)
-        try:
-            await entry.lock.acquire()
-        except BaseException:
-            await self._release_entry(key, entry)
-            raise
-
-    async def release(self, key: Hashable) -> None:
-        """Release a lock acquired through :meth:`acquire`."""
-        async with self._guard:
-            entry = self._entries.get(key)
-            if entry is None or not entry.lock.locked():
-                raise RuntimeError(f"lock for key {key!r} is not acquired")
-            entry.lock.release()
-            entry.users -= 1
-            if entry.users <= 0:
-                self._entries.pop(key, None)
+        """Total number of registered lock keys in the lock manager."""
+        return len(self._locks)
 
     def active_locks(self) -> int:
-        """Return the number of currently held keyed locks."""
-        return sum(entry.lock.locked() for entry in self._entries.values())
+        """Number of currently held locks."""
+        return sum(1 for entry in self._locks.values() if entry.lock.locked())
 
-    @asynccontextmanager
-    async def lock(self, key: Hashable) -> AsyncIterator[None]:
-        """Acquire a lock scoped to ``key`` and release its registry slot safely."""
+    def _evict_unused_unlocked(self) -> None:
+        to_remove = [k for k, v in self._locks.items() if v.ref_count <= 0 and not v.lock.locked()]
+        for k in to_remove:
+            self._locks.pop(k, None)
+
+    async def acquire(self, key: str) -> None:
+        """Acquire in-memory lock for the specified key with capacity bounds."""
+        async with self._guard:
+            entry = self._locks.get(key)
+            if entry is None:
+                self._evict_unused_unlocked()
+                if len(self._locks) >= self.max_locks:
+                    raise LockCapacityError(
+                        f"Lock manager capacity limit reached ({self.max_locks} active locked keys)."
+                    )
+                entry = _LockEntry()
+                self._locks[key] = entry
+            entry.ref_count += 1
+
+        acquired = False
+        try:
+            await entry.lock.acquire()
+            acquired = True
+        finally:
+            if not acquired:
+                async with self._guard:
+                    entry.ref_count -= 1
+                    if entry.ref_count <= 0 and not entry.lock.locked():
+                        self._locks.pop(key, None)
+
+    async def release(self, key: str) -> None:
+        """Release in-memory lock for key and clean up unused registry entries."""
+        async with self._guard:
+            entry = self._locks.get(key)
+            if entry is not None:
+                if entry.lock.locked():
+                    entry.lock.release()
+                entry.ref_count -= 1
+                if entry.ref_count <= 0 and not entry.lock.locked():
+                    self._locks.pop(key, None)
+
+    @contextlib.asynccontextmanager
+    async def lock(self, key: str) -> AsyncGenerator[None, None]:
+        """Async context manager wrapper for lock acquisition and release."""
         await self.acquire(key)
         try:
             yield
         finally:
             await self.release(key)
-
-    async def clear(self) -> None:
-        """Remove idle entries; active locks are retained until their users exit."""
-        async with self._guard:
-            for key, entry in tuple(self._entries.items()):
-                if entry.users == 0 and not entry.lock.locked():
-                    self._entries.pop(key, None)

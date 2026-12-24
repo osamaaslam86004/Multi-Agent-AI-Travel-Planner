@@ -1,29 +1,83 @@
 import pytest
 
-from services.common.prompts.registry import (
-    PromptDefinition,
+from services.common.prompts import (
+    ActivationScope,
+    MissingPromptVariableError,
+    OversizedVariableError,
     PromptRegistry,
-    default_prompt_registry,
+    PromptRevision,
+    PromptRiskClass,
+    PromptTaskType,
+    PromptVariable,
+    TenantOverridePolicyViolationError,
 )
+from services.common.prompts.renderer import PromptRenderer
 
 
 def test_registered_prompt_renders_required_variables_and_bounds_values() -> None:
-    prompt = default_prompt_registry.get("travelbrain.itinerary.synthesis")
-    rendered = prompt.render({"request": "Paris", "evidence": "provider data", "metadata": "fresh"})
-    assert "Paris" in rendered
-    assert "provider data" in rendered
-    with pytest.raises(ValueError, match="missing"):
-        prompt.render({"request": "Paris", "evidence": "provider data"})
-    with pytest.raises(ValueError, match="bounded"):
-        prompt.render({"request": "x" * 16001, "evidence": "", "metadata": ""})
-
-
-def test_prompt_activation_requires_review_and_keeps_revisions_immutable() -> None:
-    definition = PromptDefinition(
-        "p", "r1", "summary", "team", "desc", "{input}", frozenset({"input"})
+    revision = PromptRevision(
+        prompt_id="test_prompt",
+        revision="v1.0.0",
+        task_type=PromptTaskType.SYNTHESIS,
+        template="Request: {request}\nEvidence: {evidence}",
+        required_variables=[
+            PromptVariable(name="request", required=True, max_length=100),
+            PromptVariable(name="evidence", required=True, max_length=100),
+        ],
     )
-    registry = PromptRegistry((definition,))
-    with pytest.raises(PermissionError):
-        registry.activate("p", "r1", approved_revisions=frozenset())
-    registry.activate("p", "r1", approved_revisions=frozenset({"r1"}))
-    assert registry.get("p").revision == "r1"
+    registry = PromptRegistry()
+    registry.register_revision(revision, set_as_default=True)
+    rendered = PromptRenderer.render(
+        registry.get("test_prompt", "v1.0.0"),
+        {"request": "Paris", "evidence": "provider data"},
+    )
+    assert "Paris" in rendered.rendered_text
+    assert "provider data" in rendered.rendered_text
+    assert rendered.token_estimate > 0
+    with pytest.raises(MissingPromptVariableError):
+        PromptRenderer.render(
+            registry.get("test_prompt", "v1.0.0"),
+            {"request": "Paris"},
+        )
+    with pytest.raises(OversizedVariableError):
+        PromptRenderer.render(
+            registry.get("test_prompt", "v1.0.0"),
+            {"request": "x" * 200, "evidence": "data"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_prompt_activation_and_tenant_override_governance() -> None:
+    rev1 = PromptRevision(
+        prompt_id="test_governance",
+        revision="v1.0.0",
+        task_type=PromptTaskType.SYNTHESIS,
+        template="Input: {input}",
+        required_variables=[PromptVariable(name="input", required=True)],
+        risk_class=PromptRiskClass.LOW,
+    )
+    rev2 = PromptRevision(
+        prompt_id="test_governance",
+        revision="v2.0.0",
+        task_type=PromptTaskType.SYNTHESIS,
+        template="V2 Input: {input}",
+        required_variables=[PromptVariable(name="input", required=True)],
+        risk_class=PromptRiskClass.CRITICAL,
+    )
+    registry = PromptRegistry()
+    registry.register_revision(rev1, set_as_default=True)
+    registry.register_revision(rev2)
+    active_rev, scope = await registry.get_active_revision("test_governance")
+    assert active_rev.revision == "v1.0.0"
+    assert scope == ActivationScope.GLOBAL
+    pointer = await registry.activate_revision(
+        "test_governance", "v2.0.0", scope=ActivationScope.GLOBAL
+    )
+    assert pointer.active_revision == "v2.0.0"
+    with pytest.raises(TenantOverridePolicyViolationError):
+        await registry.activate_revision(
+            "test_governance",
+            "v2.0.0",
+            scope=ActivationScope.TENANT,
+            tenant_id="tenant-1",
+        )

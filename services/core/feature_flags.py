@@ -4,7 +4,6 @@ Centralized Feature Flag Evaluation Infrastructure.
 
 import json
 import logging
-from datetime import UTC, datetime
 
 from services.core.config import get_settings
 from services.shared.redis_client import get_redis_client
@@ -81,20 +80,38 @@ class FeatureFlagManager:
             raise PermissionError("Administrative roles required to set feature flag overrides")
         if flag_name not in allowed:
             raise ValueError(f"Flag '{flag_name}' is not in the allowlist for dynamic overrides")
+
         key = f"tb:ff:override:{tenant_id or 'global'}:{flag_name}"
-        audit_payload = {
-            "flag_name": flag_name,
-            "enabled": enabled,
-            "tenant_id": tenant_id or "global",
-            "actor_id": actor_id,
-            "actor_roles": list(actor_roles),
-            "timestamp": datetime.now(UTC).isoformat(),
-        }
         client = await get_redis_client()
         if client:
             try:
-                await client.set(key, "true" if enabled else "false")
-                await client.xadd(self.audit_stream, {"data": json.dumps(audit_payload)})
+                prev_bytes = await client.get(key)
+                if prev_bytes is not None:
+                    prev_str = (
+                        prev_bytes.decode() if isinstance(prev_bytes, bytes) else str(prev_bytes)
+                    )
+                    prev_val = "true" if prev_str.lower() == "true" else "false"
+                else:
+                    prev_val = (
+                        "true" if await self.is_enabled(flag_name, tenant_id=tenant_id) else "false"
+                    )
+
+                audit_event = {
+                    "flag": flag_name,
+                    "previous_value": prev_val,
+                    "new_value": "true" if enabled else "false",
+                    "actor_id": actor_id,
+                    "tenant_id": tenant_id or "global",
+                }
+
+                if hasattr(client, "pipeline"):
+                    pipe = client.pipeline(transaction=True)
+                    pipe.set(key, "true" if enabled else "false")
+                    pipe.xadd(self.audit_stream, {"event": json.dumps(audit_event)})
+                    await pipe.execute()
+                else:
+                    await client.set(key, "true" if enabled else "false")
+                    await client.xadd(self.audit_stream, {"event": json.dumps(audit_event)})
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"Failed to persist FF override to Redis: {exc}")
 
@@ -117,11 +134,21 @@ class FeatureFlagManager:
                 if tenant_id:
                     tenant_override = await client.get(f"tb:ff:override:{tenant_id}:{flag_name}")
                     if tenant_override is not None:
-                        return bool(tenant_override.lower() == "true")
+                        val_str = (
+                            tenant_override.decode()
+                            if isinstance(tenant_override, bytes)
+                            else str(tenant_override)
+                        )
+                        return bool(val_str.lower() == "true")
                 # 2. Global override
                 global_override = await client.get(f"tb:ff:override:global:{flag_name}")
                 if global_override is not None:
-                    return bool(global_override.lower() == "true")
+                    val_str = (
+                        global_override.decode()
+                        if isinstance(global_override, bytes)
+                        else str(global_override)
+                    )
+                    return bool(val_str.lower() == "true")
             except Exception as exc:  # noqa: BLE001
                 logger.debug(f"Redis feature flag lookup error: {exc}")
         return bool(val)

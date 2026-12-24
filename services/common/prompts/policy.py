@@ -15,7 +15,7 @@ class PromptPolicy:
         allow_tenant_overrides: bool = True,
         allowed_override_risk_classes: set[PromptRiskClass] | None = None,
         prohibited_override_prompts: set[str] | None = None,
-        trusted_policy: str = "Strict platform security policy active.",
+        trusted_policy: str | None = None,
     ) -> None:
         self.allow_tenant_overrides = allow_tenant_overrides
         self.allowed_override_risk_classes = allowed_override_risk_classes or {
@@ -27,13 +27,16 @@ class PromptPolicy:
             "claim_validation_rules",
             "security_guardrails",
         }
-        self.trusted_policy = trusted_policy
+        self.trusted_policy = trusted_policy or (
+            "System Policy Constraints: Current-trip instructions outrank saved preferences. "
+            "Tenant constraints remain mandatory hard requirements. "
+            "Factual claims regarding visa, safety, and entry requirements MUST retain official provider provenance."
+        )
 
     def validate_tenant_override(
         self, tenant_id: str, prompt_id: str, revision: PromptRevision
     ) -> None:
         """Verify if a tenant is authorized to override a specific prompt revision.
-
         Raises:
             TenantOverridePolicyViolationError if the override is prohibited by policy.
         """

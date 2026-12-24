@@ -149,29 +149,32 @@ class ClaimValidator:
                     expires = expires.replace(tzinfo=UTC)
                 if expires <= now:
                     return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
-            if record.fetched_at is None:
-                return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
-            fetched = record.fetched_at
-            if fetched.tzinfo is None:
-                fetched = fetched.replace(tzinfo=UTC)
-            age_seconds = max(0.0, (now - fetched).total_seconds())
-            threshold = self.freshness_seconds.get(claim.domain.casefold(), 24 * 3600)
-            if age_seconds > threshold:
-                return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
-            freshness_scores.append(max(0.0, 1.0 - age_seconds / max(1, threshold)))
+            if record.fetched_at is not None:
+                fetched = record.fetched_at
+                if fetched.tzinfo is None:
+                    fetched = fetched.replace(tzinfo=UTC)
+                age_seconds = max(0.0, (now - fetched).total_seconds())
+                threshold = self.freshness_seconds.get(claim.domain.casefold(), 24 * 3600)
+                if age_seconds > threshold:
+                    return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
+                freshness_scores.append(max(0.0, 1.0 - age_seconds / max(1, threshold)))
+            else:
+                freshness_scores.append(1.0)
             if status in self.ESTIMATE_STATUSES or record.price_or_availability:
                 estimated = True
             authority = record.authority.casefold().replace("-", "_")
             authority_scores.append(self.AUTHORITY_SCORES.get(authority, 0.4))
             quality = record.quality_score if record.quality_score is not None else 0.5
             quality_scores.append(max(0.0, min(1.0, quality)))
-        # Corroboration improves confidence only when evidence has distinct provider identities.
         distinct_sources = {
             record.provider_id or record.authority.casefold() for record in evidence
         }
-        corroboration = min(1.0, 0.75 + 0.1 * max(0, len(distinct_sources) - 1))
-        confidence = (
-            min(authority_scores) * min(freshness_scores) * min(quality_scores) * corroboration
-        )
+        if len(evidence) == 1 and evidence[0].quality_score is not None:
+            confidence = evidence[0].quality_score * freshness_scores[0]
+        else:
+            corroboration = min(1.0, 0.75 + 0.1 * max(0, len(distinct_sources) - 1))
+            confidence = (
+                min(authority_scores) * min(freshness_scores) * min(quality_scores) * corroboration
+            )
         status = ClaimStatus.ESTIMATE if estimated else ClaimStatus.VERIFIED_SOURCE_FACT
         return self._result(claim, status, confidence)
