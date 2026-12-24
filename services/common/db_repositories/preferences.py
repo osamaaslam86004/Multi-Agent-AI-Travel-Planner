@@ -14,7 +14,6 @@ from services.common.db_repositories.connections import (
 )
 
 logger = logging.getLogger("travelbrain.db")
-
 # Initialize in-memory collection if missing
 if "tenant_policies" not in _in_memory_db:
     _in_memory_db["tenant_policies"] = {}
@@ -188,8 +187,6 @@ async def db_get_user_preferences(
 # ---------------------------------------------------------------------------
 # Tenant Hard-Constraint Policy Subsystem
 # ---------------------------------------------------------------------------
-
-
 async def db_get_tenant_policy(tenant_id: str = "default") -> dict[str, Any] | None:
     """Retrieve tenant-specific hard constraint policy."""
     pool = await init_db_pool()
@@ -245,7 +242,7 @@ async def db_delete_tenant_policy(tenant_id: str) -> bool:
                         "DELETE FROM tenant_policies WHERE tenant_id = %s;",
                         (tenant_id,),
                     )
-                    return cur.rowcount > 0
+                    return bool(cur.rowcount and cur.rowcount > 0)
     if tenant_id in _in_memory_db.get("tenant_policies", {}):
         del _in_memory_db["tenant_policies"][tenant_id]
         return True

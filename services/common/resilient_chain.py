@@ -85,7 +85,7 @@ class ResilientLLMChain:
             ]
         self.enable_circuit_breaker = enable_circuit_breaker
         self.redis_client = redis_client
-        self._route_decisions_var: contextvars.ContextVar[list[dict[str, str]]] = (
+        self._route_decisions_var: contextvars.ContextVar[list[dict[str, str]] | None] = (
             contextvars.ContextVar(f"llm_route_decisions_{id(self)}", default=None)
         )
         self.circuit_breakers: dict[str, CircuitBreaker] = {
@@ -111,7 +111,7 @@ class ResilientLLMChain:
 
     @property
     def last_route_decisions(self) -> list[dict[str, str]]:
-        return self._route_decisions_var.get()
+        return self._route_decisions_var.get() or [] or []
 
     @last_route_decisions.setter
     def last_route_decisions(self, value: list[dict[str, str]]) -> None:

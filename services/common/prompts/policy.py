@@ -15,6 +15,7 @@ class PromptPolicy:
         allow_tenant_overrides: bool = True,
         allowed_override_risk_classes: set[PromptRiskClass] | None = None,
         prohibited_override_prompts: set[str] | None = None,
+        trusted_policy: str = "Strict platform security policy active.",
     ) -> None:
         self.allow_tenant_overrides = allow_tenant_overrides
         self.allowed_override_risk_classes = allowed_override_risk_classes or {
@@ -26,6 +27,7 @@ class PromptPolicy:
             "claim_validation_rules",
             "security_guardrails",
         }
+        self.trusted_policy = trusted_policy
 
     def validate_tenant_override(
         self, tenant_id: str, prompt_id: str, revision: PromptRevision
@@ -41,14 +43,12 @@ class PromptPolicy:
                 prompt_id=prompt_id,
                 reason="Tenant prompt overrides are disabled in current environment policy.",
             )
-
         if prompt_id in self.prohibited_override_prompts:
             raise TenantOverridePolicyViolationError(
                 tenant_id=tenant_id,
                 prompt_id=prompt_id,
                 reason=f"Prompt '{prompt_id}' is a protected platform policy prompt and cannot be overridden by tenants.",
             )
-
         if revision.risk_class not in self.allowed_override_risk_classes:
             raise TenantOverridePolicyViolationError(
                 tenant_id=tenant_id,

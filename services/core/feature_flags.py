@@ -6,10 +6,6 @@ import json
 import logging
 from datetime import UTC, datetime
 
-try:
-    import redis.asyncio as aioredis
-except ImportError:
-    aioredis = None
 from services.core.config import get_settings
 from services.shared.redis_client import get_redis_client
 
@@ -103,7 +99,11 @@ class FeatureFlagManager:
                 logger.warning(f"Failed to persist FF override to Redis: {exc}")
 
     async def is_enabled(
-        self, flag_name: str, tenant_id: str | None = None, default: bool = True
+        self,
+        flag_name: str,
+        tenant_id: str | None = None,
+        default: bool = True,
+        strict: bool = False,
     ) -> bool:
         """Evaluate flag with fallback: dynamic Redis override > static settings > default."""
         if not hasattr(self.settings, flag_name):
@@ -117,11 +117,11 @@ class FeatureFlagManager:
                 if tenant_id:
                     tenant_override = await client.get(f"tb:ff:override:{tenant_id}:{flag_name}")
                     if tenant_override is not None:
-                        return tenant_override.lower() == "true"
+                        return bool(tenant_override.lower() == "true")
                 # 2. Global override
                 global_override = await client.get(f"tb:ff:override:global:{flag_name}")
                 if global_override is not None:
-                    return global_override.lower() == "true"
+                    return bool(global_override.lower() == "true")
             except Exception as exc:  # noqa: BLE001
                 logger.debug(f"Redis feature flag lookup error: {exc}")
         return bool(val)

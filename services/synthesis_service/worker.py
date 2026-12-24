@@ -339,17 +339,20 @@ async def execute_synthesis(
                 )
                 # Step 2 Implementation: Retrieve tenant hard-constraint policy and construct typed CurrentTripPreferences object
                 tenant_policy = await db_get_tenant_policy(tenant_id=tenant_id)
-                raw_trip_prefs = data.get("trip_preferences")
-                if isinstance(raw_trip_prefs, str):
+                raw_trip_prefs: Any = data.get("trip_preferences")
+                parsed_trip_prefs: dict[str, Any] = {}
+                if isinstance(raw_trip_prefs, dict):
+                    parsed_trip_prefs = raw_trip_prefs
+                elif isinstance(raw_trip_prefs, str):
                     try:
-                        raw_trip_prefs = json.loads(raw_trip_prefs)
+                        val = json.loads(raw_trip_prefs)
+                        if isinstance(val, dict):
+                            parsed_trip_prefs = val
                     except (json.JSONDecodeError, TypeError, ValueError):
-                        raw_trip_prefs = {}
-                elif not isinstance(raw_trip_prefs, dict):
-                    raw_trip_prefs = {}
+                        parsed_trip_prefs = {}
                 typed_trip_preferences = CurrentTripPreferences.from_query(
                     query=clean_query,
-                    extracted_params=raw_trip_prefs,
+                    extracted_params=parsed_trip_prefs,
                 )
                 with tracer.start_as_current_span("ai.context.resolve") as context_span:
                     context_span.set_attribute(

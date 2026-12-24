@@ -76,8 +76,11 @@ class PromptActivationRepository:
                      ELSE 3 END
             LIMIT 1;
         """
+        session = self.db_session
+        if session is None:
+            return self._get_active_pointer_memory(prompt_id, tenant_id, environment)
         try:
-            result = await self.db_session.execute(
+            result = await session.execute(
                 sql,
                 {"prompt_id": prompt_id, "tenant_id": tenant_id, "environment": environment},
             )
@@ -281,15 +284,18 @@ class PromptActivationRepository:
                 :scope, :performed_by, :performed_at, :reason, :metadata_json
             );
         """
+        session = self.db_session
+        if session is None:
+            return
         try:
-            await self.db_session.execute(upsert_sql, pointer.model_dump())
+            await session.execute(upsert_sql, pointer.model_dump())
             audit_dict = audit.model_dump()
             audit_dict["action"] = audit.action.value
             audit_dict["scope"] = audit.scope.value
-            await self.db_session.execute(audit_sql, audit_dict)
-            await self.db_session.commit()
+            await session.execute(audit_sql, audit_dict)
+            await session.commit()
         except Exception as e:
-            await self.db_session.rollback()
+            await session.rollback()
             logger.error("Failed to persist prompt active pointer and audit: %s", e)
             raise PromptError(f"Database error persisting prompt pointer: {e}") from e
 
@@ -309,18 +315,21 @@ class PromptActivationRepository:
                 :scope, :performed_by, :performed_at, :reason, :metadata_json
             );
         """
+        session = self.db_session
+        if session is None:
+            return
         try:
-            await self.db_session.execute(
+            await session.execute(
                 del_sql,
                 {"prompt_id": prompt_id, "tenant_id": tenant_id, "environment": environment},
             )
             audit_dict = audit.model_dump()
             audit_dict["action"] = audit.action.value
             audit_dict["scope"] = audit.scope.value
-            await self.db_session.execute(audit_sql, audit_dict)
-            await self.db_session.commit()
+            await session.execute(audit_sql, audit_dict)
+            await session.commit()
         except Exception as e:
-            await self.db_session.rollback()
+            await session.rollback()
             raise PromptError(f"Database error deleting tenant override: {e}") from e
 
     async def _get_audit_history_db(
@@ -335,8 +344,11 @@ class PromptActivationRepository:
             ORDER BY performed_at DESC
             LIMIT :limit;
         """
+        session = self.db_session
+        if session is None:
+            return self._in_memory_audit[:limit]
         try:
-            res = await self.db_session.execute(
+            res = await session.execute(
                 sql, {"prompt_id": prompt_id, "tenant_id": tenant_id, "limit": limit}
             )
             rows = res.fetchall()

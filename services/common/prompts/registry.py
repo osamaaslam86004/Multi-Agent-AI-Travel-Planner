@@ -39,25 +39,23 @@ class PromptRegistry:
         """Register an immutable PromptRevision definition."""
         pid = revision.prompt_id
         rev = revision.revision
-
         if pid not in self._revisions:
             self._revisions[pid] = {}
-
         self._revisions[pid][rev] = revision
-
         if set_as_default or pid not in self._default_active_revisions:
             self._default_active_revisions[pid] = rev
-
         logger.info("Registered prompt revision '%s' for prompt '%s'", rev, pid)
+
+    def get(self, prompt_id: str, revision: str) -> PromptRevision:
+        """Retrieve a specific registered prompt revision (alias for get_revision)."""
+        return self.get_revision(prompt_id, revision)
 
     def get_revision(self, prompt_id: str, revision: str) -> PromptRevision:
         """Retrieve a specific registered prompt revision."""
         if prompt_id not in self._revisions:
             raise PromptNotFoundError(prompt_id)
-
         if revision not in self._revisions[prompt_id]:
             raise PromptRevisionNotFoundError(prompt_id, revision)
-
         return self._revisions[prompt_id][revision]
 
     def list_revisions(self, prompt_id: str) -> list[PromptRevision]:
@@ -73,7 +71,6 @@ class PromptRegistry:
         environment: str = "production",
     ) -> tuple[PromptRevision, ActivationScope]:
         """Resolve the active PromptRevision for a given tenant/environment context.
-
         Resolution Order:
         1. Tenant Override pointer (if present in DB/repository)
         2. Environment Default pointer (if present in DB/repository)
@@ -82,17 +79,14 @@ class PromptRegistry:
         """
         if prompt_id not in self._revisions:
             raise PromptNotFoundError(prompt_id)
-
         # Fetch active pointer from durable repository
         pointer = await self.repository.get_active_pointer(
             prompt_id=prompt_id,
             tenant_id=tenant_id,
             environment=environment,
         )
-
         active_rev_id: str
         scope: ActivationScope
-
         if pointer:
             active_rev_id = pointer.active_revision
             scope = pointer.scope
@@ -103,7 +97,6 @@ class PromptRegistry:
                 raise PromptError(
                     f"No active revision configured or registered for prompt '{prompt_id}'."
                 )
-
         revision = self.get_revision(prompt_id, active_rev_id)
         return revision, scope
 
@@ -136,7 +129,6 @@ class PromptRegistry:
         """Activate a registered revision, validating policy and writing DB pointer + audit log."""
         # 1. Ensure revision is registered
         target_revision = self.get_revision(prompt_id, revision)
-
         # 2. Resolve current active revision to track from_revision accurately
         try:
             current_rev, _ = await self.get_active_revision(
@@ -145,7 +137,6 @@ class PromptRegistry:
             from_rev_id = current_rev.revision
         except PromptError:
             from_rev_id = None
-
         # 3. Check policy if scope is TENANT
         if scope == ActivationScope.TENANT:
             if not tenant_id:
@@ -157,7 +148,6 @@ class PromptRegistry:
                 prompt_id=prompt_id,
                 revision=target_revision,
             )
-
         # 4. Persist pointer update & audit trail in repository
         pointer = await self.repository.activate_revision(
             prompt_id=prompt_id,
@@ -170,7 +160,6 @@ class PromptRegistry:
             reason=reason,
             metadata_json=metadata_json,
         )
-
         logger.info(
             "Activated prompt '%s' revision '%s' (Scope: %s, Tenant: %s)",
             prompt_id,
@@ -196,7 +185,6 @@ class PromptRegistry:
             performed_by=performed_by,
             reason=reason,
         )
-
         logger.info(
             "Rolled back prompt '%s' to revision '%s' (Tenant: %s)",
             prompt_id,
@@ -239,3 +227,12 @@ class PromptRegistry:
             tenant_id=tenant_id,
             limit=limit,
         )
+
+
+default_prompt_registry = PromptRegistry()
+try:
+    from services.common.prompts.definitions.synthesis import register_synthesis_prompts
+
+    register_synthesis_prompts(default_prompt_registry)
+except ImportError:
+    pass

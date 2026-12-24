@@ -203,7 +203,7 @@ class BarrierStateMachine:
         )
         return bool(res == 1)
 
-    async def get_barrier_data(self, correlation_id: str, tenant_id: str) -> dict[str, str]:
+    async def get_barrier_data(self, correlation_id: str, tenant_id: str) -> dict[str, Any]:
         """Returns full barrier state data."""
         if not self.redis:
             return {}

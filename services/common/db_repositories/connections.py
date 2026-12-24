@@ -111,7 +111,9 @@ _in_memory_db: dict[str, Any] = {
 }
 
 
-async def init_db_pool(service_name: str | None = None, replica: bool = False) -> Any:
+async def init_db_pool(
+    service_name: str | None = None, replica: bool = False, allow_fallback: bool | None = None
+) -> Any:
     global _write_pool, _read_pool, _pool, _active_service_name
     if service_name:
         _active_service_name = service_name
@@ -121,11 +123,12 @@ async def init_db_pool(service_name: str | None = None, replica: bool = False) -
     env = os.getenv("APP_ENV", os.getenv("APP_ENVIRONMENT", app_cfg.environment)).lower()
     in_test_runner = "pytest" in sys.modules or "unittest" in sys.modules
     pool_cfg = db_cfg.get_service_pool_config(effective_svc)
-    allow_fallback = (
-        env in ("testing", "test")
-        or in_test_runner
-        or (env == "development" and db_cfg.allow_dev_fallback)
-    )
+    if allow_fallback is None:
+        allow_fallback = (
+            env in ("testing", "test")
+            or in_test_runner
+            or (env == "development" and db_cfg.allow_dev_fallback)
+        )
     async with _pool_lock:
         if replica:
             if _read_pool is not None:
