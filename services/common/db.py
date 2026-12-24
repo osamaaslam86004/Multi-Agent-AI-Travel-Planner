@@ -19,7 +19,10 @@ from .db_repositories.ai_telemetry import (
     db_get_ai_cost_report,
     db_get_consolidated_cost_report,
     db_get_consolidated_spend_report,
+    db_get_shadow_comparison_report,
     db_record_ai_generation,
+    db_record_shadow_claim_comparison,
+    db_record_shadow_routing_comparison,
     db_reserve_ai_budget,
     db_settle_ai_budget,
 )
@@ -98,8 +101,6 @@ from .db_repositories.identity import (
     db_save_scim_user,
     db_save_trip_share,
     db_save_user_password,
-    db_unlink_federated_identity,
-    db_upsert_user_profile,
     db_verify_domain,
 )
 from .db_repositories.itinerary import (
@@ -266,6 +267,7 @@ __all__ = [
     "db_get_scim_group",
     "db_get_scim_token_by_hash",
     "db_get_scim_user",
+    "db_get_shadow_comparison_report",
     "db_get_tenant_policy",
     "db_get_trip_collaborators",
     "db_get_trip_detail",
@@ -306,6 +308,8 @@ __all__ = [
     "db_record_provider_provenance",
     "db_record_provider_quality_observation",
     "db_record_provider_usage",
+    "db_record_shadow_claim_comparison",
+    "db_record_shadow_routing_comparison",
     "db_remove_org_membership",
     "db_remove_trip_collaborator",
     "db_reorder_itinerary_items",

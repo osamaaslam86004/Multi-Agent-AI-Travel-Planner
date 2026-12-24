@@ -47,6 +47,8 @@ class FeatureFlagManager:
             "enable_claim_validation",
             "enable_preference_memory",
             "enable_semantic_cache",
+            "enable_shadow_routing",
+            "enable_shadow_claim_validation",
             "enable_model_groq",
             "enable_model_gemini",
             "enable_model_local_huggingface",
@@ -69,7 +71,6 @@ class FeatureFlagManager:
                 )
             if provider == "local_huggingface" and llm_settings.local_runtime_backend == "disabled":
                 raise ValueError("The local model runtime is disabled by environment policy")
-
         if not (
             {
                 "admin",
@@ -84,7 +85,6 @@ class FeatureFlagManager:
             raise PermissionError("Administrative roles required to set feature flag overrides")
         if flag_name not in allowed:
             raise ValueError(f"Flag '{flag_name}' is not in the allowlist for dynamic overrides")
-
         key = f"tb:ff:override:{tenant_id or 'global'}:{flag_name}"
         audit_payload = {
             "flag_name": flag_name,
@@ -110,7 +110,6 @@ class FeatureFlagManager:
             val = default
         else:
             val = getattr(self.settings, flag_name, default)
-
         client = await get_redis_client()
         if client:
             try:
@@ -125,7 +124,6 @@ class FeatureFlagManager:
                     return global_override.lower() == "true"
             except Exception as exc:  # noqa: BLE001
                 logger.debug(f"Redis feature flag lookup error: {exc}")
-
         return bool(val)
 
 

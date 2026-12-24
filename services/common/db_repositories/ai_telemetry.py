@@ -293,12 +293,10 @@ async def db_get_consolidated_spend_report(
 
     llm_items: list[dict[str, Any]] = []
     ext_items: list[dict[str, Any]] = []
-
     try:
         pool = await init_db_pool(allow_fallback=True)
     except Exception:
         pool = None
-
     if pool is not None:
         async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
@@ -343,7 +341,6 @@ async def db_get_consolidated_spend_report(
                                 "actual_cost": float(r[9]),
                             }
                         )
-
                     await cur.execute(
                         """SELECT provider_id, COALESCE(provider_name, provider_id),
                                   domain, operation,
@@ -411,7 +408,6 @@ async def db_get_consolidated_spend_report(
                     "actual_cost": float(row.get("cost_estimate", 0.0) or 0.0),
                 }
             )
-
         for row in _in_memory_db.get("provider_usage", []):
             if row.get("tenant_id") != tenant_id:
                 continue
@@ -440,29 +436,24 @@ async def db_get_consolidated_spend_report(
                     "actual_cost": act,
                 }
             )
-
     details: list[SpendBreakdownItem] = []
     workflow_summary: dict[str, dict[str, Any]] = {}
     agent_summary: dict[str, dict[str, Any]] = {}
     task_summary: dict[str, dict[str, Any]] = {}
     provider_summary: dict[str, dict[str, Any]] = {}
-
     total_llm_calls = 0
     total_tokens = 0
     llm_estimated_cost = 0.0
     llm_actual_cost = 0.0
-
     for item in llm_items:
         c = item["calls"]
         t = item["tokens"]
         est = item["estimated_cost"]
         act = item["actual_cost"]
-
         total_llm_calls += c
         total_tokens += t
         llm_estimated_cost += est
         llm_actual_cost += act
-
         details.append(
             SpendBreakdownItem(
                 category="llm",
@@ -481,7 +472,6 @@ async def db_get_consolidated_spend_report(
                 has_actual_billed_amount=True,
             )
         )
-
         wf_key = f"{item['trip_id'] or 'unknown'}:{item['attempt_id'] or '1'}"
         wf = workflow_summary.setdefault(
             wf_key,
@@ -499,7 +489,6 @@ async def db_get_consolidated_spend_report(
         wf["tokens"] += t
         wf["llm_est"] += est
         wf["llm_act"] += act
-
         ag_key = item["agent"]
         ag = agent_summary.setdefault(
             ag_key,
@@ -517,7 +506,6 @@ async def db_get_consolidated_spend_report(
         ag["tokens"] += t
         ag["llm_est"] += est
         ag["llm_act"] += act
-
         tk_key = item["task"]
         tk = task_summary.setdefault(
             tk_key,
@@ -535,7 +523,6 @@ async def db_get_consolidated_spend_report(
         tk["tokens"] += t
         tk["llm_est"] += est
         tk["llm_act"] += act
-
         pr_key = item["provider"]
         pr = provider_summary.setdefault(
             pr_key,
@@ -553,20 +540,16 @@ async def db_get_consolidated_spend_report(
         pr["tokens"] += t
         pr["llm_est"] += est
         pr["llm_act"] += act
-
     total_ext_calls = 0
     ext_estimated_cost = 0.0
     ext_actual_cost = 0.0
-
     for item in ext_items:
         c = item["calls"]
         est = item["estimated_cost"]
         act = item["actual_cost"]
-
         total_ext_calls += c
         ext_estimated_cost += est
         ext_actual_cost += act
-
         details.append(
             SpendBreakdownItem(
                 category="external_provider",
@@ -585,7 +568,6 @@ async def db_get_consolidated_spend_report(
                 has_actual_billed_amount=True,
             )
         )
-
         wf_key = f"{item['trip_id'] or 'unknown'}:{item['attempt_id'] or '1'}"
         wf = workflow_summary.setdefault(
             wf_key,
@@ -602,7 +584,6 @@ async def db_get_consolidated_spend_report(
         wf["calls"] += c
         wf["ext_est"] += est
         wf["ext_act"] += act
-
         ag_key = item["domain"]
         ag = agent_summary.setdefault(
             ag_key,
@@ -619,7 +600,6 @@ async def db_get_consolidated_spend_report(
         ag["calls"] += c
         ag["ext_est"] += est
         ag["ext_act"] += act
-
         tk_key = item["operation"]
         tk = task_summary.setdefault(
             tk_key,
@@ -636,7 +616,6 @@ async def db_get_consolidated_spend_report(
         tk["calls"] += c
         tk["ext_est"] += est
         tk["ext_act"] += act
-
         pr_key = item["provider_id"]
         pr = provider_summary.setdefault(
             pr_key,
@@ -699,7 +678,6 @@ async def db_get_consolidated_spend_report(
         provider_breakdown=make_dim_summaries("provider", provider_summary),
         details=details,
     )
-
     return report.model_dump(mode="json")
 
 
@@ -782,3 +760,225 @@ async def db_record_ai_generation(generation: dict[str, Any]) -> str:
     generation["generation_id"] = generation_id
     _in_memory_db["ai_generation_records"].append(generation)
     return generation_id
+
+
+async def db_record_shadow_routing_comparison(comparison: dict[str, Any]) -> str:
+    """Persist a shadow model routing policy comparison record idempotently."""
+    tenant_id = comparison["tenant_id"]
+    comparison_id = comparison.get("comparison_id") or f"srcmp_{uuid.uuid4().hex[:14]}"
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        """INSERT INTO ai_shadow_routing_audit (
+                            comparison_id, tenant_id, task_type, primary_provider, primary_model,
+                            shadow_provider, shadow_model, matched, provider_mismatch, model_mismatch,
+                            cost_delta_usd, quality_rank_delta, reason_code, primary_candidates,
+                            shadow_candidates, correlation_id, attempt_id, evaluated_at
+                        ) VALUES (
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, COALESCE(%s::timestamptz, NOW())
+                        ) ON CONFLICT (comparison_id) DO NOTHING;""",
+                        (
+                            comparison_id,
+                            tenant_id,
+                            comparison.get("task_type", "unknown"),
+                            comparison.get("primary_provider", "unknown"),
+                            comparison.get("primary_model", "unknown"),
+                            comparison.get("shadow_provider", "unknown"),
+                            comparison.get("shadow_model", "unknown"),
+                            bool(comparison.get("matched", True)),
+                            bool(comparison.get("provider_mismatch", False)),
+                            bool(comparison.get("model_mismatch", False)),
+                            float(comparison.get("cost_delta_usd", 0.0)),
+                            int(comparison.get("quality_rank_delta", 0)),
+                            comparison.get("reason_code", "MATCH"),
+                            json.dumps(comparison.get("primary_candidates", [])),
+                            json.dumps(comparison.get("shadow_candidates", [])),
+                            comparison.get("correlation_id"),
+                            comparison.get("attempt_id"),
+                            comparison.get("evaluated_at"),
+                        ),
+                    )
+                return comparison_id
+    for existing in _in_memory_db.setdefault("ai_shadow_routing_audit", []):
+        if (
+            existing.get("tenant_id") == tenant_id
+            and existing.get("comparison_id") == comparison_id
+        ):
+            return comparison_id
+    comparison["comparison_id"] = comparison_id
+    _in_memory_db["ai_shadow_routing_audit"].append(comparison)
+    return comparison_id
+
+
+async def db_record_shadow_claim_comparison(comparison: dict[str, Any]) -> str:
+    """Persist a shadow claim validation policy comparison record idempotently."""
+    tenant_id = comparison["tenant_id"]
+    comparison_id = comparison.get("comparison_id") or f"sclmp_{uuid.uuid4().hex[:14]}"
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        """INSERT INTO ai_shadow_claim_audit (
+                            comparison_id, tenant_id, claim_id, domain, primary_status,
+                            primary_confidence, shadow_status, shadow_confidence, matched,
+                            status_mismatch, confidence_delta, reason_code, claim_text_hash,
+                            evidence_count, evaluated_at
+                        ) VALUES (
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s::timestamptz, NOW())
+                        ) ON CONFLICT (comparison_id) DO NOTHING;""",
+                        (
+                            comparison_id,
+                            tenant_id,
+                            comparison.get("claim_id", "unknown"),
+                            comparison.get("domain", "unknown"),
+                            comparison.get("primary_status", "AI_INFERENCE"),
+                            float(comparison.get("primary_confidence", 0.0)),
+                            comparison.get("shadow_status", "AI_INFERENCE"),
+                            float(comparison.get("shadow_confidence", 0.0)),
+                            bool(comparison.get("matched", True)),
+                            bool(comparison.get("status_mismatch", False)),
+                            float(comparison.get("confidence_delta", 0.0)),
+                            comparison.get("reason_code", "MATCH"),
+                            comparison.get("claim_text_hash", ""),
+                            int(comparison.get("evidence_count", 0)),
+                            comparison.get("evaluated_at"),
+                        ),
+                    )
+                return comparison_id
+    for existing in _in_memory_db.setdefault("ai_shadow_claim_audit", []):
+        if (
+            existing.get("tenant_id") == tenant_id
+            and existing.get("comparison_id") == comparison_id
+        ):
+            return comparison_id
+    comparison["comparison_id"] = comparison_id
+    _in_memory_db["ai_shadow_claim_audit"].append(comparison)
+    return comparison_id
+
+
+async def db_get_shadow_comparison_report(
+    tenant_id: str, *, since_hours: int = 24
+) -> dict[str, Any]:
+    """Report aggregated telemetry comparing primary vs shadow candidate policies for routing and claim validation."""
+    routing_evals: list[dict[str, Any]] = []
+    claim_evals: list[dict[str, Any]] = []
+
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
+
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=True) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        """SELECT task_type, primary_provider, shadow_provider, matched, provider_mismatch, cost_delta_usd, reason_code
+                           FROM ai_shadow_routing_audit
+                           WHERE tenant_id = %s AND evaluated_at >= NOW() - (%s * INTERVAL '1 hour');""",
+                        (tenant_id, max(1, min(8760, since_hours))),
+                    )
+                    for r in await cur.fetchall():
+                        routing_evals.append(
+                            {
+                                "task_type": r[0],
+                                "primary_provider": r[1],
+                                "shadow_provider": r[2],
+                                "matched": bool(r[3]),
+                                "provider_mismatch": bool(r[4]),
+                                "cost_delta_usd": float(r[5]),
+                                "reason_code": r[6],
+                            }
+                        )
+                    await cur.execute(
+                        """SELECT claim_id, domain, primary_status, shadow_status, matched, status_mismatch, confidence_delta, reason_code
+                           FROM ai_shadow_claim_audit
+                           WHERE tenant_id = %s AND evaluated_at >= NOW() - (%s * INTERVAL '1 hour');""",
+                        (tenant_id, max(1, min(8760, since_hours))),
+                    )
+                    for r in await cur.fetchall():
+                        claim_evals.append(
+                            {
+                                "claim_id": r[0],
+                                "domain": r[1],
+                                "primary_status": r[2],
+                                "shadow_status": r[3],
+                                "matched": bool(r[4]),
+                                "status_mismatch": bool(r[5]),
+                                "confidence_delta": float(r[6]),
+                                "reason_code": r[7],
+                            }
+                        )
+    else:
+        for r in _in_memory_db.get("ai_shadow_routing_audit", []):
+            if r.get("tenant_id") == tenant_id:
+                routing_evals.append(r)
+        for r in _in_memory_db.get("ai_shadow_claim_audit", []):
+            if r.get("tenant_id") == tenant_id:
+                claim_evals.append(r)
+
+    tot_routing = len(routing_evals)
+    matched_routing = sum(1 for r in routing_evals if r.get("matched"))
+    routing_provider_mismatches = sum(1 for r in routing_evals if r.get("provider_mismatch"))
+    total_cost_delta = sum(float(r.get("cost_delta_usd", 0.0)) for r in routing_evals)
+
+    routing_reasons: dict[str, int] = {}
+    for r in routing_evals:
+        rc = r.get("reason_code", "UNKNOWN")
+        routing_reasons[rc] = routing_reasons.get(rc, 0) + 1
+
+    routing_summary = {
+        "total_evaluations": tot_routing,
+        "match_count": matched_routing,
+        "mismatch_count": tot_routing - matched_routing,
+        "match_rate": round(matched_routing / tot_routing, 4) if tot_routing > 0 else 1.0,
+        "provider_mismatch_count": routing_provider_mismatches,
+        "total_cost_delta_usd": round(total_cost_delta, 6),
+        "reason_breakdown": routing_reasons,
+    }
+
+    tot_claim = len(claim_evals)
+    matched_claim = sum(1 for c in claim_evals if c.get("matched"))
+    status_mismatches = sum(1 for c in claim_evals if c.get("status_mismatch"))
+    avg_conf_delta = (
+        sum(float(c.get("confidence_delta", 0.0)) for c in claim_evals) / tot_claim
+        if tot_claim > 0
+        else 0.0
+    )
+
+    claim_reasons: dict[str, int] = {}
+    status_transitions: dict[str, int] = {}
+    for c in claim_evals:
+        rc = c.get("reason_code", "UNKNOWN")
+        claim_reasons[rc] = claim_reasons.get(rc, 0) + 1
+        trans = f"{c.get('primary_status')} -> {c.get('shadow_status')}"
+        status_transitions[trans] = status_transitions.get(trans, 0) + 1
+
+    claim_summary = {
+        "total_evaluations": tot_claim,
+        "match_count": matched_claim,
+        "mismatch_count": tot_claim - matched_claim,
+        "match_rate": round(matched_claim / tot_claim, 4) if tot_claim > 0 else 1.0,
+        "status_mismatch_count": status_mismatches,
+        "average_confidence_delta": round(avg_conf_delta, 4),
+        "reason_breakdown": claim_reasons,
+        "status_transitions": status_transitions,
+    }
+
+    return {
+        "tenant_id": tenant_id,
+        "since_hours": since_hours,
+        "routing_comparison": routing_summary,
+        "claim_validation_comparison": claim_summary,
+    }
