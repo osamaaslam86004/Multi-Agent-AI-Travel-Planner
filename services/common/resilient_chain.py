@@ -86,7 +86,7 @@ class ResilientLLMChain:
         self.enable_circuit_breaker = enable_circuit_breaker
         self.redis_client = redis_client
         self._route_decisions_var: contextvars.ContextVar[list[dict[str, str]]] = (
-            contextvars.ContextVar(f"llm_route_decisions_{id(self)}", default=[])
+            contextvars.ContextVar(f"llm_route_decisions_{id(self)}", default=None)
         )
         self.circuit_breakers: dict[str, CircuitBreaker] = {
             "groq": CircuitBreaker(

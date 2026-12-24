@@ -48,12 +48,10 @@ class PromptActivationRepository:
             tenant_key = self._make_key(prompt_id, tenant_id, environment)
             if tenant_key in self._in_memory_pointers:
                 return self._in_memory_pointers[tenant_key]
-
         # 2. Environment Default Check
         env_key = self._make_key(prompt_id, None, environment)
         if env_key in self._in_memory_pointers:
             return self._in_memory_pointers[env_key]
-
         # 3. Global Default Check
         global_key = self._make_key(prompt_id, None, "production")
         return self._in_memory_pointers.get(global_key)
@@ -87,7 +85,7 @@ class PromptActivationRepository:
             if not row:
                 return None
             return PromptActivePointer.model_validate(dict(row._mapping))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(
                 "Database query for prompt pointer failed, falling back to memory: %s", e
             )
@@ -108,10 +106,8 @@ class PromptActivationRepository:
         """Activate a prompt revision, persisting pointer state and generating an audit trail entry."""
         current = await self.get_active_pointer(prompt_id, tenant_id, environment)
         from_rev = from_revision or (current.active_revision if current else None)
-
         is_override = scope == ActivationScope.TENANT
         now = datetime.now(UTC)
-
         pointer = PromptActivePointer(
             id=current.id if current else uuid4(),
             tenant_id=tenant_id if is_override else None,
@@ -125,11 +121,9 @@ class PromptActivationRepository:
             updated_by=performed_by,
             reason=reason,
         )
-
         action = (
             ActivationAction.TENANT_OVERRIDE_CREATE if is_override else ActivationAction.ACTIVATE
         )
-
         audit = PromptActivationAudit(
             id=uuid4(),
             tenant_id=tenant_id,
@@ -144,14 +138,12 @@ class PromptActivationRepository:
             reason=reason,
             metadata_json=metadata_json,
         )
-
         if self.db_session:
             await self._save_pointer_and_audit_db(pointer, audit)
         else:
             key = self._make_key(prompt_id, pointer.tenant_id, environment)
             self._in_memory_pointers[key] = pointer
             self._in_memory_audit.append(audit)
-
         return pointer
 
     async def rollback_revision(
@@ -168,11 +160,9 @@ class PromptActivationRepository:
             raise PromptError(
                 f"Cannot rollback prompt '{prompt_id}': no previous revision recorded in active pointer."
             )
-
         target_revision = current.previous_revision
         from_revision = current.active_revision
         now = datetime.now(UTC)
-
         pointer = PromptActivePointer(
             id=current.id,
             tenant_id=current.tenant_id,
@@ -186,7 +176,6 @@ class PromptActivationRepository:
             updated_by=performed_by,
             reason=reason or f"Rollback to revision {target_revision}",
         )
-
         audit = PromptActivationAudit(
             id=uuid4(),
             tenant_id=tenant_id,
@@ -200,14 +189,12 @@ class PromptActivationRepository:
             performed_at=now,
             reason=reason or f"Rollback from {from_revision} to {target_revision}",
         )
-
         if self.db_session:
             await self._save_pointer_and_audit_db(pointer, audit)
         else:
             key = self._make_key(prompt_id, pointer.tenant_id, environment)
             self._in_memory_pointers[key] = pointer
             self._in_memory_audit.append(audit)
-
         return pointer
 
     async def remove_tenant_override(
@@ -225,10 +212,8 @@ class PromptActivationRepository:
             if not self.db_session
             else await self.get_active_pointer(prompt_id, tenant_id, environment)
         )
-
         if not current or not current.is_override:
             return False
-
         now = datetime.now(UTC)
         audit = PromptActivationAudit(
             id=uuid4(),
@@ -243,13 +228,11 @@ class PromptActivationRepository:
             performed_at=now,
             reason=reason or "Removed tenant prompt override.",
         )
-
         if self.db_session:
             await self._delete_tenant_override_db(prompt_id, tenant_id, environment, audit)
         else:
             self._in_memory_pointers.pop(key, None)
             self._in_memory_audit.append(audit)
-
         return True
 
     async def get_audit_history(
@@ -261,13 +244,11 @@ class PromptActivationRepository:
         """Fetch audit log history filtered by prompt or tenant."""
         if self.db_session:
             return await self._get_audit_history_db(prompt_id, tenant_id, limit)
-
         results = self._in_memory_audit
         if prompt_id:
             results = [a for a in results if a.prompt_id == prompt_id]
         if tenant_id:
             results = [a for a in results if a.tenant_id == tenant_id]
-
         results.sort(key=lambda a: a.performed_at, reverse=True)
         return results[:limit]
 
@@ -360,6 +341,6 @@ class PromptActivationRepository:
             )
             rows = res.fetchall()
             return [PromptActivationAudit.model_validate(dict(r._mapping)) for r in rows]
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to query audit history from database: %s", e)
             return self._in_memory_audit[:limit]

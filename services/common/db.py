@@ -101,6 +101,8 @@ from .db_repositories.identity import (
     db_save_scim_user,
     db_save_trip_share,
     db_save_user_password,
+    db_unlink_federated_identity,
+    db_upsert_user_profile,
     db_verify_domain,
 )
 from .db_repositories.itinerary import (

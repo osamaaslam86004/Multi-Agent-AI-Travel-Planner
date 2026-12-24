@@ -28,7 +28,7 @@ async def db_reserve_ai_budget(
     amount = max(0.0, float(reservation["reserved_usd"]))
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant, service_name="synthesis_service") as conn:
@@ -118,7 +118,7 @@ async def db_reserve_ai_budget(
 async def db_settle_ai_budget(tenant_id: str, idempotency_key: str, actual_usd: float) -> None:
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, service_name="synthesis_service") as conn:
@@ -148,7 +148,7 @@ async def db_get_ai_budget_remaining(
 ) -> dict[str, float]:
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, service_name="synthesis_service") as conn:
@@ -191,7 +191,7 @@ async def db_get_ai_budget_remaining(
 async def db_get_ai_cost_report(tenant_id: str, *, since_hours: int = 24) -> dict[str, Any]:
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, replica=True) as conn:
@@ -295,7 +295,7 @@ async def db_get_consolidated_spend_report(
     ext_items: list[dict[str, Any]] = []
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, replica=replica) as conn:
@@ -692,7 +692,7 @@ async def db_record_ai_generation(generation: dict[str, Any]) -> str:
     idempotency_key = generation["idempotency_key"]
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, service_name="synthesis_service") as conn:
@@ -768,7 +768,7 @@ async def db_record_shadow_routing_comparison(comparison: dict[str, Any]) -> str
     comparison_id = comparison.get("comparison_id") or f"srcmp_{uuid.uuid4().hex[:14]}"
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -822,7 +822,7 @@ async def db_record_shadow_claim_comparison(comparison: dict[str, Any]) -> str:
     comparison_id = comparison.get("comparison_id") or f"sclmp_{uuid.uuid4().hex[:14]}"
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -873,12 +873,10 @@ async def db_get_shadow_comparison_report(
     """Report aggregated telemetry comparing primary vs shadow candidate policies for routing and claim validation."""
     routing_evals: list[dict[str, Any]] = []
     claim_evals: list[dict[str, Any]] = []
-
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
-
     if pool is not None:
         async with get_tenant_conn(tenant_id, replica=True) as conn:
             if conn:
@@ -927,17 +925,14 @@ async def db_get_shadow_comparison_report(
         for r in _in_memory_db.get("ai_shadow_claim_audit", []):
             if r.get("tenant_id") == tenant_id:
                 claim_evals.append(r)
-
     tot_routing = len(routing_evals)
     matched_routing = sum(1 for r in routing_evals if r.get("matched"))
     routing_provider_mismatches = sum(1 for r in routing_evals if r.get("provider_mismatch"))
     total_cost_delta = sum(float(r.get("cost_delta_usd", 0.0)) for r in routing_evals)
-
     routing_reasons: dict[str, int] = {}
     for r in routing_evals:
         rc = r.get("reason_code", "UNKNOWN")
         routing_reasons[rc] = routing_reasons.get(rc, 0) + 1
-
     routing_summary = {
         "total_evaluations": tot_routing,
         "match_count": matched_routing,
@@ -947,7 +942,6 @@ async def db_get_shadow_comparison_report(
         "total_cost_delta_usd": round(total_cost_delta, 6),
         "reason_breakdown": routing_reasons,
     }
-
     tot_claim = len(claim_evals)
     matched_claim = sum(1 for c in claim_evals if c.get("matched"))
     status_mismatches = sum(1 for c in claim_evals if c.get("status_mismatch"))
@@ -956,7 +950,6 @@ async def db_get_shadow_comparison_report(
         if tot_claim > 0
         else 0.0
     )
-
     claim_reasons: dict[str, int] = {}
     status_transitions: dict[str, int] = {}
     for c in claim_evals:
@@ -964,7 +957,6 @@ async def db_get_shadow_comparison_report(
         claim_reasons[rc] = claim_reasons.get(rc, 0) + 1
         trans = f"{c.get('primary_status')} -> {c.get('shadow_status')}"
         status_transitions[trans] = status_transitions.get(trans, 0) + 1
-
     claim_summary = {
         "total_evaluations": tot_claim,
         "match_count": matched_claim,
@@ -975,7 +967,6 @@ async def db_get_shadow_comparison_report(
         "reason_breakdown": claim_reasons,
         "status_transitions": status_transitions,
     }
-
     return {
         "tenant_id": tenant_id,
         "since_hours": since_hours,

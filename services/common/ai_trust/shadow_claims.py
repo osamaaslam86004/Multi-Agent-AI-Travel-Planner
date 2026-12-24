@@ -70,12 +70,10 @@ class ShadowClaimEngine:
     def is_eligible(self, tenant_id: str) -> bool:
         if not self.policy.enabled:
             return False
-        if (
+        return not (
             self.policy.canary_tenant_allowlist
             and tenant_id not in self.policy.canary_tenant_allowlist
-        ):
-            return False
-        return True
+        )
 
     def evaluate(
         self,
@@ -88,19 +86,14 @@ class ShadowClaimEngine:
         """Compares primary claim validation against candidate claim validation policy."""
         if not self.is_eligible(tenant_id):
             return None
-
         shadow_result = candidate_validator.validate(claim)
-
         p_status = str(primary_result.status.value)
         s_status = str(shadow_result.status.value)
-
         p_conf = float(primary_result.confidence or 0.0)
         s_conf = float(shadow_result.confidence or 0.0)
-
         status_mismatch = p_status != s_status
         confidence_delta = round(s_conf - p_conf, 4)
         matched = not status_mismatch and abs(confidence_delta) < 0.001
-
         if matched:
             reason = "MATCH"
         elif status_mismatch:
@@ -112,9 +105,7 @@ class ShadowClaimEngine:
                 reason = "STATUS_MISMATCH"
         else:
             reason = "CONFIDENCE_DRIFT"
-
         text_hash = hashlib.sha256(claim.text.encode("utf-8")).hexdigest()[:16]
-
         comparison_id = f"sclmp_{uuid.uuid4().hex[:14]}"
         return ShadowClaimComparison(
             comparison_id=comparison_id,

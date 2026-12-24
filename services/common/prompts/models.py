@@ -7,9 +7,8 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+
 # --- Enums ---
-
-
 class ActivationScope(str, Enum):
     """Scope of prompt revision activation or override."""
 
@@ -48,8 +47,6 @@ class PromptTaskType(str, Enum):
 
 
 # --- Exceptions ---
-
-
 class PromptError(Exception):
     """Base exception for all prompt subsystem errors."""
 
@@ -76,7 +73,7 @@ class MissingPromptVariableError(PromptError):
 
     def __init__(self, prompt_id: str, revision: str, missing_vars: set[str]):
         super().__init__(
-            f"Missing required template variables for prompt '{prompt_id}' (rev '{revision}'): {sorted(list(missing_vars))}"
+            f"Missing required template variables for prompt '{prompt_id}' (rev '{revision}'): {sorted(missing_vars)}"
         )
         self.prompt_id = prompt_id
         self.revision = revision
@@ -88,7 +85,7 @@ class UnexpectedPromptVariableError(PromptError):
 
     def __init__(self, prompt_id: str, revision: str, unexpected_vars: set[str]):
         super().__init__(
-            f"Unexpected template variables supplied for prompt '{prompt_id}' (rev '{revision}'): {sorted(list(unexpected_vars))}"
+            f"Unexpected template variables supplied for prompt '{prompt_id}' (rev '{revision}'): {sorted(unexpected_vars)}"
         )
         self.prompt_id = prompt_id
         self.revision = revision
@@ -120,13 +117,10 @@ class TenantOverridePolicyViolationError(PromptError):
 
 
 # --- Data Models ---
-
-
 class PromptVariable(BaseModel):
     """Declaration of a prompt template variable."""
 
     model_config = ConfigDict(frozen=True)
-
     name: str
     required: bool = True
     description: str = ""
@@ -138,7 +132,6 @@ class PromptRevision(BaseModel):
     """Immutable prompt revision definition."""
 
     model_config = ConfigDict(frozen=True)
-
     prompt_id: Annotated[str, StringConstraints(min_length=1, max_length=128)]
     revision: Annotated[str, StringConstraints(min_length=1, max_length=64)]
     task_type: PromptTaskType
@@ -164,7 +157,6 @@ class PromptActivePointer(BaseModel):
     """Durable active revision pointer representation stored in database."""
 
     model_config = ConfigDict(from_attributes=True)
-
     id: UUID = Field(default_factory=uuid4)
     tenant_id: str | None = None
     environment: str = "production"
@@ -182,7 +174,6 @@ class PromptActivationAudit(BaseModel):
     """Audit log record for prompt activation, rollback, or tenant override operations."""
 
     model_config = ConfigDict(from_attributes=True)
-
     id: UUID = Field(default_factory=uuid4)
     tenant_id: str | None = None
     environment: str = "production"
@@ -201,7 +192,6 @@ class RenderedPrompt(BaseModel):
     """Result of validating and rendering a prompt revision with context variables."""
 
     model_config = ConfigDict(frozen=True)
-
     prompt_id: str
     revision: str
     rendered_text: str

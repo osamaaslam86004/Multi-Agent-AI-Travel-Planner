@@ -21,7 +21,6 @@ def is_sensitive_attribute(key: str) -> bool:
 
 def validate_inferred_preference(key: str, value: Any, inferred_opt_in: bool) -> bool:
     """Validate whether an inferred preference can be legally and ethically applied.
-
     Sensitive attributes (dietary, accessibility) can NEVER be inferred.
     Inferred preferences require explicit user opt-in for inference memory.
     """
@@ -29,6 +28,4 @@ def validate_inferred_preference(key: str, value: Any, inferred_opt_in: bool) ->
         return False
     if not inferred_opt_in:
         return False
-    if value in (None, "", [], {}):
-        return False
-    return True
+    return value not in (None, "", [], {})

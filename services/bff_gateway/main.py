@@ -1739,7 +1739,7 @@ async def edit_my_preferences(payload: PreferenceUpdateRequest, request: Request
         raise HTTPException(status_code=422, detail="Unsupported preference expiration key")
     try:
         for expiration in values["preference_expirations"].values():
-            datetime.fromisoformat(expiration.replace("Z", "+00:00"))
+            datetime.fromisoformat(expiration)
     except (AttributeError, ValueError):
         raise HTTPException(status_code=422, detail="Preference expirations must be ISO-8601")
     if values["preferred_pace"] not in {"relaxed", "moderate", "fast"}:

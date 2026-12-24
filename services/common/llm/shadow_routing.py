@@ -79,12 +79,10 @@ class ShadowRoutingEngine:
     def is_eligible(self, tenant_id: str) -> bool:
         if not self.config.enabled:
             return False
-        if (
+        return not (
             self.config.canary_tenant_allowlist
             and tenant_id not in self.config.canary_tenant_allowlist
-        ):
-            return False
-        return True
+        )
 
     def evaluate(
         self,
@@ -99,14 +97,12 @@ class ShadowRoutingEngine:
         """Compares primary routing selection against candidate canary routing without mutating production routing."""
         if not self.is_eligible(tenant_id):
             return None
-
         candidate_preferred = (
             preferred_candidate
             if preferred_candidate is not None
             else list(self.config.candidate_preferred_order)
         )
         shadow_selection = self.candidate_registry.route(profile, preferred=candidate_preferred)
-
         if not primary_selection and not shadow_selection:
             primary_top_p = "NONE"
             primary_top_m = "NONE"
@@ -136,17 +132,13 @@ class ShadowRoutingEngine:
             primary_top_m = p_top.model_id
             shadow_top_p = s_top.provider
             shadow_top_m = s_top.model_id
-
             provider_mismatch = p_top.provider != s_top.provider
             model_mismatch = (p_top.provider, p_top.model_id) != (s_top.provider, s_top.model_id)
             matched = not model_mismatch
-
             p_cost = p_top.input_cost_per_million + p_top.output_cost_per_million
             s_cost = s_top.input_cost_per_million + s_top.output_cost_per_million
             cost_delta = round(s_cost - p_cost, 6)
-
             quality_delta = s_top.quality_rank - p_top.quality_rank
-
             if matched:
                 reason = "MATCH"
             elif provider_mismatch:
@@ -155,7 +147,6 @@ class ShadowRoutingEngine:
                 reason = "QUALITY_RANK_DIFF"
             else:
                 reason = "MODEL_VERSION_DIFF"
-
         comparison_id = f"srcmp_{uuid.uuid4().hex[:14]}"
         return ShadowRoutingComparison(
             comparison_id=comparison_id,

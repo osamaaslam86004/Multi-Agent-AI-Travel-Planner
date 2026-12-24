@@ -1,5 +1,6 @@
-"""Deterministic claim-level evidence and trust validation."""
+from typing import ClassVar
 
+"""Deterministic claim-level evidence and trust validation."""
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -41,7 +42,7 @@ class Claim:
 class ClaimValidator:
     """Validate claim support using provider evidence, not model-reported confidence."""
 
-    DEFAULT_FRESHNESS_SECONDS = {
+    DEFAULT_FRESHNESS_SECONDS: ClassVar[dict[str, int]] = {
         "flight": 3600,
         "hotel": 3600,
         "weather": 6 * 3600,
@@ -52,7 +53,7 @@ class ClaimValidator:
         "activities": 24 * 3600,
         "destination": 7 * 24 * 3600,
     }
-    AUTHORITY_SCORES = {
+    AUTHORITY_SCORES: ClassVar[dict[str, float]] = {
         "government": 1.0,
         "official": 1.0,
         "official_government": 1.0,
@@ -71,7 +72,7 @@ class ClaimValidator:
         "estimated": 0.5,
         "unknown": 0.4,
     }
-    UNSUPPORTED_STATUSES = {
+    UNSUPPORTED_STATUSES: ClassVar[set[str]] = {
         "unavailable",
         "error",
         "failed",
@@ -79,7 +80,7 @@ class ClaimValidator:
         "degraded_fallback_expired",
         "unsupported",
     }
-    ESTIMATE_STATUSES = {"estimated", "cached", "fallback", "degraded_fallback"}
+    ESTIMATE_STATUSES: ClassVar[set[str]] = {"estimated", "cached", "fallback", "degraded_fallback"}
 
     def __init__(
         self,
@@ -123,19 +124,16 @@ class ClaimValidator:
             return self._result(claim, ClaimStatus.CONFLICTED, 0.0)
         if not claim.evidence_refs:
             return self._result(claim, ClaimStatus.AI_INFERENCE, 0.25)
-
         records = [self.evidence.get(ref) for ref in claim.evidence_refs]
         if any(record is None for record in records):
             return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
         evidence = [record for record in records if record is not None]
-
         if any(not self._domains_match(claim.domain, record.domain) for record in evidence):
             return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
         if claim.domain.casefold() in {"requirements", "visa", "safety"} and not all(
             record.official_source for record in evidence
         ):
             return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
-
         now = datetime.now(UTC)
         freshness_scores: list[float] = []
         authority_scores: list[float] = []
@@ -163,12 +161,10 @@ class ClaimValidator:
             freshness_scores.append(max(0.0, 1.0 - age_seconds / max(1, threshold)))
             if status in self.ESTIMATE_STATUSES or record.price_or_availability:
                 estimated = True
-
             authority = record.authority.casefold().replace("-", "_")
             authority_scores.append(self.AUTHORITY_SCORES.get(authority, 0.4))
             quality = record.quality_score if record.quality_score is not None else 0.5
             quality_scores.append(max(0.0, min(1.0, quality)))
-
         # Corroboration improves confidence only when evidence has distinct provider identities.
         distinct_sources = {
             record.provider_id or record.authority.casefold() for record in evidence

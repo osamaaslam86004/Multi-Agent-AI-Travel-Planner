@@ -22,7 +22,7 @@ async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
     idempotency_key = prov_dict.get("idempotency_key")
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -79,7 +79,7 @@ async def db_record_provider_usage(usage: dict[str, Any]) -> str:
     usage_id = usage.get("usage_id") or f"pusg_{uuid.uuid4().hex[:14]}"
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -141,7 +141,7 @@ async def db_record_provider_quality_observation(observation: dict[str, Any]) ->
     observation_id = observation.get("observation_id") or f"pq_{uuid.uuid4().hex[:14]}"
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
@@ -189,7 +189,7 @@ async def db_list_trip_provenance(
 ) -> list[dict[str, Any]]:
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, replica=replica) as conn:

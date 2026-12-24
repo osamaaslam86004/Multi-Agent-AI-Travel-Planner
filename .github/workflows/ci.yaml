@@ -29,6 +29,9 @@ jobs:
       - name: Run Ruff Linter
         shell: bash
         run: ruff check .
+      - name: Run Ruff Format Check
+        shell: bash
+        run: ruff format --check .
       - name: Run Mypy Type Check
         shell: bash
         run: mypy services/ --ignore-missing-imports

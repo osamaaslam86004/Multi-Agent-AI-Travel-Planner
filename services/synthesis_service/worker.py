@@ -23,7 +23,6 @@ try:
     )
 except ImportError:
     pass
-
 from services.common.db import (
     db_get_tenant_policy,
     db_get_user_preferences,
@@ -81,7 +80,6 @@ from services.synthesis_service.synthesizer import (
 
 configure_structured_logging()
 logger = logging.getLogger("travelbrain.synthesis_worker")
-
 REDIS_URL = get_settings().redis.url
 STREAM_FLIGHTS = FLIGHTS_COMPLETED
 STREAM_HOTELS = HOTELS_COMPLETED
@@ -91,14 +89,11 @@ STREAM_ACTIVITIES = ACTIVITIES_COMPLETED
 STREAM_TRANSPORT = TRANSPORT_COMPLETED
 STREAM_REQUIREMENTS = REQUIREMENTS_COMPLETED
 STREAM_OUT = SYNTHESIS_COMPLETED
-
 CONSUMER_GROUP = "cg-synthesis-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"synthesis-worker-{HOSTNAME}-{os.getpid()}"
-
 setup_telemetry(service_name="synthesis-service")
 tracer = get_tracer("travelbrain.synthesis_worker")
-
 event_bus = EventBus(redis_url=REDIS_URL)
 engine = SynthesisEngine()
 barrier_sm: BarrierStateMachine | None = None
@@ -185,35 +180,29 @@ async def execute_synthesis(
         data = await barrier_sm.get_barrier_data(correlation_id, tenant_id=tenant_id)
         if not data:
             return
-
         raw_tenant_id = data.get("tenant_id")
         trip_id = data.get("trip_id")
         if not isinstance(raw_tenant_id, str) or not raw_tenant_id.strip() or not trip_id:
             raise ValueError("Durable synthesis barrier is missing tenant_id or trip_id")
         tenant_id = raw_tenant_id.strip()
-
         set_log_context(correlation_id=correlation_id, tenant_id=tenant_id)
         logger.info(f"Executing off-loop synthesis for trip '{correlation_id}'")
-
         if data.get("status") == "CANCELLED" or await db_is_workflow_cancelled(
             tenant_id, correlation_id
         ):
             logger.warning(f"Workflow {correlation_id} cancelled; skipping synthesis execution.")
             return
-
         if not await db_is_workflow_current(tenant_id, trip_id, correlation_id):
             logger.warning(
                 f"Workflow {correlation_id} no longer current; skipping synthesis execution."
             )
             return
-
         await db_update_domain_attempt_state(
             tenant_id=tenant_id,
             correlation_id=correlation_id,
             domain="synthesis",
             status="RUNNING",
         )
-
         await event_bus.publish_progress(
             correlation_id,
             {
@@ -223,7 +212,6 @@ async def execute_synthesis(
             },
             tenant_id=tenant_id,
         )
-
         raw_query = data.get("user_query", "")
         user_id = data.get("user_id", "guest")
         raw_flights = data.get("flight_results", "")
@@ -234,14 +222,12 @@ async def execute_synthesis(
         raw_trans = data.get("transport_results", "")
         raw_req = data.get("requirements_results", "")
         attempt_id = data.get("attempt_id")
-
         generation_id = (
             "gen_"
             + hashlib.sha256(
                 f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis".encode()
             ).hexdigest()[:16]
         )
-
         provider_results_metadata: dict[str, dict[str, Any]] = {}
         for domain_name in (
             "flight",
@@ -263,7 +249,6 @@ async def execute_synthesis(
                         "Ignoring malformed provider metadata for domain %s",
                         domain_name,
                     )
-
         flight_degraded = data.get("flight_degraded", "false").lower() == "true"
         hotel_degraded = data.get("hotel_degraded", "false").lower() == "true"
         weather_degraded = data.get("weather_degraded", "false").lower() == "true"
@@ -271,7 +256,6 @@ async def execute_synthesis(
         act_degraded = data.get("activities_degraded", "false").lower() == "true"
         trans_degraded = data.get("transport_degraded", "false").lower() == "true"
         req_degraded = data.get("requirements_degraded", "false").lower() == "true"
-
         clean_query = redact_pii(raw_query)
         clean_flights = sanitize_tool_output(raw_flights, max_length=3000)
         clean_hotels = sanitize_tool_output(raw_hotels, max_length=3000)
@@ -280,7 +264,6 @@ async def execute_synthesis(
         clean_act = sanitize_tool_output(raw_act, max_length=3000)
         clean_trans = sanitize_tool_output(raw_trans, max_length=3000)
         clean_req = sanitize_tool_output(raw_req, max_length=3000)
-
         conflicts = detect_domain_conflicts(
             clean_query,
             clean_flights,
@@ -291,14 +274,12 @@ async def execute_synthesis(
             clean_trans,
             clean_req,
         )
-
         carrier = {"traceparent": traceparent} if traceparent else {}
         otel_ctx = (
             TraceContextTextMapPropagator().extract(carrier)
             if TraceContextTextMapPropagator is not None
             else None
         )
-
         synthesis_timeout = get_settings().workflow.synthesis_timeout_seconds
         with tracer.start_as_current_span("synthesis.execute", context=otel_ctx):
             async with asyncio.timeout(synthesis_timeout):
@@ -340,7 +321,6 @@ async def execute_synthesis(
                     raise RuntimeError(
                         "AI workflow budget exhausted or duplicate model call suppressed"
                     )
-
                 settings = get_settings().llm
                 from services.core.feature_flags import get_feature_flag_manager
 
@@ -357,24 +337,20 @@ async def execute_synthesis(
                     if preference_memory_enabled
                     else None
                 )
-
                 # Step 2 Implementation: Retrieve tenant hard-constraint policy and construct typed CurrentTripPreferences object
                 tenant_policy = await db_get_tenant_policy(tenant_id=tenant_id)
-
                 raw_trip_prefs = data.get("trip_preferences")
                 if isinstance(raw_trip_prefs, str):
                     try:
                         raw_trip_prefs = json.loads(raw_trip_prefs)
-                    except Exception:
+                    except (json.JSONDecodeError, TypeError, ValueError):
                         raw_trip_prefs = {}
                 elif not isinstance(raw_trip_prefs, dict):
                     raw_trip_prefs = {}
-
                 typed_trip_preferences = CurrentTripPreferences.from_query(
                     query=clean_query,
                     extracted_params=raw_trip_prefs,
                 )
-
                 with tracer.start_as_current_span("ai.context.resolve") as context_span:
                     context_span.set_attribute(
                         "ai.preference_memory.enabled", preference_memory_enabled
@@ -411,7 +387,6 @@ async def execute_synthesis(
                         "ai.preference.typed_trip_applied",
                         bool(typed_trip_preferences.to_dict()),
                     )
-
                 try:
                     generation_span = tracer.start_span("ai.generation")
                     generation_span.set_attribute("ai.task", "trip_plan_synthesis")
@@ -420,7 +395,6 @@ async def execute_synthesis(
                     generation_span.set_attribute("ai.trip_id", str(trip_id))
                     generation_span.set_attribute("ai.correlation_id", correlation_id)
                     generation_span.set_attribute("ai.attempt_id", str(attempt_id or ""))
-
                     structured_result = await engine.synthesize_canonical(
                         user_query=clean_query,
                         tenant_id=tenant_id,
@@ -549,8 +523,6 @@ async def execute_synthesis(
                             ),
                         )
                     raise
-
-                successful_llm = engine.last_result
                 from services.common.resilient_chain import calculate_cost_estimate
 
                 observed_cost = sum(
@@ -563,17 +535,14 @@ async def execute_synthesis(
                     for result in engine.last_generation_results
                 )
                 await db_settle_ai_budget(tenant_id, reservation_key, observed_cost)
-
                 itinerary = structured_result.narrative
                 final_response = structured_result.narrative
-
                 structured_result.generation.personalization_applied = list(
                     preference_context.applied
                 )
                 structured_result.generation.personalization_ignored = list(
                     preference_context.ignored
                 )
-
         workflow_mode = data.get("workflow_mode") or data.get("mode") or "full"
         target_day = (
             int(data["target_day"])
@@ -588,9 +557,7 @@ async def execute_synthesis(
             and str(data.get("expected_version_number")).isdigit()
             else None
         )
-
         gen_items, gen_budgets = project_to_legacy(structured_result.structured_data)
-
         out_payload = SynthesisCompletedPayload(
             correlation_id=correlation_id,
             user_id=user_id,
@@ -629,7 +596,6 @@ async def execute_synthesis(
             itinerary_validation=structured_result.validation.model_dump(mode="json"),
             llm_calls=structured_result.generation.repair_attempts + 1,
         )
-
         out_event = CloudEvent[SynthesisCompletedPayload](
             id=f"{correlation_id}:synthesis:{expected_version if expected_version is not None else 'base'}",
             source="/services/synthesis-service",
@@ -638,7 +604,6 @@ async def execute_synthesis(
             traceparent=traceparent,
             data=out_payload,
         )
-
         last_llm = engine.last_result
         if engine.last_generation_results:
             with tracer.start_as_current_span("ai.persistence.llm_usage") as usage_span:
@@ -675,7 +640,6 @@ async def execute_synthesis(
                             f"synthesis_llm:{call_index}"
                         ),
                     )
-
         input_digest = hashlib.sha256(
             (
                 f"{clean_query}\n{clean_flights}\n{clean_hotels}\n{clean_weather}\n"
@@ -691,20 +655,16 @@ async def execute_synthesis(
                 )
             ).encode()
         ).hexdigest()
-
         output_digest = hashlib.sha256(
             (itinerary + "\n" + final_response).encode("utf-8")
         ).hexdigest()
-
         workflow_cancelled = await db_is_workflow_cancelled(tenant_id, correlation_id)
         workflow_current = await db_is_workflow_current(tenant_id, trip_id, correlation_id)
-
         generation_status = (
             "CANCELLED"
             if workflow_cancelled
             else ("COMPLETED" if workflow_current else "SUPERSEDED")
         )
-
         await persist_generation_record(
             {
                 "tenant_id": tenant_id,
@@ -753,19 +713,16 @@ async def execute_synthesis(
                 "completed_at": out_payload.completed_at,
             }
         )
-
         if workflow_cancelled:
             logger.warning(
                 f"Workflow {correlation_id} cancelled before publishing synthesis; dropping."
             )
             return
-
         if not workflow_current:
             logger.warning(
                 f"Workflow {correlation_id} no longer current before publishing synthesis; dropping."
             )
             return
-
         with tracer.start_as_current_span("ai.persistence.synthesis_completion") as persist_span:
             persist_span.set_attribute("ai.tenant_id", tenant_id)
             persist_span.set_attribute("ai.trip_id", str(trip_id))
@@ -779,7 +736,6 @@ async def execute_synthesis(
                 domain="synthesis",
                 status="COMPLETED",
             )
-
         await event_bus.publish_progress(
             correlation_id,
             {
@@ -800,7 +756,6 @@ async def execute_synthesis(
             },
             tenant_id=tenant_id,
         )
-
         if barrier_sm:
             await barrier_sm.mark_done(correlation_id, tenant_id=tenant_id)
         logger.info(f"Synthesis completed successfully for trip '{correlation_id}'")
@@ -1082,10 +1037,8 @@ async def main() -> None:
             loop.add_signal_handler(sig, handle_shutdown)
         except NotImplementedError:
             pass
-
     asyncio.create_task(start_health_server())
     janitor_task = asyncio.create_task(janitor_loop())
-
     try:
         await asyncio.gather(
             event_bus.consume(

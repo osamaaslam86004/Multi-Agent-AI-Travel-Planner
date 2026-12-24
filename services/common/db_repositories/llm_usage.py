@@ -10,7 +10,6 @@ from services.common.db_repositories.connections import (
 )
 
 logger = logging.getLogger("travelbrain.db")
-
 _COST_PER_MILLION = {
     "groq": (0.59, 0.79),
     "gemini": (0.15, 0.60),
@@ -63,9 +62,8 @@ async def record_llm_usage(
     )
     try:
         pool = await init_db_pool(allow_fallback=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pool = None
-
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:

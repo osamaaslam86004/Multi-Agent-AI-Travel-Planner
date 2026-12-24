@@ -1,5 +1,4 @@
 """Opt-in preference resolution with explicit precedence and explainable output.
-
 Precedence hierarchy:
 1. Tenant Policy Hard Constraints (immovable layer, overrides trip & user preferences)
 2. Typed Current-Trip Preferences (overrides saved user preferences)
@@ -40,13 +39,11 @@ def resolve_preferences(
     tenant_policy: dict[str, Any] | TenantPolicyConstraint | None = None,
 ) -> PreferenceContext:
     """Resolve only relevant preferences.
-
     Precedence is Tenant Policy Constraint > Current-Trip Typed Instruction > Saved User Preference > Inferred Memory.
     Tenant policy is a separate hard-constraint layer and therefore wins all conflicts,
     including when the user has opted out of personalization or specified conflicting trip instructions.
     """
     saved = saved or {}
-
     typed_trip: CurrentTripPreferences | None = None
     if isinstance(trip, CurrentTripPreferences):
         typed_trip = trip
@@ -56,7 +53,6 @@ def resolve_preferences(
         trip_dict = trip
     else:
         trip_dict = {}
-
     typed_policy: TenantPolicyConstraint | None = None
     if isinstance(tenant_policy, TenantPolicyConstraint):
         typed_policy = tenant_policy
@@ -68,11 +64,9 @@ def resolve_preferences(
         policy_dict = tenant_policy
     else:
         policy_dict = {}
-
     enabled = bool(saved.get("personalization_enabled", False))
     saved_scope_allowed = saved.get("preference_scope", "user") == "user"
     inferred_enabled = bool(inferred_opt_in or saved.get("inferred_preferences_enabled", False))
-
     relevant = relevant_fields or {
         "preferred_currency",
         "preferred_pace",
@@ -82,23 +76,19 @@ def resolve_preferences(
         "preferred_hotel_chains",
         "accessibility_needs",
     }
-
     sources = saved.get("preference_sources", {})
     weights_source = saved.get("preference_weights", {})
     expirations = saved.get("preference_expirations", {})
-
     if not isinstance(sources, dict):
         sources = {}
     if not isinstance(weights_source, dict):
         weights_source = {}
     if not isinstance(expirations, dict):
         expirations = {}
-
     values: dict[str, Any] = {}
     weights: dict[str, float] = {}
     applied: set[str] = set()
     ignored: set[str] = set(relevant)
-
     # 1. Apply Saved User Preferences (if enabled and scoped)
     if enabled and saved_scope_allowed:
         for key in relevant:
@@ -113,14 +103,13 @@ def resolve_preferences(
                 continue
             if source not in {"explicit", "user_confirmed", "inferred"}:
                 continue
-
             expires_at = expirations.get(key)
             if expires_at:
                 try:
                     expiry = (
                         expires_at
                         if isinstance(expires_at, datetime)
-                        else datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+                        else datetime.fromisoformat(str(expires_at))
                     )
                     if expiry.tzinfo is None:
                         expiry = expiry.replace(tzinfo=UTC)
@@ -129,18 +118,15 @@ def resolve_preferences(
                 except ValueError:
                     # Invalid expiry metadata is fail-closed
                     continue
-
             try:
                 weight = float(weights_source.get(key, 1.0))
             except (TypeError, ValueError):
                 continue
             if not 0.0 < weight <= 1.0:
                 continue
-
             values[key] = saved[key]
             weights[key] = weight
             applied.add(key)
-
         additional = saved.get("additional_preferences", {})
         if (
             saved_scope_allowed
@@ -159,14 +145,13 @@ def resolve_preferences(
                     continue
                 if source not in {"explicit", "user_confirmed", "inferred"}:
                     continue
-
                 expires_at = expirations.get(key)
                 if expires_at:
                     try:
                         expiry = (
                             expires_at
                             if isinstance(expires_at, datetime)
-                            else datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+                            else datetime.fromisoformat(str(expires_at))
                         )
                         if expiry.tzinfo is None:
                             expiry = expiry.replace(tzinfo=UTC)
@@ -174,19 +159,16 @@ def resolve_preferences(
                             continue
                     except ValueError:
                         continue
-
                 try:
                     weight = float(weights_source.get(key, 1.0))
                 except (TypeError, ValueError):
                     continue
                 if not 0.0 < weight <= 1.0:
                     continue
-
                 values[key] = value
                 weights[key] = weight
                 applied.add(key)
                 applied.add("additional_preferences")
-
     # 2. Current trip typed instructions always override saved user preferences.
     for key, value in trip_dict.items():
         if (key in relevant or "additional_preferences" in relevant) and value not in (
@@ -198,7 +180,6 @@ def resolve_preferences(
             values[key] = value
             weights[key] = 1.0
             applied.add(key)
-
     # 3. Tenant policy is an unyielding hard-constraint layer. Apply it last to override conflicts.
     tenant_constraints: set[str] = set()
     for key, value in policy_dict.items():
@@ -207,9 +188,7 @@ def resolve_preferences(
             weights[key] = 1.0
             applied.add(key)
             tenant_constraints.add(key)
-
     ignored.difference_update(applied)
-
     return PreferenceContext(
         values=values,
         applied=tuple(sorted(applied)),

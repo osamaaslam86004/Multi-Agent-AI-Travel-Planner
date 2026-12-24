@@ -161,7 +161,7 @@ class SynthesisEngine:
                         return value
                     if isinstance(value, str) and value.strip():
                         try:
-                            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+                            return datetime.fromisoformat(value)
                         except ValueError:
                             return None
                     return None
@@ -190,7 +190,9 @@ class SynthesisEngine:
                         ),
                         official_source=bool(
                             metadata.get("official_source", False)
-                            or str(evidence_ref.authority or "").casefold().startswith("official")
+                            or str(metadata.get("authority") or metadata.get("source") or "")
+                            .casefold()
+                            .startswith("official")
                         ),
                         quality_score=float(metadata["quality_score"])
                         if metadata.get("quality_score") is not None
