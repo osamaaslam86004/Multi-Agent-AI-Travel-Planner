@@ -57,22 +57,46 @@ class AgentRegistry:
 DEFAULT_AGENT_REGISTRY = AgentRegistry(
     (
         AgentCapability(
-            "travelbrain.flight", "1", ("flight",), ("origin", "destination", "dates"), priority=20
+            "travelbrain.flight",
+            "1",
+            ("flight",),
+            ("origin", "destination", "dates"),
+            priority=20,
         ),
         AgentCapability(
-            "travelbrain.hotel", "1", ("hotel",), ("destination", "dates"), priority=30
+            "travelbrain.hotel",
+            "1",
+            ("hotel",),
+            ("destination", "dates"),
+            priority=30,
         ),
         AgentCapability(
-            "travelbrain.weather", "1", ("weather",), ("destination", "dates"), priority=40
+            "travelbrain.weather",
+            "1",
+            ("weather",),
+            ("destination", "dates"),
+            priority=40,
         ),
         AgentCapability(
-            "travelbrain.destination", "1", ("destination",), ("destination",), priority=50
+            "travelbrain.destination",
+            "1",
+            ("destination",),
+            ("destination",),
+            priority=50,
         ),
         AgentCapability(
-            "travelbrain.activities", "1", ("activities",), ("destination",), priority=60
+            "travelbrain.activities",
+            "1",
+            ("activities",),
+            ("destination",),
+            priority=60,
         ),
         AgentCapability(
-            "travelbrain.transport", "1", ("transport",), ("destination",), priority=70
+            "travelbrain.transport",
+            "1",
+            ("transport",),
+            ("destination",),
+            priority=70,
         ),
         AgentCapability(
             "travelbrain.requirements",

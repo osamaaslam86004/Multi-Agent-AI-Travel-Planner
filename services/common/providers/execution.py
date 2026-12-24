@@ -1,5 +1,5 @@
 """
-Centralized Provider Execution Engine, Resilience Orchestrator, Deadline Budgeting, and Error Classification (Step 4).
+Centralized Provider Execution Engine, Resilience Orchestrator, Deadline Budgeting, and Error Classification (Step 4 & Step 3 Boundary Enforcements).
 """
 
 import asyncio
@@ -140,9 +140,9 @@ class ProviderExecutionReport(BaseModel):
 
 class ProviderExecutionEngine:
     """
-    Centralized Provider Execution Engine (Step 4).
+    Centralized Provider Execution Engine (Step 4 & Step 3 Boundary Enforcements).
     Orchestrates deadline budgeting, circuit breakers, error classification, retry backoff,
-    and deterministic failover across provider adapters.
+    and deterministic failover across provider adapters while enforcing per-agent capability ceilings.
     """
 
     def __init__(
@@ -179,17 +179,37 @@ class ProviderExecutionEngine:
     ) -> ProviderResult:
         """
         Executes domain request with deterministic provider selection, deadline budgeting,
-        circuit breaker protection, transient retry, and multi-tier failover (Step 4).
+        per-agent boundary ceiling enforcement, circuit breaker protection, transient retry,
+        and multi-tier failover (Step 4 & Step 3).
         """
         ctx = context or ProviderContext(tenant_id=kwargs.get("tenant_id", "default"))
         cfg = deadline_config or ProviderDeadlineConfig()
+
+        # Enforce per-agent capability ceilings from AgentRegistry
+        agent_id = kwargs.get("agent_id") or f"travelbrain.{domain}"
+        from services.common.agents.registry import DEFAULT_AGENT_REGISTRY
+
+        try:
+            agent_cap = DEFAULT_AGENT_REGISTRY.get(agent_id)
+            agent_deadline_cap = float(agent_cap.timeout_seconds)
+            agent_max_attempts_cap = agent_cap.max_attempts
+        except KeyError:
+            agent_deadline_cap = cfg.agent_deadline_seconds
+            agent_max_attempts_cap = None
+
         agent_deadline = (
-            ctx.deadline_seconds if ctx.deadline_seconds > 0 else cfg.agent_deadline_seconds
+            min(ctx.deadline_seconds, agent_deadline_cap)
+            if ctx.deadline_seconds > 0
+            else min(cfg.agent_deadline_seconds, agent_deadline_cap)
         )
+        max_retries = kwargs.get("max_retries", max_retries_per_provider)
+        if agent_max_attempts_cap is not None:
+            max_retries = min(max_retries, max(0, agent_max_attempts_cap - 1))
+
         start_time = time.perf_counter()
         attempted_providers: set[str] = set()
         attempts_history: list[ProviderAttemptRecord] = []
-        max_retries = kwargs.get("max_retries", max_retries_per_provider)
+
         while True:
             elapsed = time.perf_counter() - start_time
             remaining_deadline = agent_deadline - elapsed
@@ -200,6 +220,7 @@ class ProviderExecutionEngine:
                     domain,
                 )
                 break
+
             (
                 eligible,
                 diagnostics,
@@ -211,6 +232,7 @@ class ProviderExecutionEngine:
                 region=region,
                 attempted_providers=attempted_providers,
             )
+
             if not eligible:
                 logger.info(
                     "No remaining eligible adapters for domain '%s' (attempted: %s)",
@@ -218,12 +240,15 @@ class ProviderExecutionEngine:
                     attempted_providers,
                 )
                 break
+
             target_adapter = eligible[0]
             pid = target_adapter.provider_id
             attempted_providers.add(pid)
             breaker = self.get_circuit_breaker(pid)
+
             retry_count = 0
             adapter_timeout = min(cfg.overall_timeout_seconds, remaining_deadline)
+
             while retry_count <= max_retries:
                 attempt_num = len(attempts_history) + 1
                 call_start = time.perf_counter()
@@ -233,6 +258,7 @@ class ProviderExecutionEngine:
                     operation=operation,
                     attempt_number=attempt_num,
                 )
+
                 try:
                     curr_elapsed = time.perf_counter() - start_time
                     curr_remaining = agent_deadline - curr_elapsed
@@ -243,6 +269,7 @@ class ProviderExecutionEngine:
                             domain=domain,
                             timeout_seconds=curr_remaining,
                         )
+
                     call_deadline = min(adapter_timeout, curr_remaining)
 
                     async def _raw_call(
@@ -265,10 +292,12 @@ class ProviderExecutionEngine:
                         provider_span.set_attribute("ai.provider.operation", operation)
                         provider_span.set_attribute("ai.provider.attempt", attempt_num)
                         res: ProviderResult = await breaker.call(_raw_call)
+
                     call_latency = (time.perf_counter() - call_start) * 1000.0
                     attempt_rec.latency_ms = round(call_latency, 2)
                     attempt_rec.success = True
                     attempts_history.append(attempt_rec)
+
                     total_latency = (time.perf_counter() - start_time) * 1000.0
                     report = ProviderExecutionReport(
                         domain=domain,
@@ -280,6 +309,7 @@ class ProviderExecutionEngine:
                         attempts=attempts_history,
                         diagnostics=diagnostics,
                     )
+
                     res.latency_ms = round(call_latency, 2)
                     res.adapter_version = target_adapter.adapter_version
                     res.retry_count = max(0, len(attempts_history) - 1)
@@ -290,6 +320,7 @@ class ProviderExecutionEngine:
                         res.structured_data = {}
                     res.structured_data["execution_report"] = report.model_dump()
                     return res
+
                 except asyncio.CancelledError:
                     logger.info("Provider execution cancelled for '%s'", pid)
                     raise
@@ -301,6 +332,7 @@ class ProviderExecutionEngine:
                     attempt_rec.error_classification = classification
                     attempt_rec.error_message = _safe_provider_error(exc)
                     attempts_history.append(attempt_rec)
+
                     logger.warning(
                         "Provider '%s' attempt %d failed (%s, transient=%s): %s",
                         pid,
@@ -309,6 +341,7 @@ class ProviderExecutionEngine:
                         is_transient,
                         _safe_provider_error(exc),
                     )
+
                     if is_transient and retry_count < max_retries:
                         retry_count += 1
                         delay = (
@@ -319,6 +352,7 @@ class ProviderExecutionEngine:
                             await asyncio.sleep(delay)
                             continue
                     break
+
         total_latency = (time.perf_counter() - start_time) * 1000.0
         final_diagnostics = (
             diagnostics
@@ -335,6 +369,7 @@ class ProviderExecutionEngine:
             attempts=attempts_history,
             diagnostics=final_diagnostics,
         )
+
         if fallback_func:
             remaining_deadline = agent_deadline - (time.perf_counter() - start_time)
             if remaining_deadline > 0.05:
@@ -370,6 +405,7 @@ class ProviderExecutionEngine:
                         domain,
                         type(fb_exc).__name__,
                     )
+
         raise ProviderExecutionError(
             message=f"All provider adapters and fallbacks exhausted for domain '{domain}'",
             domain=domain,

@@ -76,7 +76,6 @@ class AgentPlanner:
                 )
                 continue
             selected.add(capability.agent_id)
-
         # Synthesis is a required final stage, but optional evidence agents may be omitted.
         synthesis = next(
             (capability for capability in self.registry.all() if "synthesis" in capability.domains),
@@ -88,7 +87,6 @@ class AgentPlanner:
             if allowed is not None and synthesis.agent_id not in allowed:
                 skip_or_fail(synthesis.agent_id, "disabled_by_tenant_policy", mandatory=True)
             selected.add(synthesis.agent_id)
-
         # Resolve dependencies before applying budgets. Mandatory dependencies fail closed;
         # optional dependencies can be skipped, with the reason retained in the plan.
         changed = True
@@ -124,7 +122,6 @@ class AgentPlanner:
                         continue
                     selected.add(dependency)
                     changed = True
-
         ordered = tuple(agent for agent in self.registry.execution_order() if agent in selected)
         if available_cost_budget is not None:
             remaining = max(0.0, available_cost_budget)
@@ -139,7 +136,6 @@ class AgentPlanner:
                     skipped.append({"agent_id": agent, "reason": "cost_budget_exhausted"})
             selected = set(budget_selected)
             ordered = tuple(budget_selected)
-
         capabilities = [
             {
                 "agent_id": cap.agent_id,

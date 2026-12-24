@@ -26,7 +26,10 @@ async def db_reserve_ai_budget(
     tenant = reservation["tenant_id"]
     key = reservation["idempotency_key"]
     amount = max(0.0, float(reservation["reserved_usd"]))
-    pool = await init_db_pool()
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
     if pool is not None:
         async with get_tenant_conn(tenant, service_name="synthesis_service") as conn:
             if conn:
@@ -113,7 +116,10 @@ async def db_reserve_ai_budget(
 
 
 async def db_settle_ai_budget(tenant_id: str, idempotency_key: str, actual_usd: float) -> None:
-    pool = await init_db_pool()
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, service_name="synthesis_service") as conn:
             if conn:
@@ -140,7 +146,10 @@ async def db_get_ai_budget_remaining(
     tenant_limit: float,
     user_limit: float,
 ) -> dict[str, float]:
-    pool = await init_db_pool()
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, service_name="synthesis_service") as conn:
             if conn:
@@ -180,7 +189,10 @@ async def db_get_ai_budget_remaining(
 
 
 async def db_get_ai_cost_report(tenant_id: str, *, since_hours: int = 24) -> dict[str, Any]:
-    pool = await init_db_pool()
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, replica=True) as conn:
             if conn:
@@ -270,7 +282,10 @@ async def db_record_ai_generation(generation: dict[str, Any]) -> str:
     generation.pop("structured_output", None)
     generation_id = generation.get("generation_id") or f"gen_{uuid.uuid4().hex[:16]}"
     idempotency_key = generation["idempotency_key"]
-    pool = await init_db_pool()
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, service_name="synthesis_service") as conn:
             if conn:
