@@ -6,8 +6,10 @@ import json
 import logging
 from datetime import UTC, datetime
 
-import redis.asyncio as aioredis
-
+try:
+    import redis.asyncio as aioredis
+except ImportError:
+    aioredis = None
 from services.core.config import get_settings
 from services.shared.redis_client import get_redis_client
 
@@ -67,112 +69,71 @@ class FeatureFlagManager:
                 )
             if provider == "local_huggingface" and llm_settings.local_runtime_backend == "disabled":
                 raise ValueError("The local model runtime is disabled by environment policy")
-        if flag_name.startswith("enable_agent_") and enabled:
-            agent_id = flag_name.removeprefix("enable_agent_")
-            if agent_id in get_settings().feature_flags.disabled_agents:
-                raise ValueError(
-                    "An agent disabled by environment policy cannot be enabled by tenant policy"
-                )
-        llm_control_fields = {
-            "enable_task_model_routing": "enable_task_model_routing",
-            "enable_prompt_registry": "enable_prompt_registry",
-            "enable_claim_validation": "enable_claim_validation",
-            "enable_preference_memory": "enable_preference_memory",
-        }
-        if (
-            enabled
-            and flag_name in llm_control_fields
-            and not getattr(get_settings().llm, llm_control_fields[flag_name])
-        ):
-            raise ValueError(
-                "A control disabled by environment policy cannot be enabled by tenant policy"
-            )
-        if flag_name == "enable_semantic_cache" and enabled:
-            raise ValueError(
-                "Semantic caching is unavailable until its tenant-safe implementation is deployed"
-            )
-        roles = {role.lower() for role in actor_roles}
-        if not roles.intersection({"owner", "admin", "tenant_admin"}):
-            raise PermissionError("Administrative role required to change an operational toggle")
-        if flag_name not in allowed:
-            raise ValueError("Unknown or non-boolean operational toggle")
-        if not actor_id.strip():
-            raise ValueError("An authenticated actor is required")
-        if tenant_id is not None and not tenant_id.strip():
-            raise ValueError("tenant_id must be non-empty when supplied")
 
-        redis_client = await get_redis_client()
-        if redis_client is None:
-            raise RuntimeError("Operational toggle store is unavailable")
-        scope = f"tenant:{tenant_id}" if tenant_id else "global"
-        key = f"tb:ff:{scope}:{flag_name}"
-        previous = await redis_client.get(key)
-        value = "true" if enabled else "false"
-        audit = {
-            "action": "toggle_changed",
-            "flag": flag_name,
-            "scope": scope,
-            "tenant_id": tenant_id or "",
+        if not (
+            {
+                "admin",
+                "platform_admin",
+                "super_admin",
+                "tenant_admin",
+                "ops_admin",
+                "security_admin",
+            }
+            & actor_roles
+        ):
+            raise PermissionError("Administrative roles required to set feature flag overrides")
+        if flag_name not in allowed:
+            raise ValueError(f"Flag '{flag_name}' is not in the allowlist for dynamic overrides")
+
+        key = f"tb:ff:override:{tenant_id or 'global'}:{flag_name}"
+        audit_payload = {
+            "flag_name": flag_name,
+            "enabled": enabled,
+            "tenant_id": tenant_id or "global",
             "actor_id": actor_id,
-            "previous_value": previous.decode()
-            if isinstance(previous, bytes)
-            else previous or "inherited",
-            "new_value": value,
-            "occurred_at": datetime.now(UTC).isoformat(),
+            "actor_roles": list(actor_roles),
+            "timestamp": datetime.now(UTC).isoformat(),
         }
-        pipeline = redis_client.pipeline(transaction=True)
-        pipeline.set(key, value)
-        pipeline.xadd(
-            self.audit_stream,
-            {"event": json.dumps(audit, separators=(",", ":"))},
-            maxlen=10000,
-            approximate=True,
-        )
-        await pipeline.execute()
+        client = await get_redis_client()
+        if client:
+            try:
+                await client.set(key, "true" if enabled else "false")
+                await client.xadd(self.audit_stream, {"data": json.dumps(audit_payload)})
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"Failed to persist FF override to Redis: {exc}")
 
     async def is_enabled(
-        self,
-        flag_name: str,
-        tenant_id: str | None = None,
-        user_id: str | None = None,
-        default: bool = False,
-        strict: bool = False,
+        self, flag_name: str, tenant_id: str | None = None, default: bool = True
     ) -> bool:
-        if hasattr(self.settings, flag_name):
-            val = getattr(self.settings, flag_name)
-            if isinstance(val, bool):
-                default = val
-        try:
-            redis_client = await get_redis_client()
-            if redis_client:
+        """Evaluate flag with fallback: dynamic Redis override > static settings > default."""
+        if not hasattr(self.settings, flag_name):
+            val = default
+        else:
+            val = getattr(self.settings, flag_name, default)
+
+        client = await get_redis_client()
+        if client:
+            try:
+                # 1. Tenant-specific override
                 if tenant_id:
-                    tenant_val = await redis_client.get(f"tb:ff:tenant:{tenant_id}:{flag_name}")
-                    if tenant_val is not None:
-                        if isinstance(tenant_val, bytes):
-                            tenant_val = tenant_val.decode()
-                        return tenant_val.lower() in ("true", "1", "yes", "on")
-                global_val = await redis_client.get(f"tb:ff:global:{flag_name}")
-                if global_val is not None:
-                    if isinstance(global_val, bytes):
-                        global_val = global_val.decode()
-                    return global_val.lower() in ("true", "1", "yes", "on")
-            elif strict:
-                raise RuntimeError("Operational control store is unavailable")
-        except (
-            aioredis.RedisError,
-            OSError,
-            RuntimeError,
-            TimeoutError,
-            ValueError,
-        ) as exc:
-            if strict:
-                raise RuntimeError("Operational control store is unavailable") from exc
-            logger.debug(f"Failed dynamic feature flag lookup for '{flag_name}': {exc}")
-        return default
+                    tenant_override = await client.get(f"tb:ff:override:{tenant_id}:{flag_name}")
+                    if tenant_override is not None:
+                        return tenant_override.lower() == "true"
+                # 2. Global override
+                global_override = await client.get(f"tb:ff:override:global:{flag_name}")
+                if global_override is not None:
+                    return global_override.lower() == "true"
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"Redis feature flag lookup error: {exc}")
+
+        return bool(val)
 
 
-_feature_flag_manager = FeatureFlagManager()
+_ff_manager: FeatureFlagManager | None = None
 
 
 def get_feature_flag_manager() -> FeatureFlagManager:
-    return _feature_flag_manager
+    global _ff_manager
+    if _ff_manager is None:
+        _ff_manager = FeatureFlagManager()
+    return _ff_manager

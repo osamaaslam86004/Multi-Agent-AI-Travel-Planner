@@ -1,7 +1,7 @@
 """
 Standardized Provider Platform Foundation Package (Step 1 - Step 8).
 Exports registry, base adapter, contracts, policy, selection engine, execution engine,
-credentials, health, rate limits, quotas, quality, cost, usage, cache, and provenance.
+credentials, health, rate limits, quotas, quality, cost, usage, reporting, cache, and provenance.
 """
 
 from services.common.provider_models import (
@@ -95,10 +95,16 @@ from services.common.providers.quota import (
 )
 
 QuotaReservation = QuotaReservationResult
+
 from services.common.providers.registry import (
     FakeProviderAdapter,
     ProviderRegistry,
     global_provider_registry,
+)
+from services.common.providers.reporting import (
+    ConsolidatedSpendReport,
+    DimensionSpendSummary,
+    SpendBreakdownItem,
 )
 from services.common.providers.selection import (
     ExcludedReasonCode,
@@ -121,9 +127,11 @@ __all__ = [
     "CacheKeyManager",
     "CapabilityMetadata",
     "CapabilityStatus",
+    "ConsolidatedSpendReport",
     "CostCatalog",
     "CredentialStatus",
     "CredentialValidationResult",
+    "DimensionSpendSummary",
     "DomainTTL",
     "ErrorClassification",
     "ExcludedReasonCode",
@@ -170,6 +178,7 @@ __all__ = [
     "SelectionEngine",
     "SelectionResult",
     "SelectionStrategy",
+    "SpendBreakdownItem",
     "TenantProviderPolicy",
     "WeatherForecast",
     "WeatherSearchRequest",

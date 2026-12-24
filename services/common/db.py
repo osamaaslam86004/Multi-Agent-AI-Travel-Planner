@@ -17,6 +17,8 @@ from .db_repositories import connections as _connections
 from .db_repositories.ai_telemetry import (
     db_get_ai_budget_remaining,
     db_get_ai_cost_report,
+    db_get_consolidated_cost_report,
+    db_get_consolidated_spend_report,
     db_record_ai_generation,
     db_reserve_ai_budget,
     db_settle_ai_budget,
@@ -251,6 +253,8 @@ __all__ = [
     "db_get_ai_cost_report",
     "db_get_budget_entries",
     "db_get_cancellation_token",
+    "db_get_consolidated_cost_report",
+    "db_get_consolidated_spend_report",
     "db_get_federated_identity",
     "db_get_idp_config",
     "db_get_invitation",

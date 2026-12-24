@@ -275,10 +275,440 @@ async def db_get_ai_cost_report(tenant_id: str, *, since_hours: int = 24) -> dic
     }
 
 
+async def db_get_consolidated_spend_report(
+    tenant_id: str,
+    *,
+    trip_id: str | None = None,
+    attempt_id: str | None = None,
+    correlation_id: str | None = None,
+    since_hours: int = 24,
+    replica: bool = True,
+) -> dict[str, Any]:
+    """Consolidate LLM and external-provider spend into a single reporting surface."""
+    from services.common.providers.reporting import (
+        ConsolidatedSpendReport,
+        DimensionSpendSummary,
+        SpendBreakdownItem,
+    )
+
+    llm_items: list[dict[str, Any]] = []
+    ext_items: list[dict[str, Any]] = []
+
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
+
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, replica=replica) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        """SELECT provider, COALESCE(model, 'unknown'),
+                                  COALESCE(agent_name, 'synthesis'), COALESCE(task_name, 'trip_plan_synthesis'),
+                                  trip_id, attempt_id, correlation_id,
+                                  COUNT(*), COALESCE(SUM(total_tokens), 0),
+                                  COALESCE(SUM(cost_estimate), 0)
+                           FROM llm_usage
+                           WHERE tenant_id = %s
+                             AND created_at >= NOW() - (%s * INTERVAL '1 hour')
+                             AND (%s::varchar IS NULL OR trip_id = %s)
+                             AND (%s::varchar IS NULL OR attempt_id = %s)
+                             AND (%s::varchar IS NULL OR correlation_id = %s)
+                           GROUP BY provider, model, agent_name, task_name, trip_id, attempt_id, correlation_id;""",
+                        (
+                            tenant_id,
+                            max(1, min(8760, since_hours)),
+                            trip_id,
+                            trip_id,
+                            attempt_id,
+                            attempt_id,
+                            correlation_id,
+                            correlation_id,
+                        ),
+                    )
+                    for r in await cur.fetchall():
+                        llm_items.append(
+                            {
+                                "provider": r[0] or "unknown",
+                                "model": r[1] or "unknown",
+                                "agent": r[2] or "synthesis",
+                                "task": r[3] or "trip_plan_synthesis",
+                                "trip_id": r[4],
+                                "attempt_id": r[5],
+                                "correlation_id": r[6],
+                                "calls": int(r[7]),
+                                "tokens": int(r[8]),
+                                "estimated_cost": float(r[9]),
+                                "actual_cost": float(r[9]),
+                            }
+                        )
+
+                    await cur.execute(
+                        """SELECT provider_id, COALESCE(provider_name, provider_id),
+                                  domain, operation,
+                                  trip_id, attempt_id, correlation_id,
+                                  currency,
+                                  COUNT(*),
+                                  COALESCE(SUM(CAST(estimated_cost AS numeric)), 0),
+                                  COALESCE(SUM(CAST(actual_cost AS numeric)), 0)
+                           FROM provider_usage
+                           WHERE tenant_id = %s
+                             AND fetched_at >= NOW() - (%s * INTERVAL '1 hour')
+                             AND (%s::varchar IS NULL OR trip_id = %s)
+                             AND (%s::varchar IS NULL OR attempt_id = %s)
+                             AND (%s::varchar IS NULL OR correlation_id = %s)
+                           GROUP BY provider_id, provider_name, domain, operation, trip_id, attempt_id, correlation_id, currency;""",
+                        (
+                            tenant_id,
+                            max(1, min(8760, since_hours)),
+                            trip_id,
+                            trip_id,
+                            attempt_id,
+                            attempt_id,
+                            correlation_id,
+                            correlation_id,
+                        ),
+                    )
+                    for r in await cur.fetchall():
+                        ext_items.append(
+                            {
+                                "provider_id": r[0] or "unknown",
+                                "provider_name": r[1] or r[0] or "unknown",
+                                "domain": r[2] or "unknown",
+                                "operation": r[3] or "search",
+                                "trip_id": r[4],
+                                "attempt_id": r[5],
+                                "correlation_id": r[6],
+                                "currency": r[7] or "USD",
+                                "calls": int(r[8]),
+                                "estimated_cost": float(r[9]),
+                                "actual_cost": float(r[10]) if r[10] is not None else float(r[9]),
+                            }
+                        )
+    else:
+        for row in _in_memory_db.get("llm_usage", []):
+            if row.get("tenant_id") != tenant_id:
+                continue
+            if trip_id and row.get("trip_id") != trip_id:
+                continue
+            if attempt_id and str(row.get("attempt_id")) != str(attempt_id):
+                continue
+            if correlation_id and row.get("correlation_id") != correlation_id:
+                continue
+            llm_items.append(
+                {
+                    "provider": row.get("provider") or "unknown",
+                    "model": row.get("model") or "unknown",
+                    "agent": row.get("agent_name") or "synthesis",
+                    "task": row.get("task_name") or "trip_plan_synthesis",
+                    "trip_id": row.get("trip_id"),
+                    "attempt_id": row.get("attempt_id"),
+                    "correlation_id": row.get("correlation_id"),
+                    "calls": 1,
+                    "tokens": int(row.get("total_tokens", 0)),
+                    "estimated_cost": float(row.get("cost_estimate", 0.0) or 0.0),
+                    "actual_cost": float(row.get("cost_estimate", 0.0) or 0.0),
+                }
+            )
+
+        for row in _in_memory_db.get("provider_usage", []):
+            if row.get("tenant_id") != tenant_id:
+                continue
+            if trip_id and row.get("trip_id") != trip_id:
+                continue
+            if attempt_id and str(row.get("attempt_id")) != str(attempt_id):
+                continue
+            if correlation_id and row.get("correlation_id") != correlation_id:
+                continue
+            est = float(row.get("estimated_cost", 0.0) or 0.0)
+            act = float(row.get("actual_cost", 0.0) or est)
+            ext_items.append(
+                {
+                    "provider_id": row.get("provider_id") or "unknown",
+                    "provider_name": row.get("provider_name")
+                    or row.get("provider_id")
+                    or "unknown",
+                    "domain": row.get("domain") or "unknown",
+                    "operation": row.get("operation") or "search",
+                    "trip_id": row.get("trip_id"),
+                    "attempt_id": row.get("attempt_id"),
+                    "correlation_id": row.get("correlation_id"),
+                    "currency": row.get("currency") or "USD",
+                    "calls": 1,
+                    "estimated_cost": est,
+                    "actual_cost": act,
+                }
+            )
+
+    details: list[SpendBreakdownItem] = []
+    workflow_summary: dict[str, dict[str, Any]] = {}
+    agent_summary: dict[str, dict[str, Any]] = {}
+    task_summary: dict[str, dict[str, Any]] = {}
+    provider_summary: dict[str, dict[str, Any]] = {}
+
+    total_llm_calls = 0
+    total_tokens = 0
+    llm_estimated_cost = 0.0
+    llm_actual_cost = 0.0
+
+    for item in llm_items:
+        c = item["calls"]
+        t = item["tokens"]
+        est = item["estimated_cost"]
+        act = item["actual_cost"]
+
+        total_llm_calls += c
+        total_tokens += t
+        llm_estimated_cost += est
+        llm_actual_cost += act
+
+        details.append(
+            SpendBreakdownItem(
+                category="llm",
+                provider_id=item["provider"],
+                provider_name=item["provider"],
+                agent_or_domain=item["agent"],
+                task_or_operation=item["task"],
+                trip_id=item["trip_id"],
+                attempt_id=str(item["attempt_id"]) if item["attempt_id"] is not None else None,
+                correlation_id=item["correlation_id"],
+                calls=c,
+                tokens=t,
+                estimated_cost_usd=round(est, 6),
+                actual_billed_cost_usd=round(act, 6),
+                currency="USD",
+                has_actual_billed_amount=True,
+            )
+        )
+
+        wf_key = f"{item['trip_id'] or 'unknown'}:{item['attempt_id'] or '1'}"
+        wf = workflow_summary.setdefault(
+            wf_key,
+            {
+                "key": wf_key,
+                "calls": 0,
+                "tokens": 0,
+                "llm_est": 0.0,
+                "llm_act": 0.0,
+                "ext_est": 0.0,
+                "ext_act": 0.0,
+            },
+        )
+        wf["calls"] += c
+        wf["tokens"] += t
+        wf["llm_est"] += est
+        wf["llm_act"] += act
+
+        ag_key = item["agent"]
+        ag = agent_summary.setdefault(
+            ag_key,
+            {
+                "key": ag_key,
+                "calls": 0,
+                "tokens": 0,
+                "llm_est": 0.0,
+                "llm_act": 0.0,
+                "ext_est": 0.0,
+                "ext_act": 0.0,
+            },
+        )
+        ag["calls"] += c
+        ag["tokens"] += t
+        ag["llm_est"] += est
+        ag["llm_act"] += act
+
+        tk_key = item["task"]
+        tk = task_summary.setdefault(
+            tk_key,
+            {
+                "key": tk_key,
+                "calls": 0,
+                "tokens": 0,
+                "llm_est": 0.0,
+                "llm_act": 0.0,
+                "ext_est": 0.0,
+                "ext_act": 0.0,
+            },
+        )
+        tk["calls"] += c
+        tk["tokens"] += t
+        tk["llm_est"] += est
+        tk["llm_act"] += act
+
+        pr_key = item["provider"]
+        pr = provider_summary.setdefault(
+            pr_key,
+            {
+                "key": pr_key,
+                "calls": 0,
+                "tokens": 0,
+                "llm_est": 0.0,
+                "llm_act": 0.0,
+                "ext_est": 0.0,
+                "ext_act": 0.0,
+            },
+        )
+        pr["calls"] += c
+        pr["tokens"] += t
+        pr["llm_est"] += est
+        pr["llm_act"] += act
+
+    total_ext_calls = 0
+    ext_estimated_cost = 0.0
+    ext_actual_cost = 0.0
+
+    for item in ext_items:
+        c = item["calls"]
+        est = item["estimated_cost"]
+        act = item["actual_cost"]
+
+        total_ext_calls += c
+        ext_estimated_cost += est
+        ext_actual_cost += act
+
+        details.append(
+            SpendBreakdownItem(
+                category="external_provider",
+                provider_id=item["provider_id"],
+                provider_name=item["provider_name"],
+                agent_or_domain=item["domain"],
+                task_or_operation=item["operation"],
+                trip_id=item["trip_id"],
+                attempt_id=str(item["attempt_id"]) if item["attempt_id"] is not None else None,
+                correlation_id=item["correlation_id"],
+                calls=c,
+                tokens=0,
+                estimated_cost_usd=round(est, 6),
+                actual_billed_cost_usd=round(act, 6),
+                currency=item["currency"],
+                has_actual_billed_amount=True,
+            )
+        )
+
+        wf_key = f"{item['trip_id'] or 'unknown'}:{item['attempt_id'] or '1'}"
+        wf = workflow_summary.setdefault(
+            wf_key,
+            {
+                "key": wf_key,
+                "calls": 0,
+                "tokens": 0,
+                "llm_est": 0.0,
+                "llm_act": 0.0,
+                "ext_est": 0.0,
+                "ext_act": 0.0,
+            },
+        )
+        wf["calls"] += c
+        wf["ext_est"] += est
+        wf["ext_act"] += act
+
+        ag_key = item["domain"]
+        ag = agent_summary.setdefault(
+            ag_key,
+            {
+                "key": ag_key,
+                "calls": 0,
+                "tokens": 0,
+                "llm_est": 0.0,
+                "llm_act": 0.0,
+                "ext_est": 0.0,
+                "ext_act": 0.0,
+            },
+        )
+        ag["calls"] += c
+        ag["ext_est"] += est
+        ag["ext_act"] += act
+
+        tk_key = item["operation"]
+        tk = task_summary.setdefault(
+            tk_key,
+            {
+                "key": tk_key,
+                "calls": 0,
+                "tokens": 0,
+                "llm_est": 0.0,
+                "llm_act": 0.0,
+                "ext_est": 0.0,
+                "ext_act": 0.0,
+            },
+        )
+        tk["calls"] += c
+        tk["ext_est"] += est
+        tk["ext_act"] += act
+
+        pr_key = item["provider_id"]
+        pr = provider_summary.setdefault(
+            pr_key,
+            {
+                "key": pr_key,
+                "calls": 0,
+                "tokens": 0,
+                "llm_est": 0.0,
+                "llm_act": 0.0,
+                "ext_est": 0.0,
+                "ext_act": 0.0,
+            },
+        )
+        pr["calls"] += c
+        pr["ext_est"] += est
+        pr["ext_act"] += act
+
+    def make_dim_summaries(
+        dim_name: str, src: dict[str, dict[str, Any]]
+    ) -> list[DimensionSpendSummary]:
+        res = []
+        for v in src.values():
+            tot_est = v["llm_est"] + v["ext_est"]
+            tot_act = v["llm_act"] + v["ext_act"]
+            res.append(
+                DimensionSpendSummary(
+                    dimension_name=dim_name,
+                    key=v["key"],
+                    calls=v["calls"],
+                    tokens=v["tokens"],
+                    llm_estimated_cost_usd=round(v["llm_est"], 6),
+                    llm_actual_cost_usd=round(v["llm_act"], 6),
+                    external_estimated_cost_usd=round(v["ext_est"], 6),
+                    external_actual_cost_usd=round(v["ext_act"], 6),
+                    total_estimated_cost_usd=round(tot_est, 6),
+                    total_actual_cost_usd=round(tot_act, 6),
+                )
+            )
+        return sorted(res, key=lambda x: x.total_actual_cost_usd, reverse=True)
+
+    report = ConsolidatedSpendReport(
+        tenant_id=tenant_id,
+        since_hours=since_hours,
+        trip_id=trip_id,
+        attempt_id=attempt_id,
+        correlation_id=correlation_id,
+        total_calls=total_llm_calls + total_ext_calls,
+        total_llm_calls=total_llm_calls,
+        total_external_calls=total_ext_calls,
+        total_tokens=total_tokens,
+        total_estimated_cost_usd=round(llm_estimated_cost + ext_estimated_cost, 6),
+        total_actual_billed_cost_usd=round(llm_actual_cost + ext_actual_cost, 6),
+        llm_estimated_cost_usd=round(llm_estimated_cost, 6),
+        llm_actual_cost_usd=round(llm_actual_cost, 6),
+        external_estimated_cost_usd=round(ext_estimated_cost, 6),
+        external_actual_cost_usd=round(ext_actual_cost, 6),
+        workflow_breakdown=make_dim_summaries("workflow", workflow_summary),
+        agent_breakdown=make_dim_summaries("agent", agent_summary),
+        task_breakdown=make_dim_summaries("task", task_summary),
+        provider_breakdown=make_dim_summaries("provider", provider_summary),
+        details=details,
+    )
+
+    return report.model_dump(mode="json")
+
+
+db_get_consolidated_cost_report = db_get_consolidated_spend_report
+
+
 async def db_record_ai_generation(generation: dict[str, Any]) -> str:
     """Persist one AI generation execution with workflow and task attribution."""
     tenant_id = generation["tenant_id"]
-    # Generation ledgers retain hashes and attribution, never raw prompts or model outputs.
     generation.pop("structured_output", None)
     generation_id = generation.get("generation_id") or f"gen_{uuid.uuid4().hex[:16]}"
     idempotency_key = generation["idempotency_key"]

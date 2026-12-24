@@ -20,7 +20,10 @@ async def db_record_provider_provenance(prov_dict: dict[str, Any]) -> str:
     trip_id = prov_dict["trip_id"]
     tenant_id = prov_dict.get("tenant_id", "default")
     idempotency_key = prov_dict.get("idempotency_key")
-    pool = await init_db_pool()
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
@@ -74,7 +77,10 @@ async def db_record_provider_usage(usage: dict[str, Any]) -> str:
     """Persist provider API usage with stable tenant-scoped idempotency."""
     tenant_id = usage["tenant_id"]
     usage_id = usage.get("usage_id") or f"pusg_{uuid.uuid4().hex[:14]}"
-    pool = await init_db_pool()
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
@@ -133,7 +139,10 @@ async def db_record_provider_quality_observation(observation: dict[str, Any]) ->
     """Persist explainable provider quality components, not only an in-memory aggregate."""
     tenant_id = observation["tenant_id"]
     observation_id = observation.get("observation_id") or f"pq_{uuid.uuid4().hex[:14]}"
-    pool = await init_db_pool()
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
@@ -178,7 +187,10 @@ async def db_record_provider_quality_observation(observation: dict[str, Any]) ->
 async def db_list_trip_provenance(
     trip_id: str, tenant_id: str = "default", replica: bool = True
 ) -> list[dict[str, Any]]:
-    pool = await init_db_pool()
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
     if pool is not None:
         async with get_tenant_conn(tenant_id, replica=replica) as conn:
             if conn:
@@ -213,9 +225,7 @@ async def db_list_trip_provenance(
                             "expires_at": str(r[13]) if r[13] else None,
                             "source_url": r[14],
                             "freshness_seconds": r[15],
-                            "metadata": json.loads(r[16])
-                            if isinstance(r[16], str)
-                            else (r[16] or {}),
+                            "metadata": json.loads(r[16]) if isinstance(r[16], str) else r[16],
                             "idempotency_key": r[17],
                         }
                         for r in rows

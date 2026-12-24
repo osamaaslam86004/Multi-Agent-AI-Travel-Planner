@@ -11,16 +11,18 @@ from services.common.db_repositories.connections import (
 
 logger = logging.getLogger("travelbrain.db")
 
+_COST_PER_MILLION = {
+    "groq": (0.59, 0.79),
+    "gemini": (0.15, 0.60),
+    "local_huggingface": (0.0, 0.0),
+}
 
-def calculate_cost(
-    provider_name: str, model_name: str, prompt_tokens: int, completion_tokens: int
-) -> float:
-    p_lower = provider_name.lower()
-    if "groq" in p_lower:
-        return (prompt_tokens * 0.59 / 1_000_000.0) + (completion_tokens * 0.79 / 1_000_000.0)
-    elif "gemini" in p_lower:
-        return (prompt_tokens * 0.15 / 1_000_000.0) + (completion_tokens * 0.60 / 1_000_000.0)
-    return 0.0
+
+def calculate_cost(provider: str, model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    rates = _COST_PER_MILLION.get(provider.lower(), (0.20, 0.80))
+    prompt_cost = (prompt_tokens / 1_000_000) * rates[0]
+    completion_cost = (completion_tokens / 1_000_000) * rates[1]
+    return round(prompt_cost + completion_cost, 6)
 
 
 async def record_llm_usage(
@@ -33,8 +35,8 @@ async def record_llm_usage(
     completion_tokens: int,
     total_tokens: int,
     latency_ms: float,
-    cost_estimate: float | None = None,
     *,
+    cost_estimate: float | None = None,
     trip_id: str | None = None,
     attempt_id: str | None = None,
     generation_id: str | None = None,
@@ -59,7 +61,11 @@ async def record_llm_usage(
         if cost_estimate is not None
         else calculate_cost(provider, model, prompt_tokens, completion_tokens)
     )
-    pool = await init_db_pool()
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:
+        pool = None
+
     if pool is not None:
         async with get_tenant_conn(tenant_id) as conn:
             if conn:
@@ -124,12 +130,12 @@ async def record_llm_usage(
             "agent_name": agent_name,
             "task_name": task_name,
             "prompt_id": prompt_id,
+            "prompt_version": prompt_version,
             "cache_status": cache_status,
             "cache_hit_tokens": cache_hit_tokens,
             "cache_ttl_seconds": cache_ttl_seconds,
             "cache_age_seconds": cache_age_seconds,
             "cache_scope": cache_scope,
-            "prompt_version": prompt_version,
             "idempotency_key": idempotency_key,
         }
     )
