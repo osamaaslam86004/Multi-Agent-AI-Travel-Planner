@@ -80,17 +80,13 @@ class LLMSettings(BaseDomainSettings):
         return cls.load_from_env(prefix="LLM", aliases=aliases)
 
     @model_validator(mode="after")
-    def prohibit_production_in_process_inference(self) -> "LLMSettings":
-        import os
-
-        environment = os.getenv("APP_ENV", os.getenv("ENVIRONMENT", "development")).lower()
+    def enforce_external_runtime_policy(self) -> "LLMSettings":
         if self.enable_semantic_cache:
             raise ValueError(
                 "Semantic cache is unavailable until tenant-safe cache behavior is implemented"
             )
-        if self.enable_in_process_inference and environment in {
-            "staging",
-            "production",
-        }:
-            raise ValueError("In-process inference is prohibited in staging and production")
+        if self.enable_in_process_inference:
+            raise ValueError(
+                "In-process inference is unsupported; configure an external Ollama or vLLM runtime"
+            )
         return self

@@ -19,12 +19,23 @@ class LLMRequestOptions:
     }
 
     def validate_for(self, provider: str) -> None:
+        if provider not in self.supported_by_provider:
+            raise ValueError(f"No request-option capability declaration for provider: {provider}")
+        if not 0 <= self.temperature <= 2:
+            raise ValueError("temperature must be between 0 and 2")
         if self.top_p is not None and not 0 < self.top_p <= 1:
             raise ValueError("top_p must be in (0, 1]")
         if self.max_output_tokens < 1:
             raise ValueError("max_output_tokens must be positive")
-        if provider not in self.supported_by_provider:
-            raise ValueError(f"No request-option capability declaration for provider: {provider}")
+        if self.structured and "structured" not in self.supported_by_provider[provider]:
+            raise ValueError(f"Provider {provider} does not support structured output")
+        for option, value in (
+            ("top_p", self.top_p),
+            ("temperature", self.temperature),
+            ("max_output_tokens", self.max_output_tokens),
+        ):
+            if value is not None and option not in self.supported_by_provider[provider]:
+                raise ValueError(f"Provider {provider} does not support option {option}")
 
 
 @dataclass(frozen=True)
@@ -41,6 +52,8 @@ class ModelDescriptor:
     output_cost_per_million: float = 0.0
     latency_rank: int = 100
     quality_rank: int = 100
+    allowed_data_classifications: frozenset[str] = frozenset({"public", "internal"})
+    supports_tools: bool = False
 
 
 @dataclass(frozen=True)
@@ -51,6 +64,7 @@ class TaskProfile:
     output_tokens: int = 2048
     data_classification: Literal["public", "internal", "sensitive"] = "internal"
     allow_local: bool = True
+    requires_tools: bool = False
 
 
 class ModelRegistry:
@@ -70,8 +84,10 @@ class ModelRegistry:
             and profile.task in m.tasks
             and (not profile.structured or m.structured)
             and m.context_tokens >= profile.max_input_tokens + profile.output_tokens
+            and profile.output_tokens <= m.max_output_tokens
             and (profile.allow_local or not m.local)
-            and (profile.data_classification != "sensitive" or m.local)
+            and profile.data_classification in m.allowed_data_classifications
+            and (not profile.requires_tools or m.supports_tools)
         ]
         rank = {provider: i for i, provider in enumerate(preferred or [])}
         return sorted(
@@ -164,6 +180,7 @@ def configured_registry(settings: LLMSettings) -> ModelRegistry:
             True,
             latency_rank=3,
             quality_rank=3,
+            allowed_data_classifications=frozenset({"public", "internal", "sensitive"}),
             enabled=settings.local_runtime_backend != "disabled" and "local_huggingface" in enabled,
         )
     )

@@ -3,6 +3,7 @@ Resilient Multi-Provider Fallback Chain Orchestrator with OpenTelemetry Instrume
 Shared Redis Circuit Breakers, and Priority-Ordered Failover (Groq -> Gemini -> Local Hugging Face).
 """
 
+import contextvars
 import logging
 import time
 from collections.abc import Sequence
@@ -84,7 +85,9 @@ class ResilientLLMChain:
             ]
         self.enable_circuit_breaker = enable_circuit_breaker
         self.redis_client = redis_client
-        self.last_route_decisions: list[dict[str, str]] = []
+        self._route_decisions_var: contextvars.ContextVar[list[dict[str, str]]] = (
+            contextvars.ContextVar(f"llm_route_decisions_{id(self)}", default=[])
+        )
         self.circuit_breakers: dict[str, CircuitBreaker] = {
             "groq": CircuitBreaker(
                 "GroqLLMBreaker",
@@ -105,6 +108,14 @@ class ResilientLLMChain:
                 redis_client=redis_client,
             ),
         }
+
+    @property
+    def last_route_decisions(self) -> list[dict[str, str]]:
+        return self._route_decisions_var.get()
+
+    @last_route_decisions.setter
+    def last_route_decisions(self, value: list[dict[str, str]]) -> None:
+        self._route_decisions_var.set(value)
 
     async def generate(
         self,
@@ -388,6 +399,7 @@ class ResilientLLMChain:
             output_tokens=settings.task_max_output_tokens.get(task.task, task.output_tokens),
             data_classification=task.data_classification,
             allow_local=settings.task_allow_local.get(task.task, task.allow_local),
+            requires_tools=task.requires_tools,
         )
         flag_manager = get_feature_flag_manager()
         routing_enabled = settings.enable_task_model_routing and await flag_manager.is_enabled(

@@ -49,6 +49,22 @@ Every domain agent interacts with upstream providers through TravelBrain's stand
 * **Standardized Caching & Provenance**: Multi-tier Redis caching with explicit data freshness attribution.
 
 
+### AI Platform, Personalization & Trust (Phase 6)
+
+Phase 6 adds a governed AI execution layer around the Phase 5 travel agents:
+
+* **Structured itinerary contract**: versioned Pydantic models for itinerary documents, days, items, flights, accommodation, transport, budget lines, evidence references, claims, diagnostics and generation metadata. Legacy narrative and event fields remain available as compatibility projections.
+* **Deterministic validation**: date/day alignment, chronological ordering, time overlaps, destination consistency, evidence references, currency consistency and decimal budget arithmetic are validated before trip persistence. Repair is bounded and failed validation does not become a successful itinerary.
+* **Generation traceability**: generation records retain tenant/trip/workflow/agent/task/model/prompt/schema attribution, input/output hashes, validation status, token usage, latency and estimated cost. Individual `llm_usage` rows link to a generation through `generation_id`. Raw prompts and model responses are not retained in the generation ledger.
+* **Task-aware inference routing**: model descriptors are filtered by task support, structured-output support, context/output capacity, local-runtime policy and data classification before deterministic ranking and fallback.
+* **Agent capability planning**: a registry validates dependencies and plans requested agents with explainable skips, dependency order and per-agent budget metadata. The plan is carried in the durable planning event.
+* **Governed prompts**: immutable source-controlled prompt revisions use bounded variable rendering and explicit untrusted-input instructions. Prompt registry activation is controlled by feature flags and reviewed revisions.
+* **User-controlled personalization**: preference memory is opt-in, scoped to the user, reviewable, editable, clearable and deletable. Inferred preferences require a separate opt-in; weights and expiry metadata are applied deterministically. The resolver treats tenant policy as a separate hard-constraint layer; wiring a live tenant-policy source into synthesis remains rollout work.
+* **Claim-level trust**: factual claims are labeled as verified facts, estimates, AI inference, conflicted or unsupported using provider authority, status, freshness, quality and corroboration. Entry, visa and safety claims require official-source evidence.
+* **FinOps and operations**: synthesis model-call usage is attributed to workflow and agent; reservations are idempotent and settled against observed successful-call usage. Model routing, prompt registry, claim validation and preference memory have independent controls. Semantic caching remains disabled until its isolation and invalidation requirements are met.
+
+Operational rollout guidance and failure runbooks are maintained in `docs/phase6-ai-platform-rollout.md` and `docs/phase6-ai-operations.md`.
+
 ## Enterprise Architecture & System Topology
 
 TravelBrain AI operates as a production-grade **Event-Driven Microservices Architecture** utilizing the **Scatter-Gather Saga Pattern** with durable PostgreSQL state orchestration and Redis event pub/sub delivery.
@@ -83,7 +99,7 @@ Trips transition through an explicit, persistent state machine in PostgreSQL:
 ### Database & Persistence Architecture (Phase 3)
 
 PostgreSQL acts as the ultimate source of truth, while Redis handles caching and fast pub/sub messaging:
-* **Linear Schema Lineage**: Managed via Alembic migrations (`001_initial_schema` to `010_phase4_rls_fencing_hardening`).
+* **Fresh-database Schema Baseline**: Managed by four consolidated Alembic revisions, with `005_agent_expansion` as the current head. See `migrations/README.md`; retired revisions are not an in-place upgrade path.
 * **PgBouncer Connection Pooling**: Per-service connection sizing and fail-closed timeout handling.
 * **Read-Replica Routing**: Non-mutating read queries routed to read replicas to optimize primary throughput.
 * **Data Archival & Retention**: Automated retention jobs (`tools/cleanup_expired_data.py`) and compliant PII redaction (`services/common/pii_redactor.py`).
@@ -91,7 +107,7 @@ PostgreSQL acts as the ultimate source of truth, while Redis handles caching and
 ### Multi-Tenant Data Isolation & RLS Security
 
 Enterprise multi-tenancy is strictly enforced across infrastructure layers:
-* **PostgreSQL Row-Level Security (RLS)**: Enforced via `ENABLE ROW LEVEL SECURITY` across all tables. DB sessions set `SET LOCAL app.current_tenant = ...` before executing queries.
+* **PostgreSQL Row-Level Security (RLS)**: Tenant-owned tables use `ENABLE` and `FORCE ROW LEVEL SECURITY`; tenant transactions set `app.current_tenant_id` locally. Missing tenant context fails closed.
 * **Redis Tenant Scoping**: Keys scoped with tenant prefixes (`tenant:{tenant_id}:...`).
 * **Transactional Outbox & DLQ**: Guaranteed idempotent event publishing via `outbox_events` and durable failure recovery via `dlq_events` and replay tools (`tools/dlq_replay.py`).
 
@@ -101,9 +117,10 @@ Enterprise multi-tenancy is strictly enforced across infrastructure layers:
 | Phase Module | Implementation Scope | Status | Architectural Highlights |
 | :--- | :--- | :--- | :--- |
 | **Phase 1 & 2** | Monolith Baseline & Early Async Messaging | **Completed** | Initial FastAPI endpoints, basic LLM prompts, Redis event pub/sub. |
-| **Phase 3** | Database Persistence, Alembic & RLS Multi-Tenancy | **Completed** | Full PostgreSQL schema, Alembic migration lineage (001–010), RLS tenant fencing, PgBouncer pooling, PII cleanup. |
+| **Phase 3** | Database Persistence, Alembic & RLS Multi-Tenancy | **Completed** | PostgreSQL persistence, consolidated fresh-database Alembic baseline, strict tenant RLS, transaction-scoped tenant context, retention and lifecycle repositories. |
 | **Phase 4** | Trip Lifecycle, Versioning & Workflow Resilience | **Completed** | Durable trip state machine (`DRAFT`..`COMPLETED`), CRUD APIs, transactional outbox relay, DLQ recovery, cancellation workflow. |
 | **Phase 5** | Travel Intelligence & Agent Expansion | **Completed** | Standardized Provider Platform (5.0), Flight (5.1), Hotel (5.2), Destination (5.3), Activities (5.4), Ground Transport (5.5), Requirements/Safety (5.6), Multi-Agent Synthesis (5.7), Readiness/Observability (5.8). |
+| **Phase 6** | AI Platform, Personalization & Intelligence | **Implemented; final acceptance and rollout verification pending** | Versioned structured itineraries, deterministic validation and bounded repair, generation/usage attribution, task-aware model routing, capability planning, versioned prompts, opt-in preference memory, claim-level evidence status, budget reservations, feature flags and AI operations runbooks. |
 
 ## API & Integration Reference
 
@@ -117,6 +134,14 @@ Enterprise multi-tenancy is strictly enforced across infrastructure layers:
 * **`POST /api/v1/trips/{trip_id}/plan`**: Trigger full trip planning or targeted replan execution.
 * **`POST /api/v1/trips/{trip_id}/cancel`**: Gracefully cancel active workflow execution.
 
+### Personalization & Recommendation Feedback (Phase 6)
+
+* **`GET /api/v1/me/preferences`**: Review the authenticated user's saved preferences.
+* **`PUT /api/v1/me/preferences`**: Edit opt-in preference memory, source, weight and expiry metadata.
+* **`DELETE /api/v1/me/preferences`**: Delete saved preference memory.
+* **`POST /api/v1/me/preferences/clear`**: Clear saved values and disable preference memory.
+* **`POST /api/v1/me/recommendation-feedback`**: Submit feedback against a recommendation and immutable trip version.
+
 ### Health & Operations Endpoints
 
 * **`GET /health/liveness`**: Service liveness probe.
@@ -127,11 +152,28 @@ Enterprise multi-tenancy is strictly enforced across infrastructure layers:
 
 ### Prerequisites
 
-* **Python**: 3.12+
+* **Python**: 3.11+
 * **PostgreSQL**: 16+ (with RLS support)
 * **Redis**: 7+
 * **Docker & Docker Compose**: 24.0+ / 2.20+
 * **Kubernetes Cluster** *(Optional)*: 1.28+
+
+### Database migration baseline
+
+The repository currently maintains four consolidated Alembic revisions for fresh database rebuilds. The documented head is `005_agent_expansion`. This baseline is not an in-place upgrade path from the retired 001–010 revision history.
+
+```bash
+# Set DATABASE_URL for a fresh PostgreSQL database, then:
+uv run alembic heads
+uv run alembic upgrade head
+uv run alembic current
+```
+
+Do not downgrade a database containing Phase 6 generation, budget, provider-quality or preference-audit records. See [`migrations/README.md`](migrations/README.md) before applying migrations to an existing environment.
+
+### External local inference runtime
+
+Local inference runs in a separate container, not inside the application process. Docker Compose provides an Ollama runtime by default and an optional GPU-profile vLLM runtime. Configure `LOCAL_RUNTIME_BACKEND` and `LOCAL_LLM_URL` to match the selected service. In-process Transformers inference is disabled and must not be enabled as an application fallback.
 
 ### Option 1: Microservices Deployment (Docker Compose)
 
@@ -172,13 +214,11 @@ kubectl apply -f k8s/network-policies.yaml
 Run the application locally for feature development and debugging:
 
 ```bash
-# Set up virtual environment
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+# Install the application and development/test extras
+uv sync --extra all
 
-# Run Alembic database migrations
-alembic upgrade head
+# Run Alembic database migrations against a fresh database
+uv run alembic upgrade head
 
 # Start local BFF Gateway service
 uvicorn services.bff_gateway.main:app --host 0.0.0.0 --port 8000 --reload
@@ -212,12 +252,12 @@ TravelBrain/
 ├── README.md                     # System documentation & architectural reference
 ├── CHANGELOG.md                  # Project version history & release notes
 ├── k8s/                          # Production Kubernetes manifests
-├── migrations/                   # Linear Alembic schema migration lineage (001–010)
+├── migrations/                   # Four-revision fresh-database Alembic baseline
 ├── services/                     # Microservice applications & domain workers
 │   ├── activities_service/       # Phase 5.4 Activities & Attractions Agent
 │   ├── auth_service/             # RBAC, OAuth2 & Auth middleware
 │   ├── bff_gateway/              # Gateway API, Session Manager & Routing
-│   ├── common/                   # Shared provider platform, models, event bus & db
+│   ├── common/                   # Shared providers, LLM routing, agents, prompts, trust, personalization, repositories
 │   ├── contracts/                # Event envelopes & Pydantic v2 schemas
 │   ├── core/                     # Application configuration modules
 │   ├── destination_service/      # Phase 5.3 Destination Research Agent

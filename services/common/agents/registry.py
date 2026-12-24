@@ -86,9 +86,10 @@ DEFAULT_AGENT_REGISTRY = AgentRegistry(
             "travelbrain.synthesis",
             "1",
             ("synthesis",),
-            dependencies=("travelbrain.flight", "travelbrain.hotel", "travelbrain.requirements"),
+            dependencies=("travelbrain.requirements",),
             priority=100,
             task_profile="itinerary_synthesis",
+            mandatory=True,
         ),
     )
 )

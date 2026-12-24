@@ -19,7 +19,9 @@ class EvidenceRecord:
     domain: str
     provider_status: str
     authority: str = "provider"
+    provider_id: str | None = None
     fetched_at: datetime | None = None
+    expires_at: datetime | None = None
     quality_score: float | None = None
     official_source: bool = False
     price_or_availability: bool = False
@@ -37,58 +39,143 @@ class Claim:
 
 
 class ClaimValidator:
+    """Validate claim support using provider evidence, not model-reported confidence."""
+
+    DEFAULT_FRESHNESS_SECONDS = {
+        "flight": 3600,
+        "hotel": 3600,
+        "weather": 6 * 3600,
+        "transport": 6 * 3600,
+        "requirements": 24 * 3600,
+        "visa": 24 * 3600,
+        "safety": 24 * 3600,
+        "activities": 24 * 3600,
+        "destination": 7 * 24 * 3600,
+    }
+    AUTHORITY_SCORES = {
+        "government": 1.0,
+        "official": 1.0,
+        "official_government": 1.0,
+        "primary": 0.95,
+        "official_tourism": 0.95,
+        "open_geo": 0.75,
+        "open_data": 0.75,
+        "commercial_api": 0.8,
+        "verified_event": 0.85,
+        "provider": 0.8,
+        "aggregator": 0.65,
+        "secondary": 0.6,
+        "web_search": 0.45,
+        "ugc": 0.35,
+        "community_search": 0.35,
+        "estimated": 0.5,
+        "unknown": 0.4,
+    }
+    UNSUPPORTED_STATUSES = {
+        "unavailable",
+        "error",
+        "failed",
+        "stale",
+        "degraded_fallback_expired",
+        "unsupported",
+    }
+    ESTIMATE_STATUSES = {"estimated", "cached", "fallback", "degraded_fallback"}
+
     def __init__(
-        self, evidence: tuple[EvidenceRecord, ...], freshness_seconds: dict[str, int] | None = None
+        self,
+        evidence: tuple[EvidenceRecord, ...],
+        freshness_seconds: dict[str, int] | None = None,
     ) -> None:
         self.evidence = {record.evidence_id: record for record in evidence}
-        self.freshness_seconds = freshness_seconds or {
-            "flight": 3600,
-            "hotel": 3600,
-            "requirements": 86400,
+        self.freshness_seconds = {
+            **self.DEFAULT_FRESHNESS_SECONDS,
+            **(freshness_seconds or {}),
         }
+
+    @staticmethod
+    def _domains_match(expected: str, actual: str) -> bool:
+        aliases = {
+            "visa": "requirements",
+            "safety": "requirements",
+            "entry_requirements": "requirements",
+            "activity": "activities",
+            "accommodation": "hotel",
+            "transit": "transport",
+        }
+        return aliases.get(expected.casefold(), expected.casefold()) == aliases.get(
+            actual.casefold(), actual.casefold()
+        )
+
+    @staticmethod
+    def _result(claim: Claim, status: ClaimStatus, confidence: float) -> Claim:
+        return Claim(
+            claim_id=claim.claim_id,
+            text=claim.text,
+            domain=claim.domain,
+            evidence_refs=claim.evidence_refs,
+            status=status,
+            confidence=max(0.0, min(1.0, confidence)),
+            conflicts=claim.conflicts,
+        )
 
     def validate(self, claim: Claim) -> Claim:
         if claim.conflicts:
-            return Claim(**{**claim.__dict__, "status": ClaimStatus.CONFLICTED, "confidence": 0.0})
+            return self._result(claim, ClaimStatus.CONFLICTED, 0.0)
         if not claim.evidence_refs:
-            return Claim(
-                **{**claim.__dict__, "status": ClaimStatus.AI_INFERENCE, "confidence": 0.25}
-            )
+            return self._result(claim, ClaimStatus.AI_INFERENCE, 0.25)
+
         records = [self.evidence.get(ref) for ref in claim.evidence_refs]
         if any(record is None for record in records):
-            return Claim(**{**claim.__dict__, "status": ClaimStatus.UNSUPPORTED, "confidence": 0.0})
+            return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
         evidence = [record for record in records if record is not None]
-        if claim.domain in {"requirements", "visa", "safety"} and not all(
-            r.official_source for r in evidence
+
+        if any(not self._domains_match(claim.domain, record.domain) for record in evidence):
+            return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
+        if claim.domain.casefold() in {"requirements", "visa", "safety"} and not all(
+            record.official_source for record in evidence
         ):
-            return Claim(**{**claim.__dict__, "status": ClaimStatus.UNSUPPORTED, "confidence": 0.0})
+            return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
+
         now = datetime.now(UTC)
-        threshold = self.freshness_seconds.get(claim.domain)
+        freshness_scores: list[float] = []
+        authority_scores: list[float] = []
+        quality_scores: list[float] = []
+        estimated = False
         for record in evidence:
-            if (
-                record.fetched_at
-                and threshold is not None
-                and (now - record.fetched_at).total_seconds() > threshold
-            ):
-                return Claim(
-                    **{**claim.__dict__, "status": ClaimStatus.UNSUPPORTED, "confidence": 0.0}
-                )
-            if record.provider_status.upper() in {"UNAVAILABLE", "ERROR", "STALE"}:
-                return Claim(
-                    **{**claim.__dict__, "status": ClaimStatus.UNSUPPORTED, "confidence": 0.0}
-                )
-        estimated = any(
-            r.provider_status.upper() in {"ESTIMATED", "CACHED", "FALLBACK"}
-            or r.price_or_availability
-            for r in evidence
+            status = record.provider_status.casefold().replace("-", "_")
+            if status in self.UNSUPPORTED_STATUSES:
+                return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
+            if record.expires_at is not None:
+                expires = record.expires_at
+                if expires.tzinfo is None:
+                    expires = expires.replace(tzinfo=UTC)
+                if expires <= now:
+                    return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
+            if record.fetched_at is None:
+                return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
+            fetched = record.fetched_at
+            if fetched.tzinfo is None:
+                fetched = fetched.replace(tzinfo=UTC)
+            age_seconds = max(0.0, (now - fetched).total_seconds())
+            threshold = self.freshness_seconds.get(claim.domain.casefold(), 24 * 3600)
+            if age_seconds > threshold:
+                return self._result(claim, ClaimStatus.UNSUPPORTED, 0.0)
+            freshness_scores.append(max(0.0, 1.0 - age_seconds / max(1, threshold)))
+            if status in self.ESTIMATE_STATUSES or record.price_or_availability:
+                estimated = True
+
+            authority = record.authority.casefold().replace("-", "_")
+            authority_scores.append(self.AUTHORITY_SCORES.get(authority, 0.4))
+            quality = record.quality_score if record.quality_score is not None else 0.5
+            quality_scores.append(max(0.0, min(1.0, quality)))
+
+        # Corroboration improves confidence only when evidence has distinct provider identities.
+        distinct_sources = {
+            record.provider_id or record.authority.casefold() for record in evidence
+        }
+        corroboration = min(1.0, 0.75 + 0.1 * max(0, len(distinct_sources) - 1))
+        confidence = (
+            min(authority_scores) * min(freshness_scores) * min(quality_scores) * corroboration
         )
-        confidence = min(
-            [r.quality_score if r.quality_score is not None else 0.5 for r in evidence]
-        )
-        return Claim(
-            **{
-                **claim.__dict__,
-                "status": ClaimStatus.ESTIMATE if estimated else ClaimStatus.VERIFIED_SOURCE_FACT,
-                "confidence": max(0.0, min(1.0, confidence)),
-            }
-        )
+        status = ClaimStatus.ESTIMATE if estimated else ClaimStatus.VERIFIED_SOURCE_FACT
+        return self._result(claim, status, confidence)

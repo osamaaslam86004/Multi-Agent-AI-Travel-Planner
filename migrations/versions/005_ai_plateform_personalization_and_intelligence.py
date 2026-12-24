@@ -19,7 +19,9 @@ def upgrade() -> None:
             ADD COLUMN IF NOT EXISTS preference_sources JSONB NOT NULL DEFAULT '{}'::jsonb,
             ADD COLUMN IF NOT EXISTS preference_scope VARCHAR(24) NOT NULL DEFAULT 'user',
             ADD COLUMN IF NOT EXISTS preference_confirmed BOOLEAN NOT NULL DEFAULT TRUE,
-            ADD COLUMN IF NOT EXISTS additional_preferences JSONB NOT NULL DEFAULT '{}'::jsonb;
+            ADD COLUMN IF NOT EXISTS additional_preferences JSONB NOT NULL DEFAULT '{}'::jsonb,
+            ADD COLUMN IF NOT EXISTS preference_weights JSONB NOT NULL DEFAULT '{}'::jsonb,
+            ADD COLUMN IF NOT EXISTS preference_expirations JSONB NOT NULL DEFAULT '{}'::jsonb;
         ALTER TABLE user_feedback
             ADD COLUMN IF NOT EXISTS recommendation_id VARCHAR(128),
             ADD COLUMN IF NOT EXISTS trip_version_id VARCHAR(64),
@@ -40,6 +42,7 @@ def upgrade() -> None:
         ALTER TABLE llm_usage
             ADD COLUMN IF NOT EXISTS trip_id VARCHAR(64),
             ADD COLUMN IF NOT EXISTS attempt_id VARCHAR(64),
+            ADD COLUMN IF NOT EXISTS generation_id VARCHAR(64),
             ADD COLUMN IF NOT EXISTS event_id VARCHAR(128),
             ADD COLUMN IF NOT EXISTS agent_name VARCHAR(96),
             ADD COLUMN IF NOT EXISTS task_name VARCHAR(128),
@@ -88,7 +91,6 @@ def upgrade() -> None:
             status VARCHAR(24) NOT NULL,
             input_hash VARCHAR(64),
             output_hash VARCHAR(64),
-            structured_output JSONB,
             prompt_tokens INTEGER NOT NULL DEFAULT 0,
             completion_tokens INTEGER NOT NULL DEFAULT 0,
             total_tokens INTEGER NOT NULL DEFAULT 0,
@@ -188,6 +190,8 @@ def upgrade() -> None:
         CREATE UNIQUE INDEX uq_provider_provenance_tenant_idempotency
             ON provider_provenance(tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
         CREATE INDEX idx_llm_usage_trip_created ON llm_usage(tenant_id, trip_id, created_at DESC);
+        CREATE INDEX idx_llm_usage_generation ON llm_usage(tenant_id, generation_id)
+            WHERE generation_id IS NOT NULL;
         CREATE INDEX idx_ai_generation_trip_created ON ai_generation_records(tenant_id, trip_id, created_at DESC);
         CREATE INDEX idx_ai_generation_attempt ON ai_generation_records(tenant_id, attempt_id);
         CREATE INDEX idx_provider_usage_trip_created ON provider_usage(tenant_id, trip_id, created_at DESC);
@@ -228,6 +232,8 @@ def downgrade() -> None:
             DROP COLUMN IF EXISTS trip_version_id,
             DROP COLUMN IF EXISTS recommendation_id;
         ALTER TABLE user_preferences
+            DROP COLUMN IF EXISTS preference_expirations,
+            DROP COLUMN IF EXISTS preference_weights,
             DROP COLUMN IF EXISTS additional_preferences,
             DROP COLUMN IF EXISTS preference_confirmed,
             DROP COLUMN IF EXISTS preference_scope,
@@ -242,7 +248,9 @@ def downgrade() -> None:
         DROP INDEX IF EXISTS idx_ai_generation_attempt;
         DROP INDEX IF EXISTS idx_ai_generation_trip_created;
         DROP INDEX IF EXISTS idx_llm_usage_trip_created;
+        DROP INDEX IF EXISTS idx_llm_usage_generation;
         ALTER TABLE llm_usage
+            DROP COLUMN IF EXISTS generation_id,
             DROP CONSTRAINT IF EXISTS fk_llm_usage_attempt,
             DROP CONSTRAINT IF EXISTS fk_llm_usage_trip_tenant;
         ALTER TABLE ai_generation_records

@@ -21,9 +21,11 @@ Integrates Phase 2 Enterprise Identity MFA challenges, provider linking, invitat
 import asyncio
 import json
 import logging
+import math
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -1668,6 +1670,10 @@ class PreferenceUpdateRequest(BaseModel):
     inferred_preferences_enabled: bool = False
     preference_sources: dict[str, str] = Field(default_factory=dict)
     additional_preferences: dict[str, Any] = Field(default_factory=dict)
+    preference_weights: dict[str, float] = Field(default_factory=dict)
+    preference_expirations: dict[str, str] = Field(default_factory=dict)
+    preference_scope: str = "user"
+    preference_confirmed: bool = True
 
 
 @app.get("/api/v1/me/preferences")
@@ -1694,6 +1700,48 @@ async def edit_my_preferences(payload: PreferenceUpdateRequest, request: Request
     }
     if values["additional_preferences"].keys() - allowed_preference_keys:
         raise HTTPException(status_code=422, detail="Unsupported preference category")
+    preference_keys = {
+        "preferred_currency",
+        "preferred_pace",
+        "budget_tier",
+        "dietary_restrictions",
+        "preferred_airlines",
+        "preferred_hotel_chains",
+        "accessibility_needs",
+        *allowed_preference_keys,
+    }
+    if values["preference_scope"] != "user":
+        raise HTTPException(status_code=422, detail="Saved preference scope must be 'user'")
+    if values["preference_sources"].keys() - preference_keys:
+        raise HTTPException(status_code=422, detail="Unsupported preference source key")
+    if any(
+        source not in {"explicit", "user_confirmed", "inferred"}
+        for source in values["preference_sources"].values()
+    ):
+        raise HTTPException(status_code=422, detail="Invalid preference source")
+    sensitive_preference_keys = {"dietary_restrictions", "accessibility_needs"}
+    if any(
+        key in sensitive_preference_keys and source == "inferred"
+        for key, source in values["preference_sources"].items()
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Sensitive dietary and accessibility preferences cannot be inferred",
+        )
+    if values["preference_weights"].keys() - preference_keys:
+        raise HTTPException(status_code=422, detail="Unsupported preference weight key")
+    if any(
+        not math.isfinite(weight) or not 0 < weight <= 1
+        for weight in values["preference_weights"].values()
+    ):
+        raise HTTPException(status_code=422, detail="Preference weights must be in (0, 1]")
+    if values["preference_expirations"].keys() - preference_keys:
+        raise HTTPException(status_code=422, detail="Unsupported preference expiration key")
+    try:
+        for expiration in values["preference_expirations"].values():
+            datetime.fromisoformat(expiration.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        raise HTTPException(status_code=422, detail="Preference expirations must be ISO-8601")
     if values["preferred_pace"] not in {"relaxed", "moderate", "fast"}:
         raise HTTPException(status_code=422, detail="Invalid preferred_pace")
     if values["budget_tier"] not in {"budget", "mid_range", "luxury"}:

@@ -266,6 +266,8 @@ async def db_get_ai_cost_report(tenant_id: str, *, since_hours: int = 24) -> dic
 async def db_record_ai_generation(generation: dict[str, Any]) -> str:
     """Persist one AI generation execution with workflow and task attribution."""
     tenant_id = generation["tenant_id"]
+    # Generation ledgers retain hashes and attribution, never raw prompts or model outputs.
+    generation.pop("structured_output", None)
     generation_id = generation.get("generation_id") or f"gen_{uuid.uuid4().hex[:16]}"
     idempotency_key = generation["idempotency_key"]
     pool = await init_db_pool()
@@ -275,19 +277,17 @@ async def db_record_ai_generation(generation: dict[str, Any]) -> str:
                 async with conn.transaction(), conn.cursor() as cur:
                     await cur.execute(
                         """INSERT INTO ai_generation_records (
-                            generation_id, tenant_id, trip_id, correlation_id, attempt_id,
-                            event_id, user_id, agent_id, task_type, agent_name, task_name, provider, model, prompt_id, prompt_version,
-                            output_schema_version, validation_status, fallback_used, fallback_decisions, traceparent,
-                            status, input_hash, output_hash, structured_output, prompt_tokens,
-                            completion_tokens, total_tokens, latency_ms, cost_estimate,
-                            error_code, idempotency_key, started_at, completed_at
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                                  %s::jsonb, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,
-                                  COALESCE(%s::timestamptz, NOW()), %s::timestamptz)
+                            generation_id, tenant_id, trip_id, correlation_id, attempt_id, event_id, user_id, agent_id, task_type, agent_name, task_name, provider, model, prompt_id, prompt_version, output_schema_version, validation_status, fallback_used, fallback_decisions, traceparent, status, input_hash, output_hash, prompt_tokens, completion_tokens, total_tokens, latency_ms, cost_estimate, error_code, idempotency_key, started_at, completed_at)
+                        VALUES (
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s::timestamptz, NOW()), %s::timestamptz)
                         ON CONFLICT (tenant_id, idempotency_key) DO UPDATE SET
                             status = EXCLUDED.status,
                             output_hash = COALESCE(EXCLUDED.output_hash, ai_generation_records.output_hash),
-                            structured_output = COALESCE(EXCLUDED.structured_output, ai_generation_records.structured_output),
+                            prompt_tokens = EXCLUDED.prompt_tokens,
+                            completion_tokens = EXCLUDED.completion_tokens,
+                            total_tokens = EXCLUDED.total_tokens,
+                            latency_ms = COALESCE(EXCLUDED.latency_ms, ai_generation_records.latency_ms),
+                            cost_estimate = COALESCE(EXCLUDED.cost_estimate, ai_generation_records.cost_estimate),
                             completed_at = COALESCE(EXCLUDED.completed_at, ai_generation_records.completed_at)
                         RETURNING generation_id;""",
                         (
@@ -314,9 +314,6 @@ async def db_record_ai_generation(generation: dict[str, Any]) -> str:
                             generation.get("status", "COMPLETED"),
                             generation.get("input_hash"),
                             generation.get("output_hash"),
-                            json.dumps(generation.get("structured_output"))
-                            if generation.get("structured_output") is not None
-                            else None,
                             int(generation.get("prompt_tokens", 0)),
                             int(generation.get("completion_tokens", 0)),
                             int(generation.get("total_tokens", 0)),

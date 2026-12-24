@@ -217,6 +217,12 @@ async def execute_synthesis(
         raw_trans = data.get("transport_results", "")
         raw_req = data.get("requirements_results", "")
         attempt_id = data.get("attempt_id")
+        generation_id = (
+            "gen_"
+            + hashlib.sha256(
+                f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis".encode()
+            ).hexdigest()[:16]
+        )
         provider_results_metadata: dict[str, dict[str, Any]] = {}
         for domain_name in (
             "flight",
@@ -273,13 +279,25 @@ async def execute_synthesis(
         with tracer.start_as_current_span("synthesis.execute", context=otel_ctx):
             async with asyncio.timeout(synthesis_timeout):
                 generation_started = time.perf_counter()
-                from services.common.llm.cost import estimate_request_cost
+                from services.common.llm.cost import estimate_max_request_cost
 
                 cost_input = (
                     f"{clean_query} {clean_flights} {clean_hotels} {clean_weather} "
-                    f"{clean_dest} {clean_act} {clean_trans} {clean_req}"
+                    f"{clean_dest} {clean_act} {clean_trans} {clean_req} "
+                    f"{json.dumps(provider_results_metadata, sort_keys=True, default=str)}"
                 )
-                estimate = estimate_request_cost(cost_input, "gemini", 4096)
+                configured_providers = [
+                    "local_huggingface" if name == "local" else name
+                    for name in get_settings().llm.enabled_models
+                ]
+                per_call_estimate = estimate_max_request_cost(
+                    cost_input, configured_providers, 4096
+                )
+                # Reserve for three bounded generation/repair rounds across every enabled
+                # provider fallback tier; settlement uses observed successful-call usage.
+                reserved_generation_cost = (
+                    per_call_estimate.estimated_usd * 3 * max(1, len(configured_providers))
+                )
                 reservation_key = f"{tenant_id}:{attempt_id or correlation_id}:synthesis:model_call"
                 reserved = await db_reserve_ai_budget(
                     {
@@ -289,7 +307,7 @@ async def execute_synthesis(
                         "attempt_id": attempt_id,
                         "agent_id": "travelbrain.synthesis",
                         "idempotency_key": reservation_key,
-                        "reserved_usd": estimate.estimated_usd,
+                        "reserved_usd": reserved_generation_cost,
                     },
                     get_settings().llm.workflow_cost_budget_usd,
                     tenant_budget_usd=get_settings().llm.tenant_cost_budget_usd,
@@ -365,7 +383,11 @@ async def execute_synthesis(
                             "requirements": clean_req,
                         },
                         provider_metadata=provider_results_metadata,
-                        personalization_context=preference_context.values,
+                        personalization_context={
+                            "preferences": preference_context.values,
+                            "weights": preference_context.weights or {},
+                            "tenant_constraints": (preference_context.tenant_constraints),
+                        },
                     )
                 except Exception as generation_error:
                     failed_llm = engine.last_result
@@ -376,55 +398,122 @@ async def execute_synthesis(
                             "correlation_id": correlation_id,
                             "attempt_id": attempt_id,
                             "user_id": user_id,
+                            "agent_id": "travelbrain.synthesis",
                             "agent_name": "synthesis",
                             "traceparent": traceparent,
+                            "task_type": "itinerary_synthesis",
                             "task_name": "trip_plan_synthesis",
+                            "generation_id": generation_id,
                             "prompt_id": engine.PROMPT_ID,
                             "prompt_version": engine.PROMPT_VERSION,
                             "output_schema_version": "1.0",
                             "validation_status": "FAILED",
                             "fallback_used": any(
                                 d.get("outcome") == "failed"
-                                for d in engine.chain.last_route_decisions
+                                for d in engine.last_generation_route_decisions
                             ),
-                            "fallback_decisions": engine.chain.last_route_decisions,
-                            "selected_provider": engine.chain.last_route_decisions[-1].get(
-                                "provider"
-                            )
-                            if engine.chain.last_route_decisions
-                            else None,
-                            "selected_model": engine.chain.last_route_decisions[-1].get("model")
-                            if engine.chain.last_route_decisions
-                            else None,
+                            "fallback_decisions": engine.last_generation_route_decisions,
                             "provider": failed_llm.provider_name if failed_llm else None,
                             "model": failed_llm.model_name if failed_llm else None,
                             "status": "FAILED",
                             "error_code": type(generation_error).__name__[:64],
-                            "input_hash": hashlib.sha256(clean_query.encode()).hexdigest(),
+                            "input_hash": hashlib.sha256(
+                                (
+                                    clean_query
+                                    + cost_input
+                                    + json.dumps(
+                                        {
+                                            "values": preference_context.values,
+                                            "weights": preference_context.weights or {},
+                                            "tenant_constraints": (
+                                                preference_context.tenant_constraints
+                                            ),
+                                        },
+                                        sort_keys=True,
+                                        default=str,
+                                    )
+                                ).encode()
+                            ).hexdigest(),
+                            "prompt_tokens": sum(
+                                result.token_usage.get("prompt_tokens", 0)
+                                for result in engine.last_generation_results
+                            ),
+                            "completion_tokens": sum(
+                                result.token_usage.get("completion_tokens", 0)
+                                for result in engine.last_generation_results
+                            ),
+                            "total_tokens": sum(
+                                result.token_usage.get("total_tokens", 0)
+                                for result in engine.last_generation_results
+                            ),
+                            "cost_estimate": observed_cost,
                             "latency_ms": (time.perf_counter() - generation_started) * 1000,
                             "started_at": datetime.fromtimestamp(
                                 time.time() - (time.perf_counter() - generation_started), UTC
                             ).isoformat(),
                             "completed_at": datetime.now(UTC).isoformat(),
-                            "idempotency_key": f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_generation",
+                            "idempotency_key": (
+                                f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:"
+                                "synthesis_generation"
+                            ),
+                            "generation_id": generation_id,
                         }
                     )
-                    await db_settle_ai_budget(tenant_id, reservation_key, 0.0)
-                    raise
-                successful_llm = engine.last_result
-                if successful_llm:
                     from services.common.resilient_chain import calculate_cost_estimate
 
-                    await db_settle_ai_budget(
-                        tenant_id,
-                        reservation_key,
+                    observed_cost = sum(
                         calculate_cost_estimate(
-                            successful_llm.provider_name,
-                            successful_llm.model_name,
-                            successful_llm.token_usage.get("prompt_tokens", 0),
-                            successful_llm.token_usage.get("completion_tokens", 0),
-                        ),
+                            result.provider_name,
+                            result.model_name,
+                            result.token_usage.get("prompt_tokens", 0),
+                            result.token_usage.get("completion_tokens", 0),
+                        )
+                        for result in engine.last_generation_results
                     )
+                    await db_settle_ai_budget(tenant_id, reservation_key, observed_cost)
+                    for call_index, result in enumerate(engine.last_generation_results):
+                        await record_llm_usage(
+                            tenant_id=tenant_id,
+                            user_id=user_id,
+                            correlation_id=correlation_id,
+                            provider=result.provider_name,
+                            model=result.model_name,
+                            prompt_tokens=result.token_usage.get("prompt_tokens", 0),
+                            completion_tokens=result.token_usage.get("completion_tokens", 0),
+                            total_tokens=result.token_usage.get("total_tokens", 0),
+                            latency_ms=result.latency_ms,
+                            trip_id=trip_id,
+                            attempt_id=attempt_id,
+                            generation_id=generation_id,
+                            event_id=data.get("event_id"),
+                            agent_name="synthesis",
+                            task_name="trip_plan_synthesis",
+                            prompt_id=engine.PROMPT_ID,
+                            prompt_version=engine.PROMPT_VERSION,
+                            cache_status=result.cache_status,
+                            cache_hit_tokens=result.prompt_cache_hit_tokens,
+                            cache_ttl_seconds=result.cache_ttl_seconds,
+                            cache_age_seconds=result.cache_age_seconds,
+                            cache_scope=result.cache_scope,
+                            idempotency_key=(
+                                f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:"
+                                f"synthesis_llm:{call_index}"
+                            ),
+                        )
+                    raise
+                successful_llm = engine.last_result
+                from services.common.resilient_chain import calculate_cost_estimate
+
+                observed_cost = sum(
+                    calculate_cost_estimate(
+                        result.provider_name,
+                        result.model_name,
+                        result.token_usage.get("prompt_tokens", 0),
+                        result.token_usage.get("completion_tokens", 0),
+                    )
+                    for result in engine.last_generation_results
+                )
+                await db_settle_ai_budget(tenant_id, reservation_key, observed_cost)
                 itinerary = structured_result.narrative
                 final_response = structured_result.narrative
                 structured_result.generation.personalization_applied = list(
@@ -495,38 +584,55 @@ async def execute_synthesis(
             data=out_payload,
         )
         last_llm = engine.last_result
-        if last_llm:
+        if engine.last_generation_results:
             with tracer.start_as_current_span("ai.persistence.llm_usage") as usage_span:
                 usage_span.set_attribute("ai.tenant_id", tenant_id)
                 usage_span.set_attribute("ai.trip_id", str(trip_id))
                 usage_span.set_attribute("ai.correlation_id", correlation_id)
                 usage_span.set_attribute("ai.attempt_id", str(attempt_id or ""))
-                await record_llm_usage(
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    correlation_id=correlation_id,
-                    provider=last_llm.provider_name,
-                    model=last_llm.model_name,
-                    prompt_tokens=last_llm.token_usage.get("prompt_tokens", 0),
-                    completion_tokens=last_llm.token_usage.get("completion_tokens", 0),
-                    total_tokens=last_llm.token_usage.get("total_tokens", 0),
-                    latency_ms=last_llm.latency_ms,
-                    trip_id=trip_id,
-                    attempt_id=attempt_id,
-                    event_id=out_event.id,
-                    agent_name="synthesis",
-                    task_name="trip_plan_synthesis",
-                    prompt_id=engine.PROMPT_ID,
-                    prompt_version=engine.PROMPT_VERSION,
-                    cache_status=last_llm.cache_status,
-                    cache_hit_tokens=last_llm.prompt_cache_hit_tokens,
-                    cache_ttl_seconds=last_llm.cache_ttl_seconds,
-                    cache_age_seconds=last_llm.cache_age_seconds,
-                    cache_scope=last_llm.cache_scope,
-                    idempotency_key=f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_llm",
-                )
+                for call_index, result in enumerate(engine.last_generation_results):
+                    await record_llm_usage(
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        correlation_id=correlation_id,
+                        provider=result.provider_name,
+                        model=result.model_name,
+                        prompt_tokens=result.token_usage.get("prompt_tokens", 0),
+                        completion_tokens=result.token_usage.get("completion_tokens", 0),
+                        total_tokens=result.token_usage.get("total_tokens", 0),
+                        latency_ms=result.latency_ms,
+                        trip_id=trip_id,
+                        attempt_id=attempt_id,
+                        generation_id=generation_id,
+                        event_id=out_event.id,
+                        agent_name="synthesis",
+                        task_name="trip_plan_synthesis",
+                        prompt_id=engine.PROMPT_ID,
+                        prompt_version=engine.PROMPT_VERSION,
+                        cache_status=result.cache_status,
+                        cache_hit_tokens=result.prompt_cache_hit_tokens,
+                        cache_ttl_seconds=result.cache_ttl_seconds,
+                        cache_age_seconds=result.cache_age_seconds,
+                        cache_scope=result.cache_scope,
+                        idempotency_key=(
+                            f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:"
+                            f"synthesis_llm:{call_index}"
+                        ),
+                    )
         input_digest = hashlib.sha256(
-            f"{clean_query}\n{clean_flights}\n{clean_hotels}\n{clean_weather}\n{clean_dest}\n{clean_act}\n{clean_trans}\n{clean_req}".encode()
+            (
+                f"{clean_query}\n{clean_flights}\n{clean_hotels}\n{clean_weather}\n"
+                f"{clean_dest}\n{clean_act}\n{clean_trans}\n{clean_req}\n"
+                + json.dumps(
+                    {
+                        "values": preference_context.values,
+                        "weights": preference_context.weights or {},
+                        "tenant_constraints": preference_context.tenant_constraints,
+                    },
+                    sort_keys=True,
+                    default=str,
+                )
+            ).encode()
         ).hexdigest()
         output_digest = hashlib.sha256(
             (itinerary + "\n" + final_response).encode("utf-8")
@@ -547,32 +653,43 @@ async def execute_synthesis(
                 "event_id": out_event.id,
                 "user_id": user_id,
                 "traceparent": traceparent,
+                "agent_id": "travelbrain.synthesis",
                 "agent_name": "synthesis",
+                "task_type": "itinerary_synthesis",
                 "task_name": "trip_plan_synthesis",
+                "generation_id": generation_id,
                 "prompt_id": engine.PROMPT_ID,
                 "prompt_version": engine.PROMPT_VERSION,
                 "output_schema_version": structured_result.schema_version,
                 "validation_status": "VALID" if structured_result.validation.valid else "INVALID",
                 "fallback_used": any(
-                    d.get("outcome") == "failed" for d in engine.chain.last_route_decisions
+                    d.get("outcome") == "failed" for d in engine.last_generation_route_decisions
                 ),
-                "fallback_decisions": engine.chain.last_route_decisions,
+                "fallback_decisions": engine.last_generation_route_decisions,
                 "provider": last_llm.provider_name if last_llm else None,
                 "model": last_llm.model_name if last_llm else None,
                 "status": generation_status,
                 "input_hash": input_digest,
                 "output_hash": output_digest,
-                "structured_output": {
-                    "envelope": structured_result.model_dump(mode="json"),
-                },
-                "prompt_tokens": (last_llm.token_usage.get("prompt_tokens", 0) if last_llm else 0),
-                "completion_tokens": (
-                    last_llm.token_usage.get("completion_tokens", 0) if last_llm else 0
+                # Raw prompts and model responses are not retained in the generation ledger.
+                "prompt_tokens": sum(
+                    result.token_usage.get("prompt_tokens", 0)
+                    for result in engine.last_generation_results
                 ),
-                "total_tokens": (last_llm.token_usage.get("total_tokens", 0) if last_llm else 0),
+                "completion_tokens": sum(
+                    result.token_usage.get("completion_tokens", 0)
+                    for result in engine.last_generation_results
+                ),
+                "total_tokens": sum(
+                    result.token_usage.get("total_tokens", 0)
+                    for result in engine.last_generation_results
+                ),
+                "cost_estimate": observed_cost,
                 "started_at": structured_result.generation.generated_at.isoformat(),
                 "latency_ms": (time.perf_counter() - generation_started) * 1000,
-                "idempotency_key": f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_generation",
+                "idempotency_key": (
+                    f"{tenant_id}:{trip_id}:{attempt_id or correlation_id}:synthesis_generation"
+                ),
                 "completed_at": out_payload.completed_at,
             }
         )

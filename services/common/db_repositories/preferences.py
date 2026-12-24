@@ -34,6 +34,15 @@ async def db_delete_user_preferences(user_id: str, tenant_id: str = "default") -
     prefs = _in_memory_db["user_preferences"].get(user_id)
     if prefs and prefs.get("tenant_id", "default") == tenant_id:
         del _in_memory_db["user_preferences"][user_id]
+        _in_memory_db.setdefault("user_preference_audit", []).append(
+            {
+                "audit_id": f"pa_{uuid.uuid4().hex[:16]}",
+                "tenant_id": tenant_id,
+                "user_id": user_id,
+                "action": "DELETE",
+                "changed_fields": ["all"],
+            }
+        )
         return True
     return False
 
@@ -58,8 +67,8 @@ async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
                         "INSERT INTO user_preferences (preference_id, user_id, tenant_id, preferred_currency, preferred_pace, "
                         "budget_tier, dietary_restrictions, preferred_airlines, preferred_hotel_chains, accessibility_needs, "
                         "personalization_enabled, inferred_preferences_enabled, preference_sources, preference_scope, preference_confirmed, "
-                        "additional_preferences) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s::jsonb) "
+                        "additional_preferences, preference_weights, preference_expirations) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb) "
                         "ON CONFLICT (user_id) DO UPDATE SET "
                         "preferred_currency = EXCLUDED.preferred_currency, preferred_pace = EXCLUDED.preferred_pace, "
                         "budget_tier = EXCLUDED.budget_tier, dietary_restrictions = EXCLUDED.dietary_restrictions, "
@@ -67,7 +76,9 @@ async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
                         "accessibility_needs = EXCLUDED.accessibility_needs, personalization_enabled = EXCLUDED.personalization_enabled, "
                         "inferred_preferences_enabled = EXCLUDED.inferred_preferences_enabled, preference_sources = EXCLUDED.preference_sources, "
                         "preference_scope = EXCLUDED.preference_scope, preference_confirmed = EXCLUDED.preference_confirmed, "
-                        "additional_preferences = EXCLUDED.additional_preferences, updated_at = NOW();",
+                        "additional_preferences = EXCLUDED.additional_preferences, "
+                        "preference_weights = EXCLUDED.preference_weights, "
+                        "preference_expirations = EXCLUDED.preference_expirations, updated_at = NOW();",
                         (
                             pref_id,
                             user_id,
@@ -85,6 +96,8 @@ async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
                             prefs.get("preference_scope", "user"),
                             bool(prefs.get("preference_confirmed", True)),
                             json.dumps(prefs.get("additional_preferences", {})),
+                            json.dumps(prefs.get("preference_weights", {})),
+                            json.dumps(prefs.get("preference_expirations", {})),
                         ),
                     )
                     await cur.execute(
@@ -113,7 +126,8 @@ async def db_get_user_preferences(
                     await cur.execute(
                         "SELECT preference_id, user_id, tenant_id, preferred_currency, preferred_pace, budget_tier, "
                         "dietary_restrictions, preferred_airlines, preferred_hotel_chains, accessibility_needs, created_at, updated_at, "
-                        "personalization_enabled, inferred_preferences_enabled, preference_sources, preference_scope, preference_confirmed, additional_preferences "
+                        "personalization_enabled, inferred_preferences_enabled, preference_sources, preference_scope, preference_confirmed, additional_preferences, "
+                        "preference_weights, preference_expirations "
                         "FROM user_preferences WHERE user_id = %s;",
                         (user_id,),
                     )
@@ -150,6 +164,12 @@ async def db_get_user_preferences(
                             "additional_preferences": json.loads(row[17])
                             if isinstance(row[17], str)
                             else row[17],
+                            "preference_weights": json.loads(row[18])
+                            if isinstance(row[18], str)
+                            else row[18],
+                            "preference_expirations": json.loads(row[19])
+                            if isinstance(row[19], str)
+                            else row[19],
                         }
                     return None
     pref = _in_memory_db["user_preferences"].get(user_id)

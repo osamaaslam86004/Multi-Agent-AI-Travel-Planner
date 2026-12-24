@@ -13,7 +13,11 @@ This repository intentionally keeps four consolidated revisions for a fresh data
 
 **Alembic head:** `005_agent_expansion`.
 
-The Phase 6 schema additions remain consolidated in one revision file, as required by the rollout plan. The revision ID remains `005_agent_expansion`; do not create another Phase 6 revision for these tables. This is a rebuild-only migration baseline. It is not a compatibility migration path for an existing database that has recorded the retired revisions. For this project workflow, create a fresh database and run:
+The Phase 6 schema additions remain consolidated in one revision file, as required by the rollout plan. The revision ID remains `005_agent_expansion`; do not create another Phase 6 revision for these tables. The revision also adds `llm_usage.generation_id` so individual model-call usage rows can be joined to their generation ledger record, and per-preference weight/expiry metadata for deterministic, user-controlled personalization.
+
+The generation ledger stores identifiers, hashes, token/cost metadata, validation outcomes, and safe error codes. It does not retain raw prompts or model responses. Canonical structured itinerary data is persisted through the trip lifecycle domain instead.
+
+This is a rebuild-only migration baseline. It is not a compatibility migration path for an existing database that has recorded the retired revisions. For this project workflow, create a fresh database and run:
 
 ```bash
 alembic upgrade head
