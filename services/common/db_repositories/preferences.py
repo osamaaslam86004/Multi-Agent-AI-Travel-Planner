@@ -1,4 +1,6 @@
-"""Bounded-context persistence repository. Compatibility exports live in services.common.db."""
+"""Bounded-context persistence repository for user preferences and tenant hard-constraint policies.
+Compatibility exports live in services.common.db.
+"""
 
 import json
 import logging
@@ -12,6 +14,10 @@ from services.common.db_repositories.connections import (
 )
 
 logger = logging.getLogger("travelbrain.db")
+
+# Initialize in-memory collection if missing
+if "tenant_policies" not in _in_memory_db:
+    _in_memory_db["tenant_policies"] = {}
 
 
 async def db_delete_user_preferences(user_id: str, tenant_id: str = "default") -> bool:
@@ -27,7 +33,8 @@ async def db_delete_user_preferences(user_id: str, tenant_id: str = "default") -
                     deleted = cur.rowcount > 0
                     if deleted:
                         await cur.execute(
-                            "INSERT INTO user_preference_audit (audit_id, tenant_id, user_id, action, changed_fields) VALUES (%s, %s, %s, 'DELETE', '[\"all\"]'::jsonb)",
+                            "INSERT INTO user_preference_audit (audit_id, tenant_id, user_id, action, changed_fields) "
+                            "VALUES (%s, %s, %s, 'DELETE', '[\"all\"]'::jsonb)",
                             (f"pa_{uuid.uuid4().hex[:16]}", tenant_id, user_id),
                         )
                     return bool(deleted)
@@ -176,3 +183,70 @@ async def db_get_user_preferences(
     if pref and pref.get("tenant_id", "default") == tenant_id:
         return cast(dict[str, Any], pref)
     return None
+
+
+# ---------------------------------------------------------------------------
+# Tenant Hard-Constraint Policy Subsystem
+# ---------------------------------------------------------------------------
+
+
+async def db_get_tenant_policy(tenant_id: str = "default") -> dict[str, Any] | None:
+    """Retrieve tenant-specific hard constraint policy."""
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT policy_data FROM tenant_policies WHERE tenant_id = %s;",
+                        (tenant_id,),
+                    )
+                    row = await cur.fetchone()
+                    if row and row[0]:
+                        raw = row[0]
+                        return (
+                            json.loads(raw) if isinstance(raw, str) else cast(dict[str, Any], raw)
+                        )
+                    return None
+    policy = _in_memory_db.get("tenant_policies", {}).get(tenant_id)
+    if policy:
+        return cast(dict[str, Any], policy)
+    return None
+
+
+async def db_save_tenant_policy(tenant_id: str, policy: dict[str, Any]) -> None:
+    """Save or update tenant-specific hard constraint policy."""
+    policy_data_str = json.dumps(policy)
+    policy_id = f"pol_{uuid.uuid4().hex[:12]}"
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO tenant_policies (tenant_id, policy_id, policy_data) "
+                        "VALUES (%s, %s, %s::jsonb) "
+                        "ON CONFLICT (tenant_id) DO UPDATE SET "
+                        "policy_data = EXCLUDED.policy_data, updated_at = NOW();",
+                        (tenant_id, policy_id, policy_data_str),
+                    )
+                return
+    _in_memory_db.setdefault("tenant_policies", {})[tenant_id] = dict(policy)
+
+
+async def db_delete_tenant_policy(tenant_id: str) -> bool:
+    """Delete tenant-specific hard constraint policy."""
+    pool = await init_db_pool()
+    if pool is not None:
+        async with get_tenant_conn(tenant_id) as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "DELETE FROM tenant_policies WHERE tenant_id = %s;",
+                        (tenant_id,),
+                    )
+                    return cur.rowcount > 0
+    if tenant_id in _in_memory_db.get("tenant_policies", {}):
+        del _in_memory_db["tenant_policies"][tenant_id]
+        return True
+    return False

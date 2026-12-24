@@ -1,3 +1,17 @@
-from services.common.personalization.resolver import PreferenceContext, resolve_preferences
+"""Personalization & governance package for TravelBrain AI."""
 
-__all__ = ["PreferenceContext", "resolve_preferences"]
+from services.common.personalization.models import (
+    CurrentTripPreferences,
+    TenantPolicyConstraint,
+)
+from services.common.personalization.resolver import (
+    PreferenceContext,
+    resolve_preferences,
+)
+
+__all__ = [
+    "CurrentTripPreferences",
+    "PreferenceContext",
+    "TenantPolicyConstraint",
+    "resolve_preferences",
+]

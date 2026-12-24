@@ -118,8 +118,11 @@ from .db_repositories.outbox import (
     write_outbox,
 )
 from .db_repositories.preferences import (
+    db_delete_tenant_policy,
     db_delete_user_preferences,
+    db_get_tenant_policy,
     db_get_user_preferences,
+    db_save_tenant_policy,
     db_save_user_preferences,
 )
 from .db_repositories.provider_observability import (
@@ -193,8 +196,6 @@ from .db_repositories.workflow import (
 
 
 def __getattr__(name: str) -> Any:
-    # Preserve the complete historical module surface, including private diagnostics
-    # and mutable pool globals, without copying mutable values into this facade.
     try:
         return getattr(_connections, name)
     except AttributeError as exc:
@@ -241,6 +242,7 @@ __all__ = [
     "db_delete_scim_group",
     "db_delete_scim_token",
     "db_delete_scim_user",
+    "db_delete_tenant_policy",
     "db_delete_travel_document",
     "db_delete_user_preferences",
     "db_duplicate_trip",
@@ -260,6 +262,7 @@ __all__ = [
     "db_get_scim_group",
     "db_get_scim_token_by_hash",
     "db_get_scim_user",
+    "db_get_tenant_policy",
     "db_get_trip_collaborators",
     "db_get_trip_detail",
     "db_get_trip_version",
@@ -318,6 +321,7 @@ __all__ = [
     "db_save_scim_group",
     "db_save_scim_token",
     "db_save_scim_user",
+    "db_save_tenant_policy",
     "db_save_trip_share",
     "db_save_user_password",
     "db_save_user_preferences",
