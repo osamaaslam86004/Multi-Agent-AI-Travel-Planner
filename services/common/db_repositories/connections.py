@@ -12,7 +12,7 @@ import os
 import sys
 import time
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Any, cast
 
 from services.core.config import get_settings
 from services.shared.exceptions import (
@@ -522,13 +522,13 @@ async def db_health_check(timeout_seconds: float = 2.0, service_name: str | None
         if pool is None:
             return False
 
-        async def _ping() -> Any:
+        async def _ping() -> bool:
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute("SELECT 1;")
                 row = await cur.fetchone()
                 return row is not None and row[0] == 1
 
-        return await asyncio.wait_for(_ping(), timeout=timeout_seconds)
+        return bool(await asyncio.wait_for(_ping(), timeout=timeout_seconds))
     except _DB_ERRORS_WITH_TIMEOUT as exc:
         logger.warning(f"Primary database health check failed: {exc}")
         return False
@@ -545,13 +545,13 @@ async def db_replica_health_check(
         if pool is None:
             return False
 
-        async def _ping() -> Any:
+        async def _ping() -> bool:
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute("SELECT 1;")
                 row = await cur.fetchone()
                 return row is not None and row[0] == 1
 
-        return await asyncio.wait_for(_ping(), timeout=timeout_seconds)
+        return bool(await asyncio.wait_for(_ping(), timeout=timeout_seconds))
     except _DB_ERRORS_WITH_TIMEOUT as exc:
         logger.warning(f"Read-replica database health check failed: {exc}")
         return False
@@ -573,7 +573,7 @@ async def db_replication_lag_check(service_name: str | None = None) -> dict[str,
                 "status": "replica_unavailable",
             }
 
-        async def _check() -> Any:
+        async def _check() -> dict[str, Any]:
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute(
                     "SELECT pg_is_in_recovery(), EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()));"
@@ -595,7 +595,7 @@ async def db_replication_lag_check(service_name: str | None = None) -> dict[str,
                     "status": "unknown",
                 }
 
-        return await asyncio.wait_for(_check(), timeout=3.0)
+        return cast(dict[str, Any], await asyncio.wait_for(_check(), timeout=3.0))
     except _REPLICATION_LAG_ERRORS as exc:
         logger.warning(f"Replication lag check failed: {exc}")
         return {"replica_active": False, "lag_seconds": None, "status": "check_failed"}
