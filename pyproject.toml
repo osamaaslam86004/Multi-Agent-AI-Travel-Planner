@@ -13,8 +13,8 @@ dependencies = [
     "fastapi>=0.110.0",
     "httpx>=0.27.0",
     "jinja2>=3.1.4",
-    "langchain==1.5.2",
-    "langchain-core==1.8.3",
+    "langchain==1.7.1",
+    "langchain-core==1.9.6",
     "langchain-groq==1.2.1",
     "langchain-mcp-adapters==0.3.2",
     "openweather-mcp==0.1.0",
@@ -24,7 +24,7 @@ dependencies = [
     "psycopg-pool>=3.2.0",
     "psycopg[binary]>=3.1.18",
     "pydantic>=2.0.0",
-    "pydantic-settings==2.16.3",
+    "pydantic-settings==2.16.4",
     "email-validator==2.4.0",
     "pyjwt[crypto]>=2.8.0",
     "python-dotenv>=1.0.1",
@@ -46,8 +46,8 @@ google = [
 test = [
     "pytest>=9.1.1",
     "pytest-asyncio>=1.5.0",
-    "mypy==2.4.1",
-    "ruff==0.17.6"
+    "mypy==2.5.0",
+    "ruff==0.17.8"
 ]
 all = ["multi-agent-travel-agent-planner[google,test]"]
 
