@@ -106,9 +106,10 @@ async def db_reserve_ai_budget(
     )
     if (
         current + amount > budget_usd
-        or tenant_sum + amount > (tenant_budget_usd or budget_usd)
-        or user_sum + amount > (user_budget_usd or budget_usd)
-        or agent_sum + amount > (agent_budget_usd or budget_usd)
+        or tenant_sum + amount
+        > (tenant_budget_usd if tenant_budget_usd is not None else budget_usd)
+        or user_sum + amount > (user_budget_usd if user_budget_usd is not None else budget_usd)
+        or agent_sum + amount > (agent_budget_usd if agent_budget_usd is not None else budget_usd)
     ):
         return False
     records.append({**reservation, "reserved_usd": amount, "status": "RESERVED"})

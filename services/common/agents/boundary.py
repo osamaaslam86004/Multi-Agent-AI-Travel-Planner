@@ -124,7 +124,9 @@ class AgentExecutionBoundary:
             )
 
         start_time = time.perf_counter()
-        actual_cost = 0.0
+        # Reserve conservatively on failures: a timed-out/failed call may still be billed.
+        # Only replace this ceiling when the provider returns an actual cost estimate.
+        actual_cost = cost_budget
         tokens_consumed = 0
 
         try:
