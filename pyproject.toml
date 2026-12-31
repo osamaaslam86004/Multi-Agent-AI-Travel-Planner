@@ -46,8 +46,8 @@ google = [
 test = [
     "pytest>=9.1.1",
     "pytest-asyncio>=1.5.0",
-    "mypy==2.5.0",
-    "ruff==0.17.8"
+    "mypy==2.4.1",
+    "ruff==0.17.6"
 ]
 all = ["multi-agent-travel-agent-planner[google,test]"]
 
