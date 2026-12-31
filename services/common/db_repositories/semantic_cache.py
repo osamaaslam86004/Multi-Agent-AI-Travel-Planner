@@ -114,7 +114,6 @@ async def db_record_semantic_cache_shadow_telemetry(record: dict[str, Any]) -> N
     cache_id = str(record.get("cache_id") or "").strip()
     if not tenant_id or not user_id or not cache_id:
         raise ValueError("Tenant, user, and cache identifiers are required for shadow telemetry")
-
     query_text = str(record.get("query_text") or "")
     fingerprint_key = get_settings().auth.jwt_secret_key.encode("utf-8")
     query_fingerprint = hmac.new(
