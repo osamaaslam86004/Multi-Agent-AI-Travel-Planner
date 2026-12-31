@@ -228,3 +228,136 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         inv_tenant = await mgr.invalidate_tenant("tenant_x")
         self.assertGreaterEqual(inv_tenant, 1)
         self.assertIsNone(await mgr.lookup(key2))
+
+    async def test_expired_evidence_never_receives_minimum_sixty_second_ttl(self) -> None:
+        mgr = SemanticCacheManager(enabled=True)
+        now = datetime.now(UTC)
+        expired = EvidenceRecord(
+            evidence_id="expired-flight",
+            domain="flight",
+            provider_status="AVAILABLE",
+            fetched_at=now - timedelta(hours=25),
+        )
+        self.assertEqual(mgr.calculate_composite_ttl([expired], now=now), 0)
+
+        key = mgr.build_cache_key("tenant_ttl", "user_ttl", "Flight to Rome")
+        stored = await mgr.store(key, "Stale flight itinerary", [], [expired])
+        self.assertFalse(stored)
+
+    async def test_explicit_evidence_expiry_shortens_domain_ttl(self) -> None:
+        mgr = SemanticCacheManager(enabled=True)
+        now = datetime.now(UTC)
+        evidence = EvidenceRecord(
+            evidence_id="short-lived",
+            domain="destination",
+            provider_status="AVAILABLE",
+            fetched_at=now,
+            expires_at=now + timedelta(seconds=17),
+        )
+        self.assertLessEqual(mgr.calculate_composite_ttl([evidence], now=now), 17)
+
+    async def test_prompt_version_invalidation_is_tenant_scoped(self) -> None:
+        store = InMemoryVectorStoreAdapter()
+        mgr = SemanticCacheManager(vector_store=store, enabled=True)
+        key_a = mgr.build_cache_key("tenant_a", "user_a", "Tokyo")
+        key_b = mgr.build_cache_key("tenant_b", "user_b", "Tokyo")
+        evidence = [
+            EvidenceRecord(
+                evidence_id="e1",
+                domain="destination",
+                provider_status="AVAILABLE",
+                fetched_at=datetime.now(UTC),
+            )
+        ]
+        await mgr.store(key_a, "Tenant A", [], evidence)
+        await mgr.store(key_b, "Tenant B", [], evidence)
+        removed = await mgr.invalidate_prompt_version("tenant_a", key_a.prompt_version_id)
+        self.assertEqual(removed, 1)
+        self.assertIsNone(await mgr.lookup(key_a))
+        self.assertIsNotNone(await mgr.lookup(key_b))
+
+    async def test_cache_key_rejects_empty_scope_and_query(self) -> None:
+        mgr = SemanticCacheManager()
+        with self.assertRaises(ValueError):
+            mgr.build_cache_key("", "user", "query")
+        with self.assertRaises(ValueError):
+            mgr.build_cache_key("tenant", "user", "   ")
+
+    async def test_shadow_mode_never_serves_cached_payload(self) -> None:
+        store = InMemoryVectorStoreAdapter()
+        mgr = SemanticCacheManager(vector_store=store, enabled=False, shadow_mode=True)
+        key = mgr.build_cache_key("tenant_shadow", "user_shadow", "Kyoto weekend")
+        evidence = [
+            EvidenceRecord(
+                evidence_id="e-shadow",
+                domain="destination",
+                provider_status="AVAILABLE",
+                fetched_at=datetime.now(UTC),
+            )
+        ]
+        self.assertTrue(await mgr.store(key, "Candidate only", [], evidence))
+        self.assertIsNone(await mgr.lookup(key))
+
+    async def test_cache_control_no_cache_bypasses_lookup(self) -> None:
+        store = InMemoryVectorStoreAdapter()
+        mgr = SemanticCacheManager(vector_store=store, enabled=True)
+        key = mgr.build_cache_key("tenant_no_cache", "user_no_cache", "Osaka")
+        evidence = [
+            EvidenceRecord(
+                evidence_id="e-no-cache",
+                domain="destination",
+                provider_status="AVAILABLE",
+                fetched_at=datetime.now(UTC),
+            )
+        ]
+        await mgr.store(key, "Cached output", [], evidence)
+        self.assertIsNone(await mgr.lookup(key, cache_control_no_cache=True))
+
+    async def test_malformed_serialized_evidence_timestamp_fails_closed(self) -> None:
+        mgr = SemanticCacheManager(enabled=True)
+        ttl = mgr.calculate_composite_ttl([{"domain": "flight", "fetched_at": "not-a-timestamp"}])
+        self.assertEqual(ttl, 0)
+
+    async def test_expired_hit_is_deleted_with_tenant_scope(self) -> None:
+        store = InMemoryVectorStoreAdapter()
+        mgr = SemanticCacheManager(vector_store=store, enabled=True)
+        key = mgr.build_cache_key("tenant_expired", "user_expired", "Flight to Bern")
+        payload = {
+            "itinerary_id": "itin_expired",
+            "tenant_id": key.tenant_id,
+            "user_id": key.user_id,
+            "query_text": key.query_text,
+            "synthesized_text": "Expired itinerary",
+            "claims": [],
+            "evidence_records": [],
+            "created_at_iso": datetime.now(UTC).isoformat(),
+            "min_expires_at_iso": (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+        }
+        vector = await mgr.embedding_provider.generate_embedding(key.query_text)
+        await store.upsert(
+            key.tenant_id,
+            vector,
+            {"tenant_id": key.tenant_id, **key.to_lookup_filter(), "payload": payload},
+        )
+        self.assertIsNone(await mgr.lookup(key))
+        self.assertEqual(store._store, {})
+
+    async def test_semantic_match_can_reuse_different_query_wording(self) -> None:
+        store = InMemoryVectorStoreAdapter()
+        mgr = SemanticCacheManager(vector_store=store, enabled=True)
+        key = mgr.build_cache_key("tenant_semantic", "user_semantic", "Plan a trip to Tokyo")
+        evidence = [
+            EvidenceRecord(
+                evidence_id="e-semantic",
+                domain="destination",
+                provider_status="AVAILABLE",
+                fetched_at=datetime.now(UTC),
+            )
+        ]
+        await mgr.store(key, "Tokyo itinerary", [], evidence)
+        entry = next(iter(store._store.values()))
+        entry["metadata"]["payload"]["query_text"] = "Create a Tokyo travel plan"
+        result = await mgr.lookup(key)
+        self.assertIsNotNone(result)
+        if result:
+            self.assertEqual(result.synthesized_text, "Tokyo itinerary")

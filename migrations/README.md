@@ -1,21 +1,21 @@
 # TravelBrain AI Alembic Schema
 ## Fresh Database Baseline
-This repository intentionally keeps consolidated revisions for a fresh database rebuild. The previous revision history (001 through 010, including 004b, 006, 007, and 008) has been retired and consolidated.
+This repository intentionally keeps consolidated revisions for a fresh database rebuild. The legacy revision history (001 through 010, including the former 006, 007, and 008 revisions) has been retired and consolidated. The current semantic-cache revision is `006_semantic_cache_schema`.
 | Revision | File | Scope |
 |---|---|---|
 | `002_enterprise_identity_schema` | `002_enterprise_identity_schema.py` | Phase 2 identity, organization, federation, SSO and SCIM tables |
 | `003_database_persistence_and_data_lifecycle` | `003_database_persistence_and_data_lifecycle.py` | Phase 3 core persistence, domain expansion, runtime identity tables, strict tenant RLS, retention attributes and indexes |
-| `004_semantic_cache_schema` | `004_semantic_cache_schema.py` | Phase 6 enterprise semantic cache vector schema: pgvector extension, tenant-isolated vector table (`tenant_iso_semantic_cache`), Row-Level Security isolation policy, lookup index, and composite expiry index |
 | `004_trip_lifecycle_workflow_management` | `004_trip_lifecycle_workflow_management.py` | Phase 4 trip lifecycle, workflow attempts, cancellation fencing and processed-event idempotency |
 | `005_agent_expansion` | `005_ai_plateform_personalization_and_intelligence.py` | Consolidated Phase 6 AI platform schema: generation ledger, usage/budget accounting, preferences & personalization audit, provider quality & provenance, prompt activation pointers & activation audit, tenant hard-constraint policy persistence, and shadow policy (routing & claim validation) comparison audit tables |
+| `006_semantic_cache_schema` | `004_semantic_cache_schema.py` | Phase 6 enterprise semantic cache vector schema: pgvector extension, tenant-isolated vector table (`tenant_iso_semantic_cache`), Row-Level Security isolation policy, lookup index, composite expiry index, and HNSW cosine-vector index |
 
-**Alembic head:** `005_agent_expansion`.
+**Alembic head:** `006_semantic_cache_schema`.
 
 ### Consolidation & Semantic Cache Note
-The Phase 6 AI platform schema additions are consolidated into revision `005_agent_expansion` (`005_ai_plateform_personalization_and_intelligence.py`), while Phase 6 Enterprise Semantic Caching schema is managed via revision `004_semantic_cache_schema` (`004_semantic_cache_schema.py`).
+The Phase 6 AI platform schema additions are consolidated into revision `005_agent_expansion` (`005_ai_plateform_personalization_and_intelligence.py`), and Phase 6 Enterprise Semantic Caching schema follows it via revision `006_semantic_cache_schema` (`004_semantic_cache_schema.py`).
 
 The Phase 6 schema baseline includes:
-- **Enterprise Semantic Cache Vector Store (`004_semantic_cache_schema.py`)**: Enables the `vector` extension and creates `tenant_iso_semantic_cache` with pgvector 1536-dimensional query vectors, serialized JSONB itinerary payloads, preference fingerprinting (`preference_hash`), prompt version tagging, and composite TTL expiry tracking (`min_expires_at`). Enforces strict PostgreSQL Row-Level Security policy (`tenant_isolation_semantic_cache_policy`) and tenant-scoped compound indices (`idx_semantic_cache_lookup` and `idx_semantic_cache_expiry`).
+- **Enterprise Semantic Cache Vector Store (`004_semantic_cache_schema.py`)**: Enables the `vector` extension and creates `tenant_iso_semantic_cache` with pgvector 1536-dimensional query vectors, serialized JSONB itinerary payloads, preference fingerprinting (`preference_hash`), prompt version tagging, and composite TTL expiry tracking (`min_expires_at`). Enforces strict PostgreSQL Row-Level Security policy (`tenant_isolation_semantic_cache_policy`) and tenant-scoped compound indices (`idx_semantic_cache_lookup`, `idx_semantic_cache_expiry`, and `idx_semantic_cache_vector_hnsw`).
 - **AI Generation Ledger & Usage Attribution**: `ai_generation_records`, `provider_usage`, `llm_budget_reservations`, `provider_quality_observations`, and `llm_usage.generation_id` linkage.
 - **Personalization & Preference Audit**: `user_preferences` expansion (weights & expirations) and `user_preference_audit` table.
 - **Prompt Governance & Activation**: `prompt_active_pointers` and `prompt_activation_audit` tables with scope and tenant-level override audit history.

@@ -1,7 +1,8 @@
 """Enterprise Semantic Cache Manager for TravelBrain AI.
 Implements 4-Gate Governance:
 1. Documented Threat Model (Security checks, prompt injection defense, claim attribution)
-2. User and Multi-Tenant Isolation (PGvector RLS, metadata pre-filtering, user preference fingerprinting)
+2. User and Multi-Tenant Isolation (PGvector RLS, metadata pre-filtering,
+   user preference fingerprinting)
 3. Multi-Domain Composite TTL & Invalidation Engine (DomainTTL decay, event-driven purge)
 4. Measured Baseline, Shadow Audit & Telemetry Integration.
 """
@@ -70,6 +71,8 @@ class CachedItineraryPayload:
     def is_fresh(self, now: datetime | None = None) -> bool:
         """Evaluates whether all underlying evidence records remain within valid TTL windows."""
         ref_time = now or datetime.now(UTC)
+        if ref_time.tzinfo is None:
+            ref_time = ref_time.replace(tzinfo=UTC)
         try:
             expires_at = datetime.fromisoformat(self.min_expires_at_iso)
             if expires_at.tzinfo is None:
@@ -101,10 +104,12 @@ class LocalEmbeddingProvider(EmbeddingProvider):
     """Deterministic 1536-dim embedding generator for testing and offline execution."""
 
     def __init__(self, dimension: int = 1536) -> None:
+        if dimension <= 0:
+            raise ValueError("Embedding dimension must be positive")
         self.dimension = dimension
 
     async def generate_embedding(self, text: str) -> list[float]:
-        """Generates a deterministic L2-normalized vector embedding based on text hash and token trigrams."""
+        """Generate a deterministic L2-normalized hash/trigram vector for tests."""
         clean_text = text.strip().lower()
         raw_vector = [0.0] * self.dimension
         # Seed vector components from SHA-512 chunks
@@ -176,6 +181,8 @@ class InMemoryVectorStoreAdapter(VectorStoreAdapter):
         top_k: int = 1,
         min_score: float = 0.95,
     ) -> list[VectorSearchResult]:
+        if top_k <= 0 or not math.isfinite(min_score) or not -1.0 <= min_score <= 1.0:
+            raise ValueError("top_k and min_score must be within valid bounds")
         results: list[VectorSearchResult] = []
         for cache_id, entry in self._store.items():
             metadata = entry["metadata"]
@@ -197,7 +204,9 @@ class InMemoryVectorStoreAdapter(VectorStoreAdapter):
         vector: list[float],
         metadata: dict[str, Any],
     ) -> str:
-        cache_id = str(metadata.get("cache_id") or f"cache_{uuid.uuid4().hex[:12]}")
+        if not vector or any(not math.isfinite(value) for value in vector):
+            raise ValueError("Vector must contain finite values")
+        cache_id = str(metadata.get("cache_id") or f"cache_{uuid.uuid4().hex}")
         self._store[cache_id] = {
             "tenant_id": tenant_id,
             "vector": vector,
@@ -231,7 +240,14 @@ class PgvectorStoreAdapter(VectorStoreAdapter):
     ) -> list[VectorSearchResult]:
         from services.common.db_repositories.connections import get_tenant_conn
 
-        tenant_id = str(filter_metadata.get("tenant_id", "default"))
+        tenant_id = str(filter_metadata.get("tenant_id", "")).strip()
+        required_scope = ("tenant_id", "user_id", "preference_hash", "prompt_version_id")
+        if any(not str(filter_metadata.get(field, "")).strip() for field in required_scope):
+            raise ValueError("Tenant, user, preference, and prompt scope are required")
+        if top_k <= 0 or not math.isfinite(min_score) or not -1.0 <= min_score <= 1.0:
+            raise ValueError("top_k and min_score must be within valid bounds")
+        if len(vector) != 1536 or any(not math.isfinite(value) for value in vector):
+            raise ValueError("Pgvector embeddings must contain 1536 finite values")
         vector_str = "[" + ",".join(str(v) for v in vector) + "]"
         async with get_tenant_conn(tenant_id, service_name="semantic_cache") as conn:
             if not conn:
@@ -269,6 +285,9 @@ class PgvectorStoreAdapter(VectorStoreAdapter):
                     payload_dict = (
                         json.loads(resp_json) if isinstance(resp_json, str) else resp_json
                     )
+                    if not isinstance(payload_dict, dict):
+                        logger.warning("Ignoring malformed semantic cache payload %s", cid)
+                        continue
                     results.append(
                         VectorSearchResult(
                             cache_id=str(cid),
@@ -286,6 +305,16 @@ class PgvectorStoreAdapter(VectorStoreAdapter):
     ) -> str:
         from services.common.db_repositories.connections import get_tenant_conn
 
+        if len(vector) != 1536 or any(not math.isfinite(value) for value in vector):
+            raise ValueError("Pgvector embeddings must contain 1536 finite values")
+        required_scope = ("user_id", "preference_hash", "prompt_version_id")
+        if not tenant_id or any(
+            not str(metadata.get(field, "")).strip() for field in required_scope
+        ):
+            raise ValueError("Tenant, user, preference, and prompt scope are required")
+        metadata_tenant = metadata.get("tenant_id")
+        if metadata_tenant is not None and str(metadata_tenant) != tenant_id:
+            raise ValueError("Vector metadata tenant does not match write tenant")
         cache_id = str(metadata.get("cache_id") or str(uuid.uuid4()))
         vector_str = "[" + ",".join(str(v) for v in vector) + "]"
         payload = metadata.get("payload", {})
@@ -298,8 +327,18 @@ class PgvectorStoreAdapter(VectorStoreAdapter):
                             cache_id, tenant_id, user_id, preference_hash,
                             prompt_version_id, destination_geohash, query_text,
                             query_vector, response_json, min_expires_at
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector, %s::jsonb, %s::timestamptz)
+                        ) VALUES (
+                            %s, %s, %s, %s, %s, %s, %s,
+                            %s::vector, %s::jsonb, %s::timestamptz
+                        )
                         ON CONFLICT (cache_id) DO UPDATE SET
+                            tenant_id = EXCLUDED.tenant_id,
+                            user_id = EXCLUDED.user_id,
+                            preference_hash = EXCLUDED.preference_hash,
+                            prompt_version_id = EXCLUDED.prompt_version_id,
+                            destination_geohash = EXCLUDED.destination_geohash,
+                            query_text = EXCLUDED.query_text,
+                            query_vector = EXCLUDED.query_vector,
                             response_json = EXCLUDED.response_json,
                             min_expires_at = EXCLUDED.min_expires_at;
                     """
@@ -323,20 +362,21 @@ class PgvectorStoreAdapter(VectorStoreAdapter):
     async def delete_by_filter(self, filter_metadata: dict[str, Any]) -> int:
         from services.common.db_repositories.connections import get_tenant_conn
 
-        tenant_id = str(filter_metadata.get("tenant_id", "default"))
+        tenant_id = str(filter_metadata.get("tenant_id", "")).strip()
+        if not tenant_id:
+            raise ValueError("Tenant scope is required for semantic cache deletion")
+        allowed_columns = {"cache_id", "user_id", "prompt_version_id", "preference_hash"}
+        predicates = ["tenant_id = %s"]
+        values: list[Any] = [tenant_id]
+        for column in sorted(allowed_columns):
+            if column in filter_metadata:
+                predicates.append(f"{column} = %s")
+                values.append(filter_metadata[column])
+        query = "DELETE FROM tenant_iso_semantic_cache WHERE " + " AND ".join(predicates)
         async with get_tenant_conn(tenant_id, service_name="semantic_cache") as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
-                    if "user_id" in filter_metadata:
-                        await cur.execute(
-                            "DELETE FROM tenant_iso_semantic_cache WHERE tenant_id=%s AND user_id=%s",
-                            (tenant_id, filter_metadata["user_id"]),
-                        )
-                    else:
-                        await cur.execute(
-                            "DELETE FROM tenant_iso_semantic_cache WHERE tenant_id=%s",
-                            (tenant_id,),
-                        )
+                    await cur.execute(query, tuple(values))
                     return int(cur.rowcount or 0)
         return 0
 
@@ -357,6 +397,8 @@ class SemanticCacheManager:
     ) -> None:
         self.vector_store = vector_store or InMemoryVectorStoreAdapter()
         self.embedding_provider = embedding_provider or LocalEmbeddingProvider()
+        if not math.isfinite(similarity_threshold) or not -1.0 <= similarity_threshold <= 1.0:
+            raise ValueError("Similarity threshold must be between -1.0 and 1.0")
         self.similarity_threshold = similarity_threshold
         self.enabled = enabled
         self.shadow_mode = shadow_mode
@@ -366,7 +408,9 @@ class SemanticCacheManager:
         """Computes SHA-256 fingerprint of normalized user preferences."""
         if not preferences:
             return "0" * 64
-        serialized = json.dumps(preferences, sort_keys=True, default=str)
+        serialized = json.dumps(
+            preferences, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+        )
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
     def build_cache_key(
@@ -378,7 +422,11 @@ class SemanticCacheManager:
         prompt_version_id: str = "v2.4",
     ) -> SemanticCacheKey:
         """Constructs scrubbed, tenant-isolated semantic cache key."""
+        if not tenant_id.strip() or not user_id.strip() or not prompt_version_id.strip():
+            raise ValueError("Tenant, user, and prompt version identifiers are required")
         clean_query = redact_pii(raw_query).strip().lower()
+        if not clean_query:
+            raise ValueError("Semantic cache query cannot be empty after PII redaction")
         pref_hash = self.compute_preference_hash(preferences)
         return SemanticCacheKey(
             tenant_id=tenant_id,
@@ -417,6 +465,7 @@ class SemanticCacheManager:
         has_corporate_discount: bool = False,
         active_travel_advisories: bool = False,
         force_live: bool = False,
+        cache_control_no_cache: bool = False,
     ) -> CachedItineraryPayload | None:
         """Executes Gate-Checked Vector Cache Lookup.
         Returns cached payload if security checks pass, similarity >= threshold, and
@@ -429,6 +478,7 @@ class SemanticCacheManager:
             has_corporate_discount=has_corporate_discount,
             active_travel_advisories=active_travel_advisories,
             force_live=force_live,
+            cache_control_no_cache=cache_control_no_cache,
         )
         if bypassed:
             logger.info(
@@ -452,8 +502,21 @@ class SemanticCacheManager:
         if not results:
             return None
         match = results[0]
-        payload_data = match.metadata["payload"]
-        cached_payload = CachedItineraryPayload(**payload_data)
+        payload_data = match.metadata.get("payload")
+        if not isinstance(payload_data, dict):
+            logger.warning("Ignoring malformed semantic cache payload %s", match.cache_id)
+            return None
+        try:
+            cached_payload = CachedItineraryPayload(**payload_data)
+        except (TypeError, ValueError):
+            logger.warning("Ignoring incompatible semantic cache payload %s", match.cache_id)
+            return None
+        if (
+            cached_payload.tenant_id != cache_key.tenant_id
+            or cached_payload.user_id != cache_key.user_id
+        ):
+            logger.error("Semantic cache payload scope mismatch for cache entry %s", match.cache_id)
+            return None
         cached_payload.cosine_similarity_score = match.score
         # Gate 3: Composite TTL Freshness Verification
         if not cached_payload.is_fresh():
@@ -461,7 +524,9 @@ class SemanticCacheManager:
                 "Semantic cache match expired for tenant %s. Invalidating.",
                 cache_key.tenant_id,
             )
-            await self.vector_store.delete_by_filter({"cache_id": match.cache_id})
+            await self.vector_store.delete_by_filter(
+                {"tenant_id": cache_key.tenant_id, "cache_id": match.cache_id}
+            )
             return None
         # Gate 3.1: Preserved Claim Attribution Validation
         if cached_payload.claims:
@@ -477,11 +542,15 @@ class SemanticCacheManager:
                     return None
         # Gate 4: Telemetry Audit
         logger.info(
-            "Semantic cache HIT (Score: %.4f, Shadow: %s) for tenant %s",
+            "Semantic cache HIT (Score: %.4f, Shadow: %s, Serving: %s) for tenant %s",
             match.score,
             self.shadow_mode,
+            self.enabled,
             cache_key.tenant_id,
         )
+        # Shadow mode may measure candidate hits but must never serve cached output.
+        if not self.enabled:
+            return None
         return cached_payload
 
     def calculate_composite_ttl(
@@ -489,13 +558,16 @@ class SemanticCacheManager:
         evidence_records: Sequence[EvidenceRecord | dict[str, Any]],
         now: datetime | None = None,
     ) -> int:
-        """Pillar 3: Calculates strict composite TTL for an itinerary based on the minimum remaining lifespan of underlying domain evidence."""
+        """Calculate the strict minimum remaining TTL across itinerary evidence."""
         ref_time = now or datetime.now(UTC)
+        if ref_time.tzinfo is None:
+            ref_time = ref_time.replace(tzinfo=UTC)
         min_remaining_seconds = float(DomainTTL.DEFAULT)
         for rec in evidence_records:
             if isinstance(rec, EvidenceRecord):
                 domain = rec.domain
                 fetched_at = rec.fetched_at
+                invalid_timestamp = False
             else:
                 domain = str(rec.get("domain", "default"))
                 fetched_at_raw = rec.get("fetched_at")
@@ -508,16 +580,33 @@ class SemanticCacheManager:
                         fetched_at = None
                 else:
                     fetched_at = None
+                invalid_timestamp = (
+                    isinstance(fetched_at_raw, str) and bool(fetched_at_raw) and fetched_at is None
+                )
             d_ttl = CacheKeyManager.get_default_ttl(domain)
-            if fetched_at:
+            if isinstance(rec, dict) and invalid_timestamp:
+                remaining = 0.0
+            elif fetched_at:
                 if fetched_at.tzinfo is None:
                     fetched_at = fetched_at.replace(tzinfo=UTC)
-                elapsed = (ref_time - fetched_at).total_seconds()
+                elapsed = max(0.0, (ref_time - fetched_at).total_seconds())
                 remaining = max(0.0, float(d_ttl) - elapsed)
             else:
                 remaining = float(d_ttl)
+            explicit_expiry = (
+                rec.expires_at if isinstance(rec, EvidenceRecord) else rec.get("expires_at")
+            )
+            if isinstance(explicit_expiry, str) and explicit_expiry:
+                try:
+                    explicit_expiry = datetime.fromisoformat(explicit_expiry)
+                except ValueError:
+                    explicit_expiry = ref_time
+            if isinstance(explicit_expiry, datetime):
+                if explicit_expiry.tzinfo is None:
+                    explicit_expiry = explicit_expiry.replace(tzinfo=UTC)
+                remaining = min(remaining, max(0.0, (explicit_expiry - ref_time).total_seconds()))
             min_remaining_seconds = min(min_remaining_seconds, remaining)
-        return max(60, int(min_remaining_seconds))
+        return max(0, int(min_remaining_seconds))
 
     async def store(
         self,
@@ -528,6 +617,8 @@ class SemanticCacheManager:
         warnings: list[str] | None = None,
     ) -> bool:
         """Stores validated itinerary payload in vector index with strict composite TTL decay."""
+        if not self.enabled and not self.shadow_mode:
+            return False
         # Refuse caching if claims contain UNSUPPORTED or CONFLICTED items
         for c in claims:
             st = c.status.value if isinstance(c, Claim) else c.get("status")
@@ -540,12 +631,15 @@ class SemanticCacheManager:
                 return False
         now = datetime.now(UTC)
         min_ttl_seconds = self.calculate_composite_ttl(evidence_records, now=now)
+        if min_ttl_seconds <= 0:
+            logger.info("Skipping semantic cache write because evidence is already stale")
+            return False
         expires_at_dt = datetime.fromtimestamp(now.timestamp() + min_ttl_seconds, UTC)
         claims_serialized = [asdict(c) if isinstance(c, Claim) else c for c in claims]
         evidence_serialized = [
             asdict(e) if isinstance(e, EvidenceRecord) else e for e in evidence_records
         ]
-        cache_id = f"cache_{hashlib.md5(f'{cache_key.tenant_id}:{cache_key.query_text}:{now.isoformat()}'.encode()).hexdigest()[:16]}"
+        cache_id = f"cache_{uuid.uuid4().hex}"
         payload = CachedItineraryPayload(
             itinerary_id=f"itin_{uuid.uuid4().hex[:12]}",
             tenant_id=cache_key.tenant_id,
@@ -601,9 +695,11 @@ class SemanticCacheManager:
         )
         return count
 
-    async def invalidate_prompt_version(self, prompt_version_id: str) -> int:
-        """Purges semantic vector cache entries matching an outdated prompt version."""
-        count = await self.vector_store.delete_by_filter({"prompt_version_id": prompt_version_id})
+    async def invalidate_prompt_version(self, tenant_id: str, prompt_version_id: str) -> int:
+        """Purges outdated prompt entries within one tenant security boundary."""
+        count = await self.vector_store.delete_by_filter(
+            {"tenant_id": tenant_id, "prompt_version_id": prompt_version_id}
+        )
         logger.info(
             "Invalidated %d semantic cache entries for prompt version %s",
             count,

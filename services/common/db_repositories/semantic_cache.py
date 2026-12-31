@@ -1,8 +1,9 @@
 """Database Repository for Tenant-Isolated Semantic Cache Persistence (Pillar 2 & RLS Parity)."""
 
-import hashlib
 import json
 import logging
+import math
+import uuid
 from typing import Any
 
 from services.common.db_repositories.connections import get_tenant_conn, init_db_pool
@@ -22,8 +23,16 @@ async def db_save_semantic_cache_entry(
     cache_id: str | None = None,
 ) -> str:
     """Saves a vector semantic cache payload under strict PostgreSQL Row-Level Security."""
+    if not tenant_id.strip() or not user_id.strip():
+        raise ValueError("Tenant and user identifiers are required")
+    if len(query_vector) != 1536 or any(not math.isfinite(value) for value in query_vector):
+        raise ValueError("Semantic cache vectors must contain 1536 finite values")
+    if not preference_hash.strip() or not prompt_version_id.strip():
+        raise ValueError("Preference fingerprint and prompt version are required")
+    if not query_text.strip():
+        raise ValueError("Semantic cache query cannot be empty")
     vector_str = "[" + ",".join(str(v) for v in query_vector) + "]"
-    cid = cache_id or f"cache_{hashlib.md5(f'{tenant_id}:{query_text}'.encode()).hexdigest()[:16]}"
+    cid = cache_id or f"cache_{uuid.uuid4().hex}"
     try:
         pool = await init_db_pool(allow_fallback=True)
     except Exception:  # noqa: BLE001
@@ -37,8 +46,18 @@ async def db_save_semantic_cache_entry(
                             cache_id, tenant_id, user_id, preference_hash,
                             prompt_version_id, destination_geohash, query_text,
                             query_vector, response_json, min_expires_at
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector, %s::jsonb, %s::timestamptz)
+                        ) VALUES (
+                            %s, %s, %s, %s, %s, %s, %s,
+                            %s::vector, %s::jsonb, %s::timestamptz
+                        )
                         ON CONFLICT (cache_id) DO UPDATE SET
+                            tenant_id = EXCLUDED.tenant_id,
+                            user_id = EXCLUDED.user_id,
+                            preference_hash = EXCLUDED.preference_hash,
+                            prompt_version_id = EXCLUDED.prompt_version_id,
+                            destination_geohash = EXCLUDED.destination_geohash,
+                            query_text = EXCLUDED.query_text,
+                            query_vector = EXCLUDED.query_vector,
                             response_json = EXCLUDED.response_json,
                             min_expires_at = EXCLUDED.min_expires_at;
                     """

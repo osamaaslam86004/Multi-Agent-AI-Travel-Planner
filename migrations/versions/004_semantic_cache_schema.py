@@ -1,14 +1,14 @@
 """Database Persistence and Row-Level Security for Enterprise Semantic Cache (Phase 6).
 
-Revision ID: 004_semantic_cache_schema
-Revises: 003_database_persistence_and_data_lifecycle
+Revision ID: 006_semantic_cache_schema
+Revises: 005_agent_expansion
 Create Date: 2026-12-30 10:00:00.000000
 """
 
 from alembic import op
 
-revision = "004_semantic_cache_schema"
-down_revision = "003_database_persistence_and_data_lifecycle"
+revision = "006_semantic_cache_schema"
+down_revision = "005_agent_expansion"
 branch_labels = None
 depends_on = None
 
@@ -21,7 +21,7 @@ def upgrade() -> None:
     op.execute("""
         CREATE TABLE IF NOT EXISTS tenant_iso_semantic_cache (
             cache_id VARCHAR(64) PRIMARY KEY,
-            tenant_id VARCHAR(64) NOT NULL,
+            tenant_id VARCHAR(64) NOT NULL REFERENCES tenants(tenant_id) ON DELETE CASCADE,
             user_id VARCHAR(64) NOT NULL,
             preference_hash VARCHAR(64) NOT NULL,
             prompt_version_id VARCHAR(32) NOT NULL,
@@ -36,11 +36,16 @@ def upgrade() -> None:
 
     # 3. Enable PostgreSQL Row-Level Security
     op.execute("ALTER TABLE tenant_iso_semantic_cache ENABLE ROW LEVEL SECURITY;")
+    op.execute("ALTER TABLE tenant_iso_semantic_cache FORCE ROW LEVEL SECURITY;")
 
-    # 4. Create RLS Isolation Policy
+    # Re-runnable for databases where the table predates this migration revision.
+    op.execute(
+        "DROP POLICY IF EXISTS tenant_isolation_semantic_cache_policy ON tenant_iso_semantic_cache;"
+    )
     op.execute("""
         CREATE POLICY tenant_isolation_semantic_cache_policy ON tenant_iso_semantic_cache
-            USING (tenant_id = current_setting('app.current_tenant_id', true));
+            USING (tenant_id = current_setting('app.current_tenant_id', true))
+            WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
     """)
 
     # 5. Create Scoped Indices
@@ -52,6 +57,13 @@ def upgrade() -> None:
     op.execute("""
         CREATE INDEX IF NOT EXISTS idx_semantic_cache_expiry
         ON tenant_iso_semantic_cache (min_expires_at);
+    """)
+
+    # Keep the HNSW predicate immutable: expiry is enforced in the lookup query,
+    # not in a partial-index predicate (clock_timestamp()/now() are volatile).
+    op.execute("""
+        CREATE INDEX IF NOT EXISTS idx_semantic_cache_vector_hnsw
+        ON tenant_iso_semantic_cache USING hnsw (query_vector vector_cosine_ops);
     """)
 
 
