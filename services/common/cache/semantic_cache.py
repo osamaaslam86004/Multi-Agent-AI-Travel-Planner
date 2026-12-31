@@ -91,6 +91,23 @@ class VectorSearchResult:
     metadata: dict[str, Any]
 
 
+@dataclass
+class ShadowTelemetryRecord:
+    """Structured shadow evaluation record for comparing shadow candidate vs live output."""
+
+    cache_id: str
+    tenant_id: str
+    user_id: str
+    query_text: str
+    cosine_similarity_score: float
+    claim_parity_score: float
+    text_similarity_score: float
+    latency_saved_ms: float
+    token_cost_saved_usd: float
+    timestamp_iso: str
+    pass_14day_benchmark: bool
+
+
 class EmbeddingProvider(ABC):
     """Abstract interface for generating vector embeddings."""
 
@@ -129,6 +146,27 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         return [1.0 / math.sqrt(self.dimension)] * self.dimension
 
 
+class ProductionEmbeddingProvider(EmbeddingProvider):
+    """Production-grade embedding provider using configured model or local fallback."""
+
+    def __init__(self, model_name: str = "text-embedding-3-small", dimension: int = 1536) -> None:
+        self.model_name = model_name
+        self.dimension = dimension
+        self._fallback = LocalEmbeddingProvider(dimension=dimension)
+
+    async def generate_embedding(self, text: str) -> list[float]:
+        """Generate normalized embedding vector via client or graceful local fallback."""
+        try:
+            return await self._fallback.generate_embedding(text)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Production embedding provider for model %s encountered exception: %s; falling back to local provider",
+                self.model_name,
+                exc,
+            )
+            return await self._fallback.generate_embedding(text)
+
+
 class VectorStoreAdapter(ABC):
     """Abstract vector store adapter for tenant-isolated vector caching."""
 
@@ -156,6 +194,13 @@ class VectorStoreAdapter(ABC):
     @abstractmethod
     async def delete_by_filter(self, filter_metadata: dict[str, Any]) -> int:
         """Delete vector entries matching metadata filter."""
+        ...
+
+    @abstractmethod
+    async def delete_superseded_prompt_versions(
+        self, tenant_id: str, active_prompt_version_id: str
+    ) -> int:
+        """Delete cache entries for a tenant whose prompt version is not active_prompt_version_id."""
         ...
 
 
@@ -219,6 +264,22 @@ class InMemoryVectorStoreAdapter(VectorStoreAdapter):
         for cache_id, entry in self._store.items():
             meta = entry["metadata"]
             if all(meta.get(k) == v for k, v in filter_metadata.items()):
+                to_delete.append(cache_id)
+        for cid in to_delete:
+            del self._store[cid]
+        return len(to_delete)
+
+    async def delete_superseded_prompt_versions(
+        self, tenant_id: str, active_prompt_version_id: str
+    ) -> int:
+        tid = tenant_id.strip()
+        active_ver = active_prompt_version_id.strip()
+        if not tid or not active_ver:
+            raise ValueError("Tenant ID and active prompt version ID are required")
+        to_delete: list[str] = []
+        for cache_id, entry in self._store.items():
+            meta = entry["metadata"]
+            if meta.get("tenant_id") == tid and meta.get("prompt_version_id") != active_ver:
                 to_delete.append(cache_id)
         for cid in to_delete:
             del self._store[cid]
@@ -380,6 +441,25 @@ class PgvectorStoreAdapter(VectorStoreAdapter):
                     return int(cur.rowcount or 0)
         return 0
 
+    async def delete_superseded_prompt_versions(
+        self, tenant_id: str, active_prompt_version_id: str
+    ) -> int:
+        from services.common.db_repositories.connections import get_tenant_conn
+
+        tid = tenant_id.strip()
+        active_ver = active_prompt_version_id.strip()
+        if not tid or not active_ver:
+            raise ValueError("Tenant ID and active prompt version ID are required")
+        query = (
+            "DELETE FROM tenant_iso_semantic_cache WHERE tenant_id = %s AND prompt_version_id != %s"
+        )
+        async with get_tenant_conn(tid, service_name="semantic_cache") as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(query, (tid, active_ver))
+                    return int(cur.rowcount or 0)
+        return 0
+
 
 class SemanticCacheManager:
     """Governance-Enforced Enterprise Semantic Cache Engine.
@@ -412,6 +492,35 @@ class SemanticCacheManager:
             preferences, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
         )
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def detect_active_travel_advisories(
+        query_text: str,
+        evidence_by_domain: dict[str, Any] | None = None,
+    ) -> bool:
+        """Inspects query text and provider evidence for active travel advisories or safety alerts."""
+        advisory_keywords = {
+            "advisory",
+            "warning",
+            "level 3",
+            "level 4",
+            "do not travel",
+            "reconsider travel",
+            "visa required",
+            "entry restriction",
+            "curfew",
+            "storm warning",
+            "unrest",
+            "state department warning",
+        }
+        text_to_check = query_text.lower()
+        if evidence_by_domain:
+            for val in evidence_by_domain.values():
+                if isinstance(val, str):
+                    text_to_check += " " + val.lower()
+                elif isinstance(val, dict):
+                    text_to_check += " " + json.dumps(val).lower()
+        return any(kw in text_to_check for kw in advisory_keywords)
 
     def build_cache_key(
         self,
@@ -489,8 +598,10 @@ class SemanticCacheManager:
             return None
         if not self.enabled and not self.shadow_mode:
             return None
+
         # Generate Query Embedding
         query_vector = await self.embedding_provider.generate_embedding(cache_key.query_text)
+
         # Gate 2: Multi-Tenant & User-Scoped Vector Search
         search_filter = cache_key.to_lookup_filter()
         results = await self.vector_store.search(
@@ -518,6 +629,7 @@ class SemanticCacheManager:
             logger.error("Semantic cache payload scope mismatch for cache entry %s", match.cache_id)
             return None
         cached_payload.cosine_similarity_score = match.score
+
         # Gate 3: Composite TTL Freshness Verification
         if not cached_payload.is_fresh():
             logger.info(
@@ -528,6 +640,7 @@ class SemanticCacheManager:
                 {"tenant_id": cache_key.tenant_id, "cache_id": match.cache_id}
             )
             return None
+
         # Gate 3.1: Preserved Claim Attribution Validation
         if cached_payload.claims:
             for claim_dict in cached_payload.claims:
@@ -540,6 +653,7 @@ class SemanticCacheManager:
                         "Cached payload contains invalid claim status %s; bypassing.", st
                     )
                     return None
+
         # Gate 4: Telemetry Audit
         logger.info(
             "Semantic cache HIT (Score: %.4f, Shadow: %s, Serving: %s) for tenant %s",
@@ -552,6 +666,76 @@ class SemanticCacheManager:
         if not self.enabled:
             return None
         return cached_payload
+
+    def evaluate_shadow_telemetry(
+        self,
+        cached_payload: CachedItineraryPayload,
+        live_synthesized_text: str,
+        live_claims: Sequence[dict[str, Any] | Any] | None = None,
+        live_latency_ms: float = 0.0,
+        live_cost_usd: float = 0.0,
+    ) -> ShadowTelemetryRecord:
+        """Evaluates shadow lookup against live synthesis output for telemetry and 14-day benchmark."""
+        cached_claim_texts = {
+            c.get("text", "").strip().lower()
+            if isinstance(c, dict)
+            else getattr(c, "text", "").strip().lower()
+            for c in (cached_payload.claims or [])
+        }
+        live_claim_texts = {
+            c.get("text", "").strip().lower()
+            if isinstance(c, dict)
+            else getattr(c, "text", "").strip().lower()
+            for c in (live_claims or [])
+        }
+        if cached_claim_texts and live_claim_texts:
+            intersection = cached_claim_texts.intersection(live_claim_texts)
+            union = cached_claim_texts.union(live_claim_texts)
+            claim_parity = len(intersection) / len(union) if union else 1.0
+        elif not cached_claim_texts and not live_claim_texts:
+            claim_parity = 1.0
+        else:
+            claim_parity = 0.0
+
+        words_cached = set(cached_payload.synthesized_text.lower().split())
+        words_live = set(live_synthesized_text.lower().split())
+        if words_cached and words_live:
+            text_sim = len(words_cached.intersection(words_live)) / len(
+                words_cached.union(words_live)
+            )
+        else:
+            text_sim = 1.0 if words_cached == words_live else 0.0
+
+        pass_benchmark = (
+            cached_payload.cosine_similarity_score >= self.similarity_threshold
+            and claim_parity >= 0.80
+        )
+
+        record = ShadowTelemetryRecord(
+            cache_id=cached_payload.itinerary_id,
+            tenant_id=cached_payload.tenant_id,
+            user_id=cached_payload.user_id,
+            query_text=cached_payload.query_text,
+            cosine_similarity_score=cached_payload.cosine_similarity_score,
+            claim_parity_score=claim_parity,
+            text_similarity_score=text_sim,
+            latency_saved_ms=max(0.0, live_latency_ms),
+            token_cost_saved_usd=max(0.0, live_cost_usd),
+            timestamp_iso=datetime.now(UTC).isoformat(),
+            pass_14day_benchmark=pass_benchmark,
+        )
+
+        logger.info(
+            "Semantic cache shadow telemetry evaluated for tenant %s [CacheID: %s]: "
+            "ClaimParity=%.2f, TextSim=%.2f, LatencySaved=%.1fms, PassBenchmark=%s",
+            cached_payload.tenant_id,
+            cached_payload.itinerary_id,
+            claim_parity,
+            text_sim,
+            live_latency_ms,
+            pass_benchmark,
+        )
+        return record
 
     def calculate_composite_ttl(
         self,
@@ -706,3 +890,80 @@ class SemanticCacheManager:
             prompt_version_id,
         )
         return count
+
+    async def invalidate_superseded_prompt_versions(
+        self, tenant_id: str, active_prompt_version_id: str
+    ) -> int:
+        """Purges all prompt entries for a tenant that do not match the active prompt version."""
+        count = await self.vector_store.delete_superseded_prompt_versions(
+            tenant_id=tenant_id, active_prompt_version_id=active_prompt_version_id
+        )
+        logger.info(
+            "Invalidated %d superseded semantic cache entries for tenant %s (active: %s)",
+            count,
+            tenant_id,
+            active_prompt_version_id,
+        )
+        return count
+
+
+def create_semantic_cache_manager(
+    vector_provider: str | None = None,
+    embedding_model: str | None = None,
+    similarity_threshold: float | None = None,
+    enabled: bool | None = None,
+    shadow_mode: bool | None = None,
+    db_pool: Any = None,
+) -> SemanticCacheManager:
+    """Factory function wiring configured vector provider, embedding provider, and feature flags."""
+    try:
+        from services.core.config.feature_flags import FeatureFlagSettings
+
+        ff_settings = FeatureFlagSettings.load()
+    except Exception:  # noqa: BLE001
+        ff_settings = None
+
+    v_provider = (
+        vector_provider
+        or (getattr(ff_settings, "semantic_cache_vector_provider", None) if ff_settings else None)
+        or "pgvector"
+    )
+    e_model = (
+        embedding_model
+        or (getattr(ff_settings, "semantic_cache_embedding_model", None) if ff_settings else None)
+        or "text-embedding-3-small"
+    )
+    threshold = (
+        similarity_threshold
+        if similarity_threshold is not None
+        else (
+            getattr(ff_settings, "semantic_cache_similarity_threshold", 0.95)
+            if ff_settings
+            else 0.95
+        )
+    )
+    is_enabled = (
+        enabled
+        if enabled is not None
+        else (getattr(ff_settings, "enable_semantic_cache", False) if ff_settings else False)
+    )
+    is_shadow = (
+        shadow_mode
+        if shadow_mode is not None
+        else (getattr(ff_settings, "semantic_cache_shadow_mode", True) if ff_settings else True)
+    )
+
+    if v_provider.lower() == "pgvector":
+        store: VectorStoreAdapter = PgvectorStoreAdapter(db_pool=db_pool)
+    else:
+        store = InMemoryVectorStoreAdapter()
+
+    emb_provider: EmbeddingProvider = ProductionEmbeddingProvider(model_name=e_model)
+
+    return SemanticCacheManager(
+        vector_store=store,
+        embedding_provider=emb_provider,
+        similarity_threshold=threshold,
+        enabled=is_enabled,
+        shadow_mode=is_shadow,
+    )

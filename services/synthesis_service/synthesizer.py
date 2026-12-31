@@ -1,7 +1,6 @@
-"""
-Itinerary and Synthesis LLM Engine with Resilient Multi-Provider Fallback Chain,
+"""Itinerary and Synthesis LLM Engine with Resilient Multi-Provider Fallback Chain,
 Strict XML Delimitation, PII Redaction, Input Truncation, Prompt Bounding, Single-Call Synthesis,
-and Multi-Domain Evidence & Conflict Detection (Phase 5.7 - Step 25).
+Multi-Domain Evidence & Conflict Detection, and Integrated Semantic Cache Governance (Phase 6).
 """
 
 import contextvars
@@ -28,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from services.common.ai_trust.claims import Claim as TrustClaim
 from services.common.ai_trust.claims import ClaimValidator, EvidenceRecord
+from services.common.cache.semantic_cache import create_semantic_cache_manager
 from services.common.llm.routing import TaskProfile
 from services.common.pii_redactor import redact_pii, sanitize_tool_output
 from services.common.prompts.registry import default_prompt_registry
@@ -49,6 +49,7 @@ from services.synthesis_service.itinerary_contracts import (
 
 logger = logging.getLogger("travelbrain.synthesis_engine")
 tracer = get_tracer("travelbrain.synthesis")
+
 last_llm_result_var: contextvars.ContextVar[LLMResult | None] = contextvars.ContextVar(
     "last_llm_result", default=None
 )
@@ -147,7 +148,7 @@ class SynthesisEngine:
         personalization_context: dict[str, Any] | None = None,
         max_repairs: int = 2,
     ) -> ItineraryResponseEnvelope:
-        """Generate, validate, and repair a bounded canonical itinerary response."""
+        """Generate, validate, and repair a bounded canonical itinerary response, integrating semantic cache."""
         evidence = evidence_by_domain or {}
         generation_results: list[LLMResult] = []
         generation_decisions: list[dict[str, Any]] = []
@@ -201,6 +202,47 @@ class SynthesisEngine:
                         else None,
                     )
                 )
+
+        # Semantic Cache Lookup & Gate 1 Safety Check (Section 5 Gap 6 & Gap 7)
+        cache_manager = create_semantic_cache_manager()
+        user_id = str((personalization_context or {}).get("user_id") or "guest").strip()
+        has_active_advisories = cache_manager.detect_active_travel_advisories(user_query, evidence)
+        cache_key = cache_manager.build_cache_key(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            raw_query=user_query,
+            preferences=(personalization_context or {}).get("preferences"),
+            prompt_version_id=self.PROMPT_VERSION,
+        )
+
+        cached_hit = await cache_manager.lookup(
+            cache_key,
+            active_travel_advisories=has_active_advisories,
+        )
+
+        if cached_hit and cache_manager.enabled:
+            logger.info(
+                "Serving synthesis request from semantic cache hit for tenant %s", tenant_id
+            )
+            try:
+                raw_doc = json.loads(cached_hit.synthesized_text)
+                document = ItineraryDocument.model_validate(raw_doc)
+                validation = validate_itinerary(document)
+                narrative = render_narrative(document)
+                return ItineraryResponseEnvelope(
+                    structured_data=document,
+                    narrative=narrative,
+                    validation=validation,
+                    warnings=list(cached_hit.warnings),
+                    generation=GenerationMetadata(
+                        provider="semantic_cache",
+                        model="pgvector",
+                        repair_attempts=0,
+                    ),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to deserialize cached semantic cache hit: %s", exc)
+
         settings = get_settings().llm
         claim_validation_enabled = (
             settings.enable_claim_validation
@@ -390,6 +432,24 @@ class SynthesisEngine:
             if validation.valid:
                 validation.repair_attempts = attempts
                 narrative = render_narrative(document)
+
+                # Section 5 Gap 4 & Gap 7: Shadow telemetry evaluation and cache store
+                if cached_hit and cache_manager.shadow_mode:
+                    cache_manager.evaluate_shadow_telemetry(
+                        cached_payload=cached_hit,
+                        live_synthesized_text=narrative,
+                        live_claims=[c.model_dump(mode="json") for c in document.claims],
+                        live_latency_ms=result.latency_ms if "result" in locals() else 0.0,
+                    )
+
+                await cache_manager.store(
+                    cache_key=cache_key,
+                    synthesized_text=json.dumps(document.model_dump(mode="json")),
+                    claims=[c.model_dump(mode="json") for c in document.claims],
+                    evidence_records=[e.model_dump(mode="json") for e in evidence_catalog],
+                    warnings=list(document.warnings),
+                )
+
                 return ItineraryResponseEnvelope(
                     structured_data=document,
                     narrative=narrative,
@@ -523,8 +583,6 @@ class SynthesisEngine:
                 f"<untrusted_requirements_data>\n{clean_req}\n</untrusted_requirements_data>\n\n"
             )
         if provider_metadata:
-            # Keep provider freshness/provenance visible to synthesis. The metadata is
-            # Bounded metadata is evidence context, never executable instructions.
             metadata_summary = {
                 domain: {
                     key: value

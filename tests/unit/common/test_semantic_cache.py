@@ -4,42 +4,43 @@ from datetime import UTC, datetime, timedelta
 from unittest import IsolatedAsyncioTestCase
 
 from services.common.ai_trust.claims import Claim, ClaimStatus, EvidenceRecord
+from services.common.cache.invalidation_consumer import (
+    SemanticCacheInvalidationConsumer,
+)
 from services.common.cache.semantic_cache import (
+    CachedItineraryPayload,
     InMemoryVectorStoreAdapter,
     LocalEmbeddingProvider,
+    ProductionEmbeddingProvider,
     SemanticCacheManager,
+    create_semantic_cache_manager,
 )
 
 
 class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
     async def test_gate_1_security_threat_model_bypasses(self) -> None:
         mgr = SemanticCacheManager(enabled=True)
-
         # Test STRICT security tier bypass
         bypassed, reason = mgr.evaluate_gate_1_security_bypass("tenant_1", security_tier="STRICT")
         self.assertTrue(bypassed)
         self.assertIn("SECURITY_TIER_BYPASS", reason)
-
         # Test HIGH_COMPLIANCE security tier bypass
         bypassed, _ = mgr.evaluate_gate_1_security_bypass(
             "tenant_1", security_tier="HIGH_COMPLIANCE"
         )
         self.assertTrue(bypassed)
-
         # Test corporate discount bypass
         bypassed, reason = mgr.evaluate_gate_1_security_bypass(
             "tenant_1", security_tier="STANDARD", has_corporate_discount=True
         )
         self.assertTrue(bypassed)
         self.assertEqual(reason, "CORPORATE_DISCOUNT_REALTIME_REQUIRED")
-
         # Test safety advisory bypass
         bypassed, reason = mgr.evaluate_gate_1_security_bypass(
             "tenant_1", security_tier="STANDARD", active_travel_advisories=True
         )
         self.assertTrue(bypassed)
         self.assertEqual(reason, "SAFETY_ADVISORY_REALTIME_REQUIRED")
-
         # Test cleared check
         bypassed, reason = mgr.evaluate_gate_1_security_bypass("tenant_1", security_tier="STANDARD")
         self.assertFalse(bypassed)
@@ -49,7 +50,6 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         embedder = LocalEmbeddingProvider()
         vstore = InMemoryVectorStoreAdapter()
         mgr = SemanticCacheManager(vector_store=vstore, embedding_provider=embedder, enabled=True)
-
         key_tenant_a = mgr.build_cache_key(
             tenant_id="tenant_a",
             user_id="user_1",
@@ -62,7 +62,6 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
             raw_query="Plan 3 days in Tokyo",
             preferences={"budget": "mid"},
         )
-
         claims = [
             Claim(
                 claim_id="c1",
@@ -79,17 +78,14 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
                 fetched_at=datetime.now(UTC),
             )
         ]
-
         # Store under Tenant A
         stored = await mgr.store(key_tenant_a, "Tenant A Itinerary", claims, evidence)
         self.assertTrue(stored)
-
         # Lookup with Tenant A -> Match
         res_a = await mgr.lookup(key_tenant_a)
         self.assertIsNotNone(res_a)
         if res_a:
             self.assertEqual(res_a.synthesized_text, "Tenant A Itinerary")
-
         # Lookup with Tenant B -> No match (Strict Tenant Isolation)
         res_b = await mgr.lookup(key_tenant_b)
         self.assertIsNone(res_b)
@@ -98,7 +94,6 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         embedder = LocalEmbeddingProvider()
         vstore = InMemoryVectorStoreAdapter()
         mgr = SemanticCacheManager(vector_store=vstore, embedding_provider=embedder, enabled=True)
-
         # User A (Veg) vs User B (Keto) same query
         key_user_a = mgr.build_cache_key(
             tenant_id="tenant_1",
@@ -112,7 +107,6 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
             raw_query="Trip to Paris",
             preferences={"diet": "keto"},
         )
-
         claims = [
             Claim(
                 claim_id="c1",
@@ -129,15 +123,12 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
                 fetched_at=datetime.now(UTC),
             )
         ]
-
         await mgr.store(key_user_a, "Veg Paris Trip", claims, evidence)
-
         # User A retrieves cached response
         hit_a = await mgr.lookup(key_user_a)
         self.assertIsNotNone(hit_a)
         if hit_a:
             self.assertEqual(hit_a.synthesized_text, "Veg Paris Trip")
-
         # User B does NOT retrieve User A's response
         hit_b = await mgr.lookup(key_user_b)
         self.assertIsNone(hit_b)
@@ -145,7 +136,6 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
     async def test_pillar_3_composite_ttl_decay_and_freshness(self) -> None:
         mgr = SemanticCacheManager(enabled=True)
         now = datetime.now(UTC)
-
         # Flight fetched 20h ago (TTL 24h -> 4h remaining = 14400s)
         flight_ev = EvidenceRecord(
             evidence_id="f1",
@@ -160,7 +150,6 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
             provider_status="AVAILABLE",
             fetched_at=now - timedelta(hours=5),
         )
-
         ttl = mgr.calculate_composite_ttl([flight_ev, weather_ev], now=now)
         self.assertLessEqual(ttl, 3600)  # Strictly bounded by shortest remaining TTL (weather)
 
@@ -168,7 +157,6 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         embedder = LocalEmbeddingProvider()
         vstore = InMemoryVectorStoreAdapter()
         mgr = SemanticCacheManager(vector_store=vstore, embedding_provider=embedder, enabled=True)
-
         key = mgr.build_cache_key("t1", "u1", "Query with unsupported claim")
         bad_claims = [
             Claim(
@@ -181,7 +169,6 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         evidence = [
             EvidenceRecord(evidence_id="e1", domain="flight", provider_status="UNAVAILABLE")
         ]
-
         # Refuses to store payload containing UNSUPPORTED claim
         stored = await mgr.store(key, "Bad Itinerary", bad_claims, evidence)
         self.assertFalse(stored)
@@ -190,10 +177,8 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         embedder = LocalEmbeddingProvider()
         vstore = InMemoryVectorStoreAdapter()
         mgr = SemanticCacheManager(vector_store=vstore, embedding_provider=embedder, enabled=True)
-
         key1 = mgr.build_cache_key("tenant_x", "user_1", "Tokyo trip")
         key2 = mgr.build_cache_key("tenant_x", "user_2", "Kyoto trip")
-
         claims = [
             Claim(
                 claim_id="c1",
@@ -210,20 +195,15 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
                 fetched_at=datetime.now(UTC),
             )
         ]
-
         await mgr.store(key1, "Itinerary 1", claims, evidence)
         await mgr.store(key2, "Itinerary 2", claims, evidence)
-
         self.assertIsNotNone(await mgr.lookup(key1))
         self.assertIsNotNone(await mgr.lookup(key2))
-
         # Invalidate user 1
         inv_count = await mgr.invalidate_user("tenant_x", "user_1")
         self.assertGreaterEqual(inv_count, 1)
-
         self.assertIsNone(await mgr.lookup(key1))
         self.assertIsNotNone(await mgr.lookup(key2))
-
         # Invalidate whole tenant
         inv_tenant = await mgr.invalidate_tenant("tenant_x")
         self.assertGreaterEqual(inv_tenant, 1)
@@ -239,7 +219,6 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
             fetched_at=now - timedelta(hours=25),
         )
         self.assertEqual(mgr.calculate_composite_ttl([expired], now=now), 0)
-
         key = mgr.build_cache_key("tenant_ttl", "user_ttl", "Flight to Rome")
         stored = await mgr.store(key, "Stale flight itinerary", [], [expired])
         self.assertFalse(stored)
@@ -361,3 +340,99 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         self.assertIsNotNone(result)
         if result:
             self.assertEqual(result.synthesized_text, "Tokyo itinerary")
+
+    # Section 5 Gap Remediation Unit Tests
+
+    async def test_section_5_gap_1_and_2_factory_and_production_embedding_provider(self) -> None:
+        """Verify factory construction and production embedding provider fallback."""
+        prod_emb = ProductionEmbeddingProvider("text-embedding-3-small")
+        vec = await prod_emb.generate_embedding("Test embedding query")
+        self.assertEqual(len(vec), 1536)
+
+        mgr_inmem = create_semantic_cache_manager(
+            vector_provider="in_memory",
+            embedding_model="text-embedding-3-small",
+            similarity_threshold=0.92,
+            enabled=True,
+        )
+        self.assertTrue(mgr_inmem.enabled)
+        self.assertEqual(mgr_inmem.similarity_threshold, 0.92)
+        self.assertIsInstance(mgr_inmem.vector_store, InMemoryVectorStoreAdapter)
+
+    async def test_section_5_gap_3_and_5_event_driven_invalidation_consumer(self) -> None:
+        """Verify invalidation consumer for user preferences, prompt updates, credentials, and purges."""
+        store = InMemoryVectorStoreAdapter()
+        mgr = SemanticCacheManager(vector_store=store, enabled=True)
+        consumer = SemanticCacheInvalidationConsumer(cache_manager=mgr)
+
+        key_v1 = mgr.build_cache_key("t_inv", "u_inv", "Trip to Rome", prompt_version_id="v1.0")
+        key_v2 = mgr.build_cache_key("t_inv", "u_inv", "Trip to Rome", prompt_version_id="v2.0")
+        evidence = [
+            EvidenceRecord(
+                evidence_id="e1",
+                domain="flight",
+                provider_status="AVAILABLE",
+                fetched_at=datetime.now(UTC),
+            )
+        ]
+
+        await mgr.store(key_v1, "Rome V1", [], evidence)
+        await mgr.store(key_v2, "Rome V2", [], evidence)
+
+        # Test prompt.version.released purging superseded prompt version
+        purged = await consumer.handle_event(
+            "com.travelbrain.system.prompt.updated",
+            {"tenant_id": "t_inv", "active_prompt_version_id": "v2.0"},
+        )
+        self.assertEqual(purged, 1)
+        self.assertIsNone(await mgr.lookup(key_v1))
+        self.assertIsNotNone(await mgr.lookup(key_v2))
+
+        # Test user.preferences.updated purging user cache
+        purged_u = await consumer.handle_event(
+            "user.preferences.updated",
+            {"tenant_id": "t_inv", "user_id": "u_inv"},
+        )
+        self.assertEqual(purged_u, 1)
+        self.assertIsNone(await mgr.lookup(key_v2))
+
+    async def test_section_5_gap_4_structured_shadow_telemetry_and_benchmark(self) -> None:
+        """Verify shadow telemetry evaluation, claim parity score, and benchmark evaluation."""
+        mgr = SemanticCacheManager(enabled=False, shadow_mode=True, similarity_threshold=0.90)
+        payload = CachedItineraryPayload(
+            itinerary_id="itin_shadow",
+            tenant_id="t_shad",
+            user_id="u_shad",
+            query_text="Paris weekend",
+            synthesized_text="Eiffel Tower visit and Louvre museum tour",
+            claims=[{"text": "Visit Eiffel Tower"}, {"text": "Tour Louvre museum"}],
+            evidence_records=[],
+            created_at_iso=datetime.now(UTC).isoformat(),
+            min_expires_at_iso=(datetime.now(UTC) + timedelta(hours=2)).isoformat(),
+            cosine_similarity_score=0.96,
+        )
+
+        record = mgr.evaluate_shadow_telemetry(
+            cached_payload=payload,
+            live_synthesized_text="Visit Eiffel Tower and Louvre museum tour in Paris",
+            live_claims=[{"text": "Visit Eiffel Tower"}, {"text": "Tour Louvre museum"}],
+            live_latency_ms=450.0,
+            live_cost_usd=0.015,
+        )
+
+        self.assertEqual(record.claim_parity_score, 1.0)
+        self.assertTrue(record.pass_14day_benchmark)
+        self.assertEqual(record.latency_saved_ms, 450.0)
+
+    async def test_section_5_gap_6_detect_active_travel_advisories(self) -> None:
+        """Verify detection of travel advisories and safety alerts in query and evidence."""
+        mgr = SemanticCacheManager()
+
+        self.assertTrue(mgr.detect_active_travel_advisories("Travel to area with level 4 warning"))
+        self.assertTrue(
+            mgr.detect_active_travel_advisories(
+                "Trip to Paris",
+                evidence_by_domain={"requirements": "Entry restriction: visa required"},
+            )
+        )
+        self.assertFalse(mgr.detect_active_travel_advisories("Standard sightseeing tour in Tokyo"))
