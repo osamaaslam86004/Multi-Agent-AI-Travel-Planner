@@ -41,6 +41,10 @@ async def db_save_semantic_cache_entry(
         async with get_tenant_conn(tenant_id, service_name="synthesis_service") as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO tenants (tenant_id, name) VALUES (%s, %s) ON CONFLICT (tenant_id) DO NOTHING;",
+                        (tenant_id, f"Tenant {tenant_id}"),
+                    )
                     query = """
                         INSERT INTO tenant_iso_semantic_cache (
                             cache_id, tenant_id, user_id, preference_hash,
@@ -110,6 +114,7 @@ async def db_record_semantic_cache_shadow_telemetry(record: dict[str, Any]) -> N
     cache_id = str(record.get("cache_id") or "").strip()
     if not tenant_id or not user_id or not cache_id:
         raise ValueError("Tenant, user, and cache identifiers are required for shadow telemetry")
+
     query_text = str(record.get("query_text") or "")
     fingerprint_key = get_settings().auth.jwt_secret_key.encode("utf-8")
     query_fingerprint = hmac.new(
@@ -136,6 +141,10 @@ async def db_record_semantic_cache_shadow_telemetry(record: dict[str, Any]) -> N
         async with get_tenant_conn(tenant_id, service_name="synthesis_service") as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO tenants (tenant_id, name) VALUES (%s, %s) ON CONFLICT (tenant_id) DO NOTHING;",
+                        (tenant_id, f"Tenant {tenant_id}"),
+                    )
                     await cur.execute(
                         """INSERT INTO semantic_cache_shadow_telemetry (
                             cache_id, tenant_id, user_id, query_fingerprint,

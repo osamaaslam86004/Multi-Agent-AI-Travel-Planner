@@ -1,4 +1,5 @@
 """Enterprise Semantic Cache Manager for TravelBrain AI.
+
 Implements 4-Gate Governance:
 1. Documented Threat Model (Security checks, prompt injection defense, claim attribution)
 2. User and Multi-Tenant Isolation (PGvector RLS, metadata pre-filtering,
@@ -426,6 +427,10 @@ class PgvectorStoreAdapter(VectorStoreAdapter):
         async with get_tenant_conn(tenant_id, service_name="semantic_cache") as conn:
             if conn:
                 async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO tenants (tenant_id, name) VALUES (%s, %s) ON CONFLICT (tenant_id) DO NOTHING;",
+                        (tenant_id, f"Tenant {tenant_id}"),
+                    )
                     query = """
                         INSERT INTO tenant_iso_semantic_cache (
                             cache_id, tenant_id, user_id, preference_hash,
@@ -506,6 +511,7 @@ class PgvectorStoreAdapter(VectorStoreAdapter):
 
 class SemanticCacheManager:
     """Governance-Enforced Enterprise Semantic Cache Engine.
+
     Coordinates 4-Gate verification, multi-tenant vector lookup, composite TTL
     decay, and telemetry instrumentation.
     """
@@ -628,6 +634,7 @@ class SemanticCacheManager:
         force_live: bool = False,
     ) -> tuple[bool, str]:
         """Gate 1: Evaluate Threat Model security bypass rules.
+
         Returns (is_bypassed, reason_code).
         """
         if force_live or cache_control_no_cache:
@@ -693,6 +700,7 @@ class SemanticCacheManager:
         allow_shadow_candidate: bool = False,
     ) -> CachedItineraryPayload | None:
         """Executes Gate-Checked Vector Cache Lookup.
+
         Returns cached payload if security checks pass, similarity >= threshold, and
         data is fresh.
         """
@@ -734,24 +742,29 @@ class SemanticCacheManager:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Semantic cache vector lookup unavailable: %s", exc)
             return None
+
         if not results:
             return None
+
         match = results[0]
         payload_data = match.metadata.get("payload")
         if not isinstance(payload_data, dict):
             logger.warning("Ignoring malformed semantic cache payload %s", match.cache_id)
             return None
+
         try:
             cached_payload = CachedItineraryPayload(**payload_data)
         except (TypeError, ValueError):
             logger.warning("Ignoring incompatible semantic cache payload %s", match.cache_id)
             return None
+
         if (
             cached_payload.tenant_id != cache_key.tenant_id
             or cached_payload.user_id != cache_key.user_id
         ):
             logger.error("Semantic cache payload scope mismatch for cache entry %s", match.cache_id)
             return None
+
         cached_payload.cosine_similarity_score = match.score
         cached_payload.cache_entry_id = match.cache_id
 
@@ -787,9 +800,11 @@ class SemanticCacheManager:
             self.enabled,
             cache_key.tenant_id,
         )
+
         # Shadow mode may measure candidate hits but must never serve cached output.
         if not self.enabled and not allow_shadow_candidate:
             return None
+
         return cached_payload
 
     def evaluate_shadow_telemetry(
@@ -813,6 +828,7 @@ class SemanticCacheManager:
             else getattr(c, "text", "").strip().lower()
             for c in (live_claims or [])
         }
+
         if cached_claim_texts and live_claim_texts:
             intersection = cached_claim_texts.intersection(live_claim_texts)
             union = cached_claim_texts.union(live_claim_texts)
@@ -882,6 +898,7 @@ class SemanticCacheManager:
         ref_time = now or datetime.now(UTC)
         if ref_time.tzinfo is None:
             ref_time = ref_time.replace(tzinfo=UTC)
+
         min_remaining_seconds = float(DomainTTL.DEFAULT)
         for rec in evidence_records:
             if isinstance(rec, EvidenceRecord):
@@ -901,6 +918,7 @@ class SemanticCacheManager:
                 else:
                     fetched_at = None
                 invalid_timestamp = fetched_at is None
+
             d_ttl = CacheKeyManager.get_default_ttl(domain)
             if invalid_timestamp:
                 remaining = 0.0
@@ -914,6 +932,7 @@ class SemanticCacheManager:
                     remaining = max(0.0, float(d_ttl) - elapsed)
             else:
                 remaining = float(d_ttl)
+
             explicit_expiry = (
                 rec.expires_at if isinstance(rec, EvidenceRecord) else rec.get("expires_at")
             )
@@ -922,11 +941,14 @@ class SemanticCacheManager:
                     explicit_expiry = datetime.fromisoformat(explicit_expiry)
                 except ValueError:
                     explicit_expiry = ref_time
+
             if isinstance(explicit_expiry, datetime):
                 if explicit_expiry.tzinfo is None:
                     explicit_expiry = explicit_expiry.replace(tzinfo=UTC)
                 remaining = min(remaining, max(0.0, (explicit_expiry - ref_time).total_seconds()))
+
             min_remaining_seconds = min(min_remaining_seconds, remaining)
+
         return max(0, int(min_remaining_seconds))
 
     async def store(
@@ -940,6 +962,7 @@ class SemanticCacheManager:
         """Stores validated itinerary payload in vector index with strict composite TTL decay."""
         if not self.enabled and not self.shadow_mode:
             return False
+
         # Refuse caching if claims contain UNSUPPORTED or CONFLICTED items
         for c in claims:
             st = c.status.value if isinstance(c, Claim) else c.get("status")
@@ -950,9 +973,11 @@ class SemanticCacheManager:
                     cache_key.tenant_id,
                 )
                 return False
+
         if not evidence_records:
             logger.info("Skipping semantic cache write because no source evidence was supplied")
             return False
+
         for evidence in evidence_records:
             status = (
                 evidence.provider_status
@@ -964,16 +989,19 @@ class SemanticCacheManager:
                     "Skipping semantic cache write because evidence status is not cacheable"
                 )
                 return False
+
         now = datetime.now(UTC)
         min_ttl_seconds = self.calculate_composite_ttl(evidence_records, now=now)
         if min_ttl_seconds <= 0:
             logger.info("Skipping semantic cache write because evidence is already stale")
             return False
+
         expires_at_dt = datetime.fromtimestamp(now.timestamp() + min_ttl_seconds, UTC)
         claims_serialized = [asdict(c) if isinstance(c, Claim) else c for c in claims]
         evidence_serialized = [
             asdict(e) if isinstance(e, EvidenceRecord) else e for e in evidence_records
         ]
+
         cache_id = f"cache_{uuid.uuid4().hex}"
         payload = CachedItineraryPayload(
             itinerary_id=f"itin_{uuid.uuid4().hex[:12]}",
@@ -987,11 +1015,13 @@ class SemanticCacheManager:
             min_expires_at_iso=expires_at_dt.isoformat(),
             warnings=warnings or [],
         )
+
         try:
             query_vector = await self.embedding_provider.generate_embedding(cache_key.query_text)
         except (httpx.HTTPError, RuntimeError, ValueError) as exc:
             logger.warning("Semantic cache embedding write unavailable: %s", exc)
             return False
+
         try:
             await self.vector_store.upsert(
                 tenant_id=cache_key.tenant_id,
@@ -1007,6 +1037,7 @@ class SemanticCacheManager:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Semantic cache vector write unavailable: %s", exc)
             return False
+
         logger.info(
             "Cached semantic itinerary %s for tenant %s (Composite TTL: %ds)",
             cache_id,
@@ -1121,7 +1152,6 @@ def create_semantic_cache_manager(
         raise ValueError(f"Unsupported semantic cache vector provider: {v_provider}")
 
     emb_provider: EmbeddingProvider = ProductionEmbeddingProvider(model_name=e_model)
-
     return SemanticCacheManager(
         vector_store=store,
         embedding_provider=emb_provider,
