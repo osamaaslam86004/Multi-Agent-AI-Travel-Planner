@@ -24,20 +24,37 @@ class SemanticCacheInvalidationConsumer:
 
     async def handle_event(self, event_type: str, event_data: dict[str, Any]) -> int:
         """Process incoming CloudEvent / Redis Stream payload and run targeted cache purge."""
-        tenant_id = str(event_data.get("tenant_id") or "default").strip()
+        tenant_id = str(event_data.get("tenant_id") or "").strip()
         user_id = str(event_data.get("user_id") or "").strip()
         event_type_lower = event_type.lower()
 
         purged_count = 0
+        recognized_event = any(
+            token in event_type_lower
+            for token in (
+                "user.preferences.updated",
+                "prompt.updated",
+                "system.prompt.updated",
+                "prompt.version.released",
+                "provider.credentials.rotated",
+                "privacy.purge_requested",
+                "tenant.privacy.purge",
+                "user.privacy.purge",
+            )
+        )
+        if recognized_event and not tenant_id:
+            raise ValueError("Tenant ID is required for semantic cache invalidation events")
+
         if "user.preferences.updated" in event_type_lower:
-            if tenant_id and user_id:
-                purged_count = await self.cache_manager.invalidate_user(tenant_id, user_id)
-                logger.info(
-                    "Purged %d cache entries for user %s on preference update in tenant %s",
-                    purged_count,
-                    user_id,
-                    tenant_id,
-                )
+            if not user_id:
+                raise ValueError("User ID is required for preference invalidation events")
+            purged_count = await self.cache_manager.invalidate_user(tenant_id, user_id)
+            logger.info(
+                "Purged %d cache entries for user %s on preference update in tenant %s",
+                purged_count,
+                user_id,
+                tenant_id,
+            )
         elif any(
             t in event_type_lower
             for t in ("prompt.updated", "system.prompt.updated", "prompt.version.released")
@@ -48,13 +65,17 @@ class SemanticCacheInvalidationConsumer:
                 or ""
             ).strip()
             superseded_version = str(event_data.get("superseded_prompt_version_id") or "").strip()
-            if tenant_id and superseded_version:
+            if superseded_version:
                 purged_count = await self.cache_manager.invalidate_prompt_version(
                     tenant_id, superseded_version
                 )
-            elif tenant_id and active_version:
+            elif active_version:
                 purged_count = await self.cache_manager.invalidate_superseded_prompt_versions(
                     tenant_id, active_version
+                )
+            else:
+                raise ValueError(
+                    "Prompt invalidation event requires an active or superseded version"
                 )
             logger.info(
                 "Purged %d cache entries for prompt version update in tenant %s",
@@ -62,23 +83,28 @@ class SemanticCacheInvalidationConsumer:
                 tenant_id,
             )
         elif "provider.credentials.rotated" in event_type_lower:
-            if tenant_id:
-                purged_count = await self.cache_manager.invalidate_tenant(tenant_id)
-                logger.info(
-                    "Purged %d cache entries for tenant %s on provider credential rotation",
-                    purged_count,
-                    tenant_id,
-                )
-        elif any(
-            t in event_type_lower
-            for t in ("privacy.purge_requested", "tenant.privacy.purge", "user.privacy.purge")
-        ):
-            if tenant_id and user_id:
-                purged_count = await self.cache_manager.invalidate_user(tenant_id, user_id)
-            elif tenant_id:
-                purged_count = await self.cache_manager.invalidate_tenant(tenant_id)
+            purged_count = await self.cache_manager.invalidate_tenant(tenant_id)
             logger.info(
-                "Purged %d cache entries for privacy purge request in tenant %s",
+                "Purged %d cache entries for tenant %s on provider credential rotation",
+                purged_count,
+                tenant_id,
+            )
+        elif "tenant.privacy.purge" in event_type_lower:
+            purged_count = await self.cache_manager.invalidate_tenant(tenant_id)
+            logger.info(
+                "Purged %d cache entries for tenant privacy purge in tenant %s",
+                purged_count,
+                tenant_id,
+            )
+        elif (
+            "user.privacy.purge" in event_type_lower
+            or "privacy.purge_requested" in event_type_lower
+        ):
+            if not user_id:
+                raise ValueError("User ID is required for user privacy purge events")
+            purged_count = await self.cache_manager.invalidate_user(tenant_id, user_id)
+            logger.info(
+                "Purged %d cache entries for user privacy purge in tenant %s",
                 purged_count,
                 tenant_id,
             )

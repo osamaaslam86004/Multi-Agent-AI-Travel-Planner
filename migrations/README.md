@@ -7,7 +7,7 @@ This repository intentionally keeps consolidated revisions for a fresh database 
 | `003_database_persistence_and_data_lifecycle` | `003_database_persistence_and_data_lifecycle.py` | Phase 3 core persistence, domain expansion, runtime identity tables, strict tenant RLS, retention attributes and indexes |
 | `004_trip_lifecycle_workflow_management` | `004_trip_lifecycle_workflow_management.py` | Phase 4 trip lifecycle, workflow attempts, cancellation fencing and processed-event idempotency |
 | `005_agent_expansion` | `005_ai_plateform_personalization_and_intelligence.py` | Consolidated Phase 6 AI platform schema: generation ledger, usage/budget accounting, preferences & personalization audit, provider quality & provenance, prompt activation pointers & activation audit, tenant hard-constraint policy persistence, and shadow policy (routing & claim validation) comparison audit tables |
-| `006_semantic_cache_schema` | `004_semantic_cache_schema.py` | Phase 6 enterprise semantic cache vector schema: pgvector extension, tenant-isolated vector table (`tenant_iso_semantic_cache`), Row-Level Security isolation policy, lookup index, composite expiry index, and HNSW cosine-vector index |
+| `006_semantic_cache_schema` | `004_semantic_cache_schema.py` | Phase 6 enterprise semantic cache schema: pgvector vector table, tenant-scoped RLS, lookup/expiry/HNSW indexes, and tenant-isolated shadow telemetry table |
 
 **Alembic head:** `006_semantic_cache_schema`.
 
@@ -15,7 +15,8 @@ This repository intentionally keeps consolidated revisions for a fresh database 
 The Phase 6 AI platform schema additions are consolidated into revision `005_agent_expansion` (`005_ai_plateform_personalization_and_intelligence.py`), and Phase 6 Enterprise Semantic Caching schema follows it via revision `006_semantic_cache_schema` (`004_semantic_cache_schema.py`).
 
 The Phase 6 schema baseline includes:
-- **Enterprise Semantic Cache Vector Store (`004_semantic_cache_schema.py`)**: Enables the `vector` extension and creates `tenant_iso_semantic_cache` with pgvector 1536-dimensional query vectors, serialized JSONB itinerary payloads, preference fingerprinting (`preference_hash`), prompt version tagging, and composite TTL expiry tracking (`min_expires_at`). Enforces strict PostgreSQL Row-Level Security policy (`tenant_isolation_semantic_cache_policy`) and tenant-scoped compound indices (`idx_semantic_cache_lookup`, `idx_semantic_cache_expiry`, and `idx_semantic_cache_vector_hnsw`).
+- **Enterprise Semantic Cache (`004_semantic_cache_schema.py`)**: Enables the `vector` extension and creates `tenant_iso_semantic_cache` with pgvector 1536-dimensional query vectors, serialized JSONB itinerary payloads, preference fingerprinting (`preference_hash`), prompt version tagging, and composite TTL expiry tracking (`min_expires_at`). Enforces forced PostgreSQL Row-Level Security and tenant-scoped compound, expiry, and HNSW cosine indexes.
+- **Semantic Cache Shadow Telemetry**: Creates `semantic_cache_shadow_telemetry` with forced tenant RLS, per-hit similarity/claim/text parity, latency and estimated token-cost savings, benchmark outcome, and a one-way query fingerprint rather than raw query text.
 - **AI Generation Ledger & Usage Attribution**: `ai_generation_records`, `provider_usage`, `llm_budget_reservations`, `provider_quality_observations`, and `llm_usage.generation_id` linkage.
 - **Personalization & Preference Audit**: `user_preferences` expansion (weights & expirations) and `user_preference_audit` table.
 - **Prompt Governance & Activation**: `prompt_active_pointers` and `prompt_activation_audit` tables with scope and tenant-level override audit history.

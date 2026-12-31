@@ -96,3 +96,70 @@ async def db_purge_semantic_cache_for_tenant(tenant_id: str) -> int:
                     return int(cur.rowcount or 0)
             return 0
     return 0
+
+
+async def db_record_semantic_cache_shadow_telemetry(record: dict[str, Any]) -> None:
+    """Persist privacy-minimized semantic-cache shadow evaluation metrics."""
+    import hashlib
+    import hmac
+
+    from services.core.config import get_settings
+
+    tenant_id = str(record.get("tenant_id") or "").strip()
+    user_id = str(record.get("user_id") or "").strip()
+    cache_id = str(record.get("cache_id") or "").strip()
+    if not tenant_id or not user_id or not cache_id:
+        raise ValueError("Tenant, user, and cache identifiers are required for shadow telemetry")
+    query_text = str(record.get("query_text") or "")
+    fingerprint_key = get_settings().auth.jwt_secret_key.encode("utf-8")
+    query_fingerprint = hmac.new(
+        fingerprint_key, query_text.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    values = (
+        cache_id,
+        tenant_id,
+        user_id,
+        query_fingerprint,
+        float(record.get("cosine_similarity_score", 0.0)),
+        float(record.get("claim_parity_score", 0.0)),
+        float(record.get("text_similarity_score", 0.0)),
+        max(0.0, float(record.get("latency_saved_ms", 0.0))),
+        max(0.0, float(record.get("token_cost_saved_usd", 0.0))),
+        str(record.get("timestamp_iso") or ""),
+        bool(record.get("pass_14day_benchmark", False)),
+    )
+    try:
+        pool = await init_db_pool(allow_fallback=True)
+    except Exception:  # noqa: BLE001
+        pool = None
+    if pool is not None:
+        async with get_tenant_conn(tenant_id, service_name="synthesis_service") as conn:
+            if conn:
+                async with conn.transaction(), conn.cursor() as cur:
+                    await cur.execute(
+                        """INSERT INTO semantic_cache_shadow_telemetry (
+                            cache_id, tenant_id, user_id, query_fingerprint,
+                            cosine_similarity_score, claim_parity_score, text_similarity_score,
+                            latency_saved_ms, token_cost_saved_usd, evaluated_at,
+                            pass_14day_benchmark
+                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::timestamptz,%s)""",
+                        values,
+                    )
+                return
+    from services.common.db_repositories.connections import _in_memory_db
+
+    _in_memory_db.setdefault("semantic_cache_shadow_telemetry", []).append(
+        {
+            "cache_id": cache_id,
+            "tenant_id": tenant_id,
+            "user_id": user_id,
+            "query_fingerprint": query_fingerprint,
+            "cosine_similarity_score": values[4],
+            "claim_parity_score": values[5],
+            "text_similarity_score": values[6],
+            "latency_saved_ms": values[7],
+            "token_cost_saved_usd": values[8],
+            "timestamp_iso": values[9],
+            "pass_14day_benchmark": values[10],
+        }
+    )

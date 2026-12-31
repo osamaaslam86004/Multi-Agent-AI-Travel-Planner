@@ -32,7 +32,7 @@ from services.common.llm.routing import TaskProfile
 from services.common.pii_redactor import redact_pii, sanitize_tool_output
 from services.common.prompts.registry import default_prompt_registry
 from services.common.prompts.renderer import PromptRenderer
-from services.common.resilient_chain import ResilientLLMChain
+from services.common.resilient_chain import ResilientLLMChain, calculate_cost_estimate
 from services.common.schemas import LLMResult
 from services.common.telemetry import get_tracer, record_ai_validation
 from services.core.config import get_settings
@@ -143,9 +143,12 @@ class SynthesisEngine:
         user_query: str,
         *,
         tenant_id: str = "default",
+        user_id: str = "guest",
         evidence_by_domain: dict[str, str] | None = None,
         provider_metadata: dict[str, dict[str, Any]] | None = None,
         personalization_context: dict[str, Any] | None = None,
+        tenant_policy: dict[str, Any] | None = None,
+        cache_control_no_cache: bool = False,
         max_repairs: int = 2,
     ) -> ItineraryResponseEnvelope:
         """Generate, validate, and repair a bounded canonical itinerary response, integrating semantic cache."""
@@ -205,20 +208,49 @@ class SynthesisEngine:
 
         # Semantic Cache Lookup & Gate 1 Safety Check (Section 5 Gap 6 & Gap 7)
         cache_manager = create_semantic_cache_manager()
-        user_id = str((personalization_context or {}).get("user_id") or "guest").strip()
-        has_active_advisories = cache_manager.detect_active_travel_advisories(user_query, evidence)
+        user_id = user_id.strip() or "guest"
+        preferences = (personalization_context or {}).get("preferences")
+        tenant_policy = tenant_policy or {}
+        advisory_context: dict[str, Any] = dict(evidence)
+        if provider_metadata:
+            advisory_context["provider_metadata"] = provider_metadata
+        has_active_advisories = cache_manager.detect_active_travel_advisories(
+            user_query, advisory_context
+        )
+        has_corporate_discount = cache_manager.detect_corporate_discount(
+            user_query,
+            preferences if isinstance(preferences, dict) else None,
+            tenant_policy if isinstance(tenant_policy, dict) else None,
+        )
+        security_tier = str(
+            (tenant_policy or {}).get("security_tier", "STANDARD")
+            if isinstance(tenant_policy, dict)
+            else "STANDARD"
+        )
         cache_key = cache_manager.build_cache_key(
             tenant_id=tenant_id,
             user_id=user_id,
             raw_query=user_query,
-            preferences=(personalization_context or {}).get("preferences"),
+            preferences=preferences if isinstance(preferences, dict) else None,
             prompt_version_id=self.PROMPT_VERSION,
         )
 
-        cached_hit = await cache_manager.lookup(
-            cache_key,
-            active_travel_advisories=has_active_advisories,
-        )
+        if cache_manager.shadow_mode and not cache_manager.enabled:
+            cached_hit = await cache_manager.lookup_shadow_candidate(
+                cache_key,
+                security_tier=security_tier,
+                has_corporate_discount=has_corporate_discount,
+                active_travel_advisories=has_active_advisories,
+                cache_control_no_cache=cache_control_no_cache,
+            )
+        else:
+            cached_hit = await cache_manager.lookup(
+                cache_key,
+                security_tier=security_tier,
+                has_corporate_discount=has_corporate_discount,
+                active_travel_advisories=has_active_advisories,
+                cache_control_no_cache=cache_control_no_cache,
+            )
 
         if cached_hit and cache_manager.enabled:
             logger.info(
@@ -434,13 +466,24 @@ class SynthesisEngine:
                 narrative = render_narrative(document)
 
                 # Section 5 Gap 4 & Gap 7: Shadow telemetry evaluation and cache store
-                if cached_hit and cache_manager.shadow_mode:
-                    cache_manager.evaluate_shadow_telemetry(
+                if cached_hit and cache_manager.shadow_mode and not cache_manager.enabled:
+                    shadow_record = cache_manager.evaluate_shadow_telemetry(
                         cached_payload=cached_hit,
                         live_synthesized_text=narrative,
                         live_claims=[c.model_dump(mode="json") for c in document.claims],
                         live_latency_ms=result.latency_ms if "result" in locals() else 0.0,
+                        live_cost_usd=(
+                            calculate_cost_estimate(
+                                result.provider_name,
+                                result.model_name,
+                                result.token_usage.get("prompt_tokens", 0),
+                                result.token_usage.get("completion_tokens", 0),
+                            )
+                            if "result" in locals()
+                            else 0.0
+                        ),
                     )
+                    await cache_manager.persist_shadow_telemetry(shadow_record)
 
                 await cache_manager.store(
                     cache_key=cache_key,

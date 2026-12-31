@@ -13,12 +13,15 @@ import hashlib
 import json
 import logging
 import math
+import os
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+
+import httpx
 
 from services.common.ai_trust.claims import (
     Claim,
@@ -65,6 +68,7 @@ class CachedItineraryPayload:
     created_at_iso: str
     min_expires_at_iso: str
     cosine_similarity_score: float = 0.0
+    cache_entry_id: str | None = None
     schema_version: str = "1.0"
     warnings: list[str] = field(default_factory=list)
 
@@ -147,24 +151,63 @@ class LocalEmbeddingProvider(EmbeddingProvider):
 
 
 class ProductionEmbeddingProvider(EmbeddingProvider):
-    """Production-grade embedding provider using configured model or local fallback."""
+    """OpenAI-compatible remote embedding client; never substitutes fake embeddings."""
 
-    def __init__(self, model_name: str = "text-embedding-3-small", dimension: int = 1536) -> None:
+    def __init__(
+        self,
+        model_name: str = "text-embedding-3-small",
+        dimension: int = 1536,
+        api_base_url: str | None = None,
+        api_key: str | None = None,
+        timeout_seconds: float = 15.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        if dimension <= 0 or timeout_seconds <= 0:
+            raise ValueError("Embedding dimension and timeout must be positive")
         self.model_name = model_name
         self.dimension = dimension
-        self._fallback = LocalEmbeddingProvider(dimension=dimension)
+        self.api_base_url = (
+            api_base_url
+            or os.getenv("SEMANTIC_CACHE_EMBEDDING_API_BASE_URL")
+            or "https://api.openai.com/v1"
+        ).rstrip("/")
+        self.api_key = (
+            api_key or os.getenv("SEMANTIC_CACHE_EMBEDDING_API_KEY") or os.getenv("OPENAI_API_KEY")
+        )
+        self.timeout_seconds = timeout_seconds
+        self.transport = transport
 
     async def generate_embedding(self, text: str) -> list[float]:
-        """Generate normalized embedding vector via client or graceful local fallback."""
-        try:
-            return await self._fallback.generate_embedding(text)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Production embedding provider for model %s encountered exception: %s; falling back to local provider",
-                self.model_name,
-                exc,
+        """Request a real embedding and validate its shape and numeric contents."""
+        if not self.api_key:
+            raise RuntimeError("Semantic embedding API credentials are not configured")
+        if not text.strip():
+            raise ValueError("Embedding input cannot be empty")
+        async with httpx.AsyncClient(
+            timeout=self.timeout_seconds, transport=self.transport
+        ) as client:
+            response = await client.post(
+                f"{self.api_base_url}/embeddings",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={"model": self.model_name, "input": text},
             )
-            return await self._fallback.generate_embedding(text)
+            response.raise_for_status()
+            payload = response.json()
+        try:
+            vector = payload["data"][0]["embedding"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ValueError("Embedding provider returned an invalid response shape") from exc
+        if (
+            not isinstance(vector, list)
+            or len(vector) != self.dimension
+            or any(
+                not isinstance(value, (int, float)) or not math.isfinite(value) for value in vector
+            )
+        ):
+            raise ValueError(
+                f"Embedding provider must return {self.dimension} finite numeric values"
+            )
+        return [float(value) for value in vector]
 
 
 class VectorStoreAdapter(ABC):
@@ -369,12 +412,12 @@ class PgvectorStoreAdapter(VectorStoreAdapter):
         if len(vector) != 1536 or any(not math.isfinite(value) for value in vector):
             raise ValueError("Pgvector embeddings must contain 1536 finite values")
         required_scope = ("user_id", "preference_hash", "prompt_version_id")
-        if not tenant_id or any(
+        if not tenant_id.strip() or any(
             not str(metadata.get(field, "")).strip() for field in required_scope
         ):
             raise ValueError("Tenant, user, preference, and prompt scope are required")
         metadata_tenant = metadata.get("tenant_id")
-        if metadata_tenant is not None and str(metadata_tenant) != tenant_id:
+        if metadata_tenant is not None and str(metadata_tenant).strip() != tenant_id.strip():
             raise ValueError("Vector metadata tenant does not match write tenant")
         cache_id = str(metadata.get("cache_id") or str(uuid.uuid4()))
         vector_str = "[" + ",".join(str(v) for v in vector) + "]"
@@ -512,6 +555,11 @@ class SemanticCacheManager:
             "storm warning",
             "unrest",
             "state department warning",
+            "severe weather",
+            "high severity",
+            "evacuation order",
+            "emergency alert",
+            "active advisory",
         }
         text_to_check = query_text.lower()
         if evidence_by_domain:
@@ -521,6 +569,31 @@ class SemanticCacheManager:
                 elif isinstance(val, dict):
                     text_to_check += " " + json.dumps(val).lower()
         return any(kw in text_to_check for kw in advisory_keywords)
+
+    @staticmethod
+    def detect_corporate_discount(
+        query_text: str,
+        preferences: dict[str, Any] | None = None,
+        tenant_policy: dict[str, Any] | None = None,
+    ) -> bool:
+        """Conservatively bypass caching for requests involving negotiated discounts or codes."""
+        discount_keys = {
+            "corporate_discount",
+            "corporate_discounts",
+            "discount_code",
+            "promo_code",
+            "coupon_code",
+            "negotiated_rate",
+        }
+        for context in (preferences or {}, tenant_policy or {}):
+            for key, value in context.items():
+                if str(key).casefold() in discount_keys and bool(value):
+                    return True
+        text = query_text.casefold()
+        return any(
+            phrase in text
+            for phrase in ("corporate discount", "promo code", "discount code", "coupon code")
+        )
 
     def build_cache_key(
         self,
@@ -576,6 +649,49 @@ class SemanticCacheManager:
         force_live: bool = False,
         cache_control_no_cache: bool = False,
     ) -> CachedItineraryPayload | None:
+        """Return a cache hit only when serving is enabled; disabled shadow mode is candidate-only."""
+        return await self._lookup_candidate(
+            cache_key,
+            security_tier=security_tier,
+            has_corporate_discount=has_corporate_discount,
+            active_travel_advisories=active_travel_advisories,
+            force_live=force_live,
+            cache_control_no_cache=cache_control_no_cache,
+            allow_shadow_candidate=False,
+        )
+
+    async def lookup_shadow_candidate(
+        self,
+        cache_key: SemanticCacheKey,
+        security_tier: str = "STANDARD",
+        has_corporate_discount: bool = False,
+        active_travel_advisories: bool = False,
+        force_live: bool = False,
+        cache_control_no_cache: bool = False,
+    ) -> CachedItineraryPayload | None:
+        """Return a candidate for evaluation only; shadow candidates are never serving hits."""
+        if not self.shadow_mode or self.enabled:
+            return None
+        return await self._lookup_candidate(
+            cache_key,
+            security_tier=security_tier,
+            has_corporate_discount=has_corporate_discount,
+            active_travel_advisories=active_travel_advisories,
+            force_live=force_live,
+            cache_control_no_cache=cache_control_no_cache,
+            allow_shadow_candidate=True,
+        )
+
+    async def _lookup_candidate(
+        self,
+        cache_key: SemanticCacheKey,
+        security_tier: str = "STANDARD",
+        has_corporate_discount: bool = False,
+        active_travel_advisories: bool = False,
+        force_live: bool = False,
+        cache_control_no_cache: bool = False,
+        allow_shadow_candidate: bool = False,
+    ) -> CachedItineraryPayload | None:
         """Executes Gate-Checked Vector Cache Lookup.
         Returns cached payload if security checks pass, similarity >= threshold, and
         data is fresh.
@@ -599,17 +715,25 @@ class SemanticCacheManager:
         if not self.enabled and not self.shadow_mode:
             return None
 
-        # Generate Query Embedding
-        query_vector = await self.embedding_provider.generate_embedding(cache_key.query_text)
+        # Embedding infrastructure is optional for live synthesis: failures become cache misses.
+        try:
+            query_vector = await self.embedding_provider.generate_embedding(cache_key.query_text)
+        except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+            logger.warning("Semantic cache embedding lookup unavailable: %s", exc)
+            return None
 
         # Gate 2: Multi-Tenant & User-Scoped Vector Search
         search_filter = cache_key.to_lookup_filter()
-        results = await self.vector_store.search(
-            vector=query_vector,
-            filter_metadata=search_filter,
-            top_k=1,
-            min_score=self.similarity_threshold,
-        )
+        try:
+            results = await self.vector_store.search(
+                vector=query_vector,
+                filter_metadata=search_filter,
+                top_k=1,
+                min_score=self.similarity_threshold,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Semantic cache vector lookup unavailable: %s", exc)
+            return None
         if not results:
             return None
         match = results[0]
@@ -629,6 +753,7 @@ class SemanticCacheManager:
             logger.error("Semantic cache payload scope mismatch for cache entry %s", match.cache_id)
             return None
         cached_payload.cosine_similarity_score = match.score
+        cached_payload.cache_entry_id = match.cache_id
 
         # Gate 3: Composite TTL Freshness Verification
         if not cached_payload.is_fresh():
@@ -663,7 +788,7 @@ class SemanticCacheManager:
             cache_key.tenant_id,
         )
         # Shadow mode may measure candidate hits but must never serve cached output.
-        if not self.enabled:
+        if not self.enabled and not allow_shadow_candidate:
             return None
         return cached_payload
 
@@ -712,7 +837,7 @@ class SemanticCacheManager:
         )
 
         record = ShadowTelemetryRecord(
-            cache_id=cached_payload.itinerary_id,
+            cache_id=cached_payload.cache_entry_id or cached_payload.itinerary_id,
             tenant_id=cached_payload.tenant_id,
             user_id=cached_payload.user_id,
             query_text=cached_payload.query_text,
@@ -737,6 +862,17 @@ class SemanticCacheManager:
         )
         return record
 
+    async def persist_shadow_telemetry(self, record: ShadowTelemetryRecord) -> None:
+        """Persist a shadow evaluation without storing raw query text."""
+        from services.common.db_repositories.semantic_cache import (
+            db_record_semantic_cache_shadow_telemetry,
+        )
+
+        try:
+            await db_record_semantic_cache_shadow_telemetry(asdict(record))
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.warning("Unable to persist semantic cache shadow telemetry: %s", exc)
+
     def calculate_composite_ttl(
         self,
         evidence_records: Sequence[EvidenceRecord | dict[str, Any]],
@@ -751,7 +887,7 @@ class SemanticCacheManager:
             if isinstance(rec, EvidenceRecord):
                 domain = rec.domain
                 fetched_at = rec.fetched_at
-                invalid_timestamp = False
+                invalid_timestamp = fetched_at is None
             else:
                 domain = str(rec.get("domain", "default"))
                 fetched_at_raw = rec.get("fetched_at")
@@ -764,17 +900,18 @@ class SemanticCacheManager:
                         fetched_at = None
                 else:
                     fetched_at = None
-                invalid_timestamp = (
-                    isinstance(fetched_at_raw, str) and bool(fetched_at_raw) and fetched_at is None
-                )
+                invalid_timestamp = fetched_at is None
             d_ttl = CacheKeyManager.get_default_ttl(domain)
-            if isinstance(rec, dict) and invalid_timestamp:
+            if invalid_timestamp:
                 remaining = 0.0
             elif fetched_at:
                 if fetched_at.tzinfo is None:
                     fetched_at = fetched_at.replace(tzinfo=UTC)
-                elapsed = max(0.0, (ref_time - fetched_at).total_seconds())
-                remaining = max(0.0, float(d_ttl) - elapsed)
+                if fetched_at > ref_time.replace(microsecond=0) + timedelta(minutes=5):
+                    remaining = 0.0
+                else:
+                    elapsed = max(0.0, (ref_time - fetched_at).total_seconds())
+                    remaining = max(0.0, float(d_ttl) - elapsed)
             else:
                 remaining = float(d_ttl)
             explicit_expiry = (
@@ -813,6 +950,20 @@ class SemanticCacheManager:
                     cache_key.tenant_id,
                 )
                 return False
+        if not evidence_records:
+            logger.info("Skipping semantic cache write because no source evidence was supplied")
+            return False
+        for evidence in evidence_records:
+            status = (
+                evidence.provider_status
+                if isinstance(evidence, EvidenceRecord)
+                else evidence.get("provider_status") or evidence.get("status")
+            )
+            if str(status or "").strip().casefold() not in {"available", "live", "cached"}:
+                logger.info(
+                    "Skipping semantic cache write because evidence status is not cacheable"
+                )
+                return False
         now = datetime.now(UTC)
         min_ttl_seconds = self.calculate_composite_ttl(evidence_records, now=now)
         if min_ttl_seconds <= 0:
@@ -836,18 +987,26 @@ class SemanticCacheManager:
             min_expires_at_iso=expires_at_dt.isoformat(),
             warnings=warnings or [],
         )
-        query_vector = await self.embedding_provider.generate_embedding(cache_key.query_text)
-        await self.vector_store.upsert(
-            tenant_id=cache_key.tenant_id,
-            vector=query_vector,
-            metadata={
-                "cache_id": cache_id,
-                **cache_key.to_lookup_filter(),
-                "query_text": cache_key.query_text,
-                "payload": asdict(payload),
-                "min_expires_at": expires_at_dt.isoformat(),
-            },
-        )
+        try:
+            query_vector = await self.embedding_provider.generate_embedding(cache_key.query_text)
+        except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+            logger.warning("Semantic cache embedding write unavailable: %s", exc)
+            return False
+        try:
+            await self.vector_store.upsert(
+                tenant_id=cache_key.tenant_id,
+                vector=query_vector,
+                metadata={
+                    "cache_id": cache_id,
+                    **cache_key.to_lookup_filter(),
+                    "query_text": cache_key.query_text,
+                    "payload": asdict(payload),
+                    "min_expires_at": expires_at_dt.isoformat(),
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Semantic cache vector write unavailable: %s", exc)
+            return False
         logger.info(
             "Cached semantic itinerary %s for tenant %s (Composite TTL: %ds)",
             cache_id,
@@ -953,10 +1112,13 @@ def create_semantic_cache_manager(
         else (getattr(ff_settings, "semantic_cache_shadow_mode", True) if ff_settings else True)
     )
 
-    if v_provider.lower() == "pgvector":
+    provider_name = v_provider.strip().lower()
+    if provider_name == "pgvector":
         store: VectorStoreAdapter = PgvectorStoreAdapter(db_pool=db_pool)
-    else:
+    elif provider_name in {"in_memory", "memory"}:
         store = InMemoryVectorStoreAdapter()
+    else:
+        raise ValueError(f"Unsupported semantic cache vector provider: {v_provider}")
 
     emb_provider: EmbeddingProvider = ProductionEmbeddingProvider(model_name=e_model)
 

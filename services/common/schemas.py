@@ -103,6 +103,7 @@ class PlanningInitiatedPayload(BaseModel):
     origin_nationality: str | None = None
     transit_country: str | None = None
     preserve_user_edits: bool = True
+    cache_control_no_cache: bool = False
     expected_version_number: int | None = None
     idempotency_key: str | None = None
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())

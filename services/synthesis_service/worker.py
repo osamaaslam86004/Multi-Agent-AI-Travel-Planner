@@ -23,6 +23,7 @@ try:
     )
 except ImportError:
     pass
+from services.common.cache.invalidation_consumer import SemanticCacheInvalidationConsumer
 from services.common.db import (
     db_get_tenant_policy,
     db_get_user_preferences,
@@ -89,6 +90,7 @@ STREAM_ACTIVITIES = ACTIVITIES_COMPLETED
 STREAM_TRANSPORT = TRANSPORT_COMPLETED
 STREAM_REQUIREMENTS = REQUIREMENTS_COMPLETED
 STREAM_OUT = SYNTHESIS_COMPLETED
+CACHE_INVALIDATION_STREAM = "stream:travel:cache:invalidation"
 CONSUMER_GROUP = "cg-synthesis-service"
 HOSTNAME = os.getenv("HOSTNAME") or os.getenv("POD_NAME") or "local-worker"
 CONSUMER_NAME = f"synthesis-worker-{HOSTNAME}-{os.getpid()}"
@@ -96,6 +98,7 @@ setup_telemetry(service_name="synthesis-service")
 tracer = get_tracer("travelbrain.synthesis_worker")
 event_bus = EventBus(redis_url=REDIS_URL)
 engine = SynthesisEngine()
+cache_invalidation_consumer = SemanticCacheInvalidationConsumer()
 barrier_sm: BarrierStateMachine | None = None
 synthesis_semaphore = asyncio.Semaphore(10)
 stop_event = asyncio.Event()
@@ -401,6 +404,11 @@ async def execute_synthesis(
                     structured_result = await engine.synthesize_canonical(
                         user_query=clean_query,
                         tenant_id=tenant_id,
+                        user_id=str(user_id),
+                        tenant_policy=tenant_policy or {},
+                        cache_control_no_cache=(
+                            str(data.get("cache_control_no_cache", "false")).lower() == "true"
+                        ),
                         evidence_by_domain={
                             "flight": clean_flights,
                             "hotel": clean_hotels,
@@ -813,6 +821,9 @@ async def handle_planning_initiated(event: CloudEvent[Any]) -> None:
             target_day=data.get("target_day"),
             target_section=data.get("target_section"),
             preserve_user_edits=data.get("preserve_user_edits"),
+            cache_control_no_cache=(
+                str(data.get("cache_control_no_cache", "false")).lower() == "true"
+            ),
             expected_version_number=data.get("expected_version_number"),
             requested_domains=req_domains,
             attempt_id=data.get("attempt_id"),
@@ -1012,6 +1023,19 @@ async def handle_agent_completed(event: CloudEvent[Any], domain: str) -> None:
         await db_mark_event_processed(tenant_id, event.id, CONSUMER_GROUP)
 
 
+async def handle_semantic_cache_invalidation(event: CloudEvent[Any]) -> None:
+    """Dispatch durable platform invalidation events to the tenant-scoped cache consumer."""
+    event_data = event.data
+    if hasattr(event_data, "model_dump"):
+        event_data = event_data.model_dump()
+    if not isinstance(event_data, dict):
+        raise TypeError("Semantic cache invalidation event data must be an object")
+    payload = dict(event_data)
+    if not payload.get("tenant_id") and event.tenant_id != "default":
+        payload["tenant_id"] = event.tenant_id
+    await cache_invalidation_consumer.handle_event(event.type, payload)
+
+
 async def janitor_loop() -> None:
     while not stop_event.is_set():
         try:
@@ -1044,6 +1068,13 @@ async def main() -> None:
     janitor_task = asyncio.create_task(janitor_loop())
     try:
         await asyncio.gather(
+            event_bus.consume(
+                CACHE_INVALIDATION_STREAM,
+                "cg-semantic-cache-invalidation",
+                f"{CONSUMER_NAME}-cache-invalidation",
+                handle_semantic_cache_invalidation,
+                stop_event=stop_event,
+            ),
             event_bus.consume(
                 "stream:travel:planning:initiated",
                 "cg-synthesis-init",

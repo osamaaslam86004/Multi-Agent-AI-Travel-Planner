@@ -3,6 +3,8 @@
 from datetime import UTC, datetime, timedelta
 from unittest import IsolatedAsyncioTestCase
 
+import httpx
+
 from services.common.ai_trust.claims import Claim, ClaimStatus, EvidenceRecord
 from services.common.cache.invalidation_consumer import (
     SemanticCacheInvalidationConsumer,
@@ -209,6 +211,34 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         self.assertGreaterEqual(inv_tenant, 1)
         self.assertIsNone(await mgr.lookup(key2))
 
+    async def test_missing_evidence_timestamp_fails_closed(self) -> None:
+        mgr = SemanticCacheManager(enabled=True)
+        evidence = EvidenceRecord(
+            evidence_id="missing-fetch-time",
+            domain="destination",
+            provider_status="AVAILABLE",
+            fetched_at=None,
+        )
+        self.assertEqual(mgr.calculate_composite_ttl([evidence]), 0)
+        key = mgr.build_cache_key("tenant_missing_time", "user_missing_time", "Lisbon")
+        self.assertFalse(await mgr.store(key, "Unverifiable freshness", [], [evidence]))
+
+    async def test_store_refuses_empty_evidence(self) -> None:
+        mgr = SemanticCacheManager(enabled=True)
+        key = mgr.build_cache_key("tenant_no_evidence", "user_no_evidence", "Lisbon")
+        self.assertFalse(await mgr.store(key, "No evidence itinerary", [], []))
+
+    async def test_store_refuses_stale_or_unavailable_evidence(self) -> None:
+        mgr = SemanticCacheManager(enabled=True)
+        key = mgr.build_cache_key("tenant_unavailable", "user_unavailable", "Lisbon")
+        evidence = EvidenceRecord(
+            evidence_id="unavailable-provider",
+            domain="destination",
+            provider_status="UNAVAILABLE",
+            fetched_at=datetime.now(UTC),
+        )
+        self.assertFalse(await mgr.store(key, "Unavailable source itinerary", [], [evidence]))
+
     async def test_expired_evidence_never_receives_minimum_sixty_second_ttl(self) -> None:
         mgr = SemanticCacheManager(enabled=True)
         now = datetime.now(UTC)
@@ -276,6 +306,10 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         ]
         self.assertTrue(await mgr.store(key, "Candidate only", [], evidence))
         self.assertIsNone(await mgr.lookup(key))
+        candidate = await mgr.lookup_shadow_candidate(key)
+        self.assertIsNotNone(candidate)
+        if candidate:
+            self.assertEqual(candidate.synthesized_text, "Candidate only")
 
     async def test_cache_control_no_cache_bypasses_lookup(self) -> None:
         store = InMemoryVectorStoreAdapter()
@@ -344,10 +378,28 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
     # Section 5 Gap Remediation Unit Tests
 
     async def test_section_5_gap_1_and_2_factory_and_production_embedding_provider(self) -> None:
-        """Verify factory construction and production embedding provider fallback."""
-        prod_emb = ProductionEmbeddingProvider("text-embedding-3-small")
+        """Verify real API embeddings and fail-closed behavior without credentials."""
+        with self.assertRaises(RuntimeError):
+            await ProductionEmbeddingProvider(
+                "text-embedding-3-small", api_key=""
+            ).generate_embedding("Test embedding query")
+
+        def embedding_response(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.url.path, "/v1/embeddings")
+            return httpx.Response(
+                200,
+                json={"data": [{"embedding": [0.25] * 1536}]},
+            )
+
+        prod_emb = ProductionEmbeddingProvider(
+            "text-embedding-3-small",
+            api_base_url="https://embedding.example/v1",
+            api_key="test-key",
+            transport=httpx.MockTransport(embedding_response),
+        )
         vec = await prod_emb.generate_embedding("Test embedding query")
         self.assertEqual(len(vec), 1536)
+        self.assertEqual(vec[0], 0.25)
 
         mgr_inmem = create_semantic_cache_manager(
             vector_provider="in_memory",
@@ -358,6 +410,14 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         self.assertTrue(mgr_inmem.enabled)
         self.assertEqual(mgr_inmem.similarity_threshold, 0.92)
         self.assertIsInstance(mgr_inmem.vector_store, InMemoryVectorStoreAdapter)
+
+        unavailable_manager = SemanticCacheManager(
+            embedding_provider=ProductionEmbeddingProvider(api_key=""),
+            enabled=True,
+            shadow_mode=False,
+        )
+        unavailable_key = unavailable_manager.build_cache_key("tenant_embed", "user_embed", "Kyoto")
+        self.assertIsNone(await unavailable_manager.lookup(unavailable_key))
 
     async def test_section_5_gap_3_and_5_event_driven_invalidation_consumer(self) -> None:
         """Verify invalidation consumer for user preferences, prompt updates, credentials, and purges."""
@@ -395,6 +455,20 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         )
         self.assertEqual(purged_u, 1)
         self.assertIsNone(await mgr.lookup(key_v2))
+        with self.assertRaises(ValueError):
+            await consumer.handle_event("user.preferences.updated", {"user_id": "u_inv"})
+
+        key_other_user = mgr.build_cache_key("t_privacy", "u_other", "Trip to Seoul")
+        key_target_user = mgr.build_cache_key("t_privacy", "u_target", "Trip to Seoul")
+        await mgr.store(key_other_user, "Other user", [], evidence)
+        await mgr.store(key_target_user, "Target user", [], evidence)
+        tenant_purged = await consumer.handle_event(
+            "tenant.privacy.purge_requested",
+            {"tenant_id": "t_privacy", "user_id": "u_target"},
+        )
+        self.assertEqual(tenant_purged, 2)
+        self.assertIsNone(await mgr.lookup(key_other_user))
+        self.assertIsNone(await mgr.lookup(key_target_user))
 
     async def test_section_5_gap_4_structured_shadow_telemetry_and_benchmark(self) -> None:
         """Verify shadow telemetry evaluation, claim parity score, and benchmark evaluation."""
@@ -423,6 +497,29 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         self.assertEqual(record.claim_parity_score, 1.0)
         self.assertTrue(record.pass_14day_benchmark)
         self.assertEqual(record.latency_saved_ms, 450.0)
+        await mgr.persist_shadow_telemetry(record)
+        from services.common.db_repositories.connections import _in_memory_db
+
+        stored_records = _in_memory_db.get("semantic_cache_shadow_telemetry", [])
+        self.assertTrue(any(item["cache_id"] == "itin_shadow" for item in stored_records))
+        self.assertNotIn("query_text", stored_records[-1])
+
+    async def test_security_bypass_detects_discount_and_tenant_security_policy(self) -> None:
+        mgr = SemanticCacheManager(enabled=True, shadow_mode=False)
+        self.assertTrue(
+            mgr.detect_corporate_discount(
+                "Book with this promo code",
+                preferences={"promo_code": "SAVE10"},
+            )
+        )
+        self.assertTrue(
+            mgr.detect_active_travel_advisories(
+                "Trip planning", {"provider_metadata": {"safety": "Emergency alert active"}}
+            )
+        )
+        key = mgr.build_cache_key("tenant_strict", "user_strict", "Tokyo")
+        self.assertIsNone(await mgr.lookup(key, security_tier="HIGH_COMPLIANCE"))
+        self.assertIsNone(await mgr.lookup(key, has_corporate_discount=True))
 
     async def test_section_5_gap_6_detect_active_travel_advisories(self) -> None:
         """Verify detection of travel advisories and safety alerts in query and evidence."""

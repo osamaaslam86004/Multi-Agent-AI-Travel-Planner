@@ -101,6 +101,7 @@ class BarrierStateMachine:
         target_day: int | None = None,
         target_section: str | None = None,
         preserve_user_edits: bool | None = None,
+        cache_control_no_cache: bool = False,
         expected_version_number: int | None = None,
         requested_domains: str | list[str] | None = None,
         attempt_id: str | None = None,
@@ -136,6 +137,7 @@ class BarrierStateMachine:
             mapping["target_section"] = target_section
         if preserve_user_edits is not None:
             mapping["preserve_user_edits"] = str(preserve_user_edits).lower()
+        mapping["cache_control_no_cache"] = str(cache_control_no_cache).lower()
         if expected_version_number is not None:
             mapping["expected_version_number"] = str(expected_version_number)
         if requested_domains:

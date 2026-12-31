@@ -921,6 +921,9 @@ async def plan_existing_trip(trip_id: str, plan_req: TripPlanRequestV2, request:
             target_day=plan_req.target_day,
             target_section=plan_req.target_section,
             preserve_user_edits=plan_req.preserve_user_edits,
+            cache_control_no_cache=(
+                "no-cache" in request.headers.get("Cache-Control", "").casefold()
+            ),
         )
         return res
     except ValueError as exc:
@@ -1241,6 +1244,9 @@ async def initiate_trip_plan(
             end_date=plan_req.end_date,
             mode="full",
             idempotency_key=idempotency_key,
+            cache_control_no_cache=(
+                "no-cache" in request.headers.get("Cache-Control", "").casefold()
+            ),
         )
         request_span.set_attribute("ai.trip_id", str(plan_res.get("trip_id", "")))
         request_span.set_attribute("ai.correlation_id", str(plan_res.get("correlation_id", "")))

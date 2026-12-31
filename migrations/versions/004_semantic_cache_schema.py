@@ -66,8 +66,46 @@ def upgrade() -> None:
         ON tenant_iso_semantic_cache USING hnsw (query_vector vector_cosine_ops);
     """)
 
+    # Privacy-minimized shadow evaluation metrics; raw query text is never persisted.
+    op.execute("""
+        CREATE TABLE IF NOT EXISTS semantic_cache_shadow_telemetry (
+            id BIGSERIAL PRIMARY KEY,
+            cache_id VARCHAR(64) NOT NULL,
+            tenant_id VARCHAR(64) NOT NULL REFERENCES tenants(tenant_id) ON DELETE CASCADE,
+            user_id VARCHAR(64) NOT NULL,
+            query_fingerprint VARCHAR(64) NOT NULL,
+            cosine_similarity_score DOUBLE PRECISION NOT NULL,
+            claim_parity_score DOUBLE PRECISION NOT NULL,
+            text_similarity_score DOUBLE PRECISION NOT NULL,
+            latency_saved_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+            token_cost_saved_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+            evaluated_at TIMESTAMPTZ NOT NULL,
+            pass_14day_benchmark BOOLEAN NOT NULL
+        );
+    """)
+    op.execute("ALTER TABLE semantic_cache_shadow_telemetry ENABLE ROW LEVEL SECURITY;")
+    op.execute("ALTER TABLE semantic_cache_shadow_telemetry FORCE ROW LEVEL SECURITY;")
+    op.execute(
+        "DROP POLICY IF EXISTS tenant_isolation_semantic_cache_telemetry_policy "
+        "ON semantic_cache_shadow_telemetry;"
+    )
+    op.execute("""
+        CREATE POLICY tenant_isolation_semantic_cache_telemetry_policy
+        ON semantic_cache_shadow_telemetry
+        USING (tenant_id = current_setting('app.current_tenant_id', true))
+        WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
+    """)
+    op.execute("""
+        CREATE INDEX IF NOT EXISTS idx_semantic_cache_shadow_telemetry_tenant_time
+        ON semantic_cache_shadow_telemetry (tenant_id, evaluated_at DESC);
+    """)
+
 
 def downgrade() -> None:
+    op.execute(
+        "DROP POLICY IF EXISTS tenant_isolation_semantic_cache_telemetry_policy ON semantic_cache_shadow_telemetry;"
+    )
+    op.execute("DROP TABLE IF EXISTS semantic_cache_shadow_telemetry;")
     op.execute(
         "DROP POLICY IF EXISTS tenant_isolation_semantic_cache_policy ON tenant_iso_semantic_cache;"
     )

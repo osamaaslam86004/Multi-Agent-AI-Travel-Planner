@@ -61,6 +61,7 @@ class PlanningInitiatedPayload(BaseModel):
     currency: str | None = "USD"
     origin_nationality: str | None = None
     transit_country: str | None = None
+    cache_control_no_cache: bool = False
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 

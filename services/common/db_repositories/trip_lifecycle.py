@@ -283,6 +283,7 @@ async def db_start_trip_planning(
     target_section: str | None = None,
     preserve_user_edits: bool = True,
     requested_domains: list[str] | None = None,
+    cache_control_no_cache: bool = False,
 ) -> dict[str, Any]:
     """Transitions trip to PLANNING and inserts outbox + trip_events + workflow_attempts
     atomically in a single PostgreSQL transaction before any planning event is emitted (Gap A).
@@ -460,6 +461,7 @@ async def db_start_trip_planning(
                             "budgets": execution_plan.budgets,
                         },
                         "preserve_user_edits": preserve_user_edits,
+                        "cache_control_no_cache": cache_control_no_cache,
                         "expected_version_number": lock_ver,
                         "idempotency_key": idem_key,
                         "created_at": datetime.now(UTC).isoformat(),
@@ -791,6 +793,7 @@ async def db_create_and_start_trip_plan(
     metadata: dict[str, Any] | None = None,
     mode: str = "full",
     idempotency_key: str | None = None,
+    cache_control_no_cache: bool = False,
 ) -> dict[str, Any]:
     """
     Atomically creates a DRAFT trip row, creates version-1 snapshot,
@@ -982,6 +985,7 @@ async def db_create_and_start_trip_plan(
                             "synthesis",
                         ],
                         "preserve_user_edits": True,
+                        "cache_control_no_cache": cache_control_no_cache,
                         "expected_version_number": 1,
                         "idempotency_key": idem_key,
                         "created_at": datetime.now(UTC).isoformat(),
