@@ -1,5 +1,4 @@
 """Enterprise Semantic Cache Manager for TravelBrain AI.
-
 Implements 4-Gate Governance:
 1. Documented Threat Model (Security checks, prompt injection defense, claim attribution)
 2. User and Multi-Tenant Isolation (PGvector RLS, metadata pre-filtering,
@@ -138,12 +137,14 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         h = hashlib.sha512(clean_text.encode("utf-8")).digest()
         for i in range(min(self.dimension, len(h))):
             raw_vector[i] += float(h[i]) / 255.0
+
         # Token-level trigram feature projections
         words = clean_text.split()
         for idx, word in enumerate(words):
             w_hash = int(hashlib.md5(word.encode("utf-8")).hexdigest(), 16)
             dim_idx = w_hash % self.dimension
             raw_vector[dim_idx] += (idx + 1) * 0.1
+
         # L2 normalize
         norm = math.sqrt(sum(v * v for v in raw_vector))
         if norm > 0:
@@ -152,11 +153,11 @@ class LocalEmbeddingProvider(EmbeddingProvider):
 
 
 class ProductionEmbeddingProvider(EmbeddingProvider):
-    """OpenAI-compatible remote embedding client; never substitutes fake embeddings."""
+    """Gemini-embedding-001 or OpenAI-compatible remote embedding client; never substitutes fake embeddings."""
 
     def __init__(
         self,
-        model_name: str = "text-embedding-3-small",
+        model_name: str = "gemini-embedding-001",
         dimension: int = 1536,
         api_base_url: str | None = None,
         api_key: str | None = None,
@@ -170,10 +171,13 @@ class ProductionEmbeddingProvider(EmbeddingProvider):
         self.api_base_url = (
             api_base_url
             or os.getenv("SEMANTIC_CACHE_EMBEDDING_API_BASE_URL")
-            or "https://api.openai.com/v1"
+            or "https://generativelanguage.googleapis.com/v1beta/openai"
         ).rstrip("/")
         self.api_key = (
-            api_key or os.getenv("SEMANTIC_CACHE_EMBEDDING_API_KEY") or os.getenv("OPENAI_API_KEY")
+            api_key
+            or os.getenv("SEMANTIC_CACHE_EMBEDDING_API_KEY")
+            or os.getenv("GEMINI_API_KEY")
+            or os.getenv("OPENAI_API_KEY")
         )
         self.timeout_seconds = timeout_seconds
         self.transport = transport
@@ -184,20 +188,23 @@ class ProductionEmbeddingProvider(EmbeddingProvider):
             raise RuntimeError("Semantic embedding API credentials are not configured")
         if not text.strip():
             raise ValueError("Embedding input cannot be empty")
+
         async with httpx.AsyncClient(
             timeout=self.timeout_seconds, transport=self.transport
         ) as client:
             response = await client.post(
                 f"{self.api_base_url}/embeddings",
                 headers={"Authorization": f"Bearer {self.api_key}"},
-                json={"model": self.model_name, "input": text},
+                json={"model": self.model_name, "input": text, "dimensions": self.dimension},
             )
             response.raise_for_status()
             payload = response.json()
+
         try:
             vector = payload["data"][0]["embedding"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ValueError("Embedding provider returned an invalid response shape") from exc
+
         if (
             not isinstance(vector, list)
             or len(vector) != self.dimension
@@ -208,7 +215,15 @@ class ProductionEmbeddingProvider(EmbeddingProvider):
             raise ValueError(
                 f"Embedding provider must return {self.dimension} finite numeric values"
             )
-        return [float(value) for value in vector]
+
+        # Ensure L2 normalization
+        norm = math.sqrt(sum(float(v) * float(v) for v in vector))
+        if norm > 0 and not math.isclose(norm, 1.0, rel_tol=1e-3):
+            vector = [float(v) / norm for v in vector]
+        else:
+            vector = [float(v) for v in vector]
+
+        return vector
 
 
 class VectorStoreAdapter(ABC):
@@ -511,7 +526,6 @@ class PgvectorStoreAdapter(VectorStoreAdapter):
 
 class SemanticCacheManager:
     """Governance-Enforced Enterprise Semantic Cache Engine.
-
     Coordinates 4-Gate verification, multi-tenant vector lookup, composite TTL
     decay, and telemetry instrumentation.
     """
@@ -634,7 +648,6 @@ class SemanticCacheManager:
         force_live: bool = False,
     ) -> tuple[bool, str]:
         """Gate 1: Evaluate Threat Model security bypass rules.
-
         Returns (is_bypassed, reason_code).
         """
         if force_live or cache_control_no_cache:
@@ -700,7 +713,6 @@ class SemanticCacheManager:
         allow_shadow_candidate: bool = False,
     ) -> CachedItineraryPayload | None:
         """Executes Gate-Checked Vector Cache Lookup.
-
         Returns cached payload if security checks pass, similarity >= threshold, and
         data is fresh.
         """
@@ -720,6 +732,7 @@ class SemanticCacheManager:
                 reason,
             )
             return None
+
         if not self.enabled and not self.shadow_mode:
             return None
 
@@ -800,7 +813,6 @@ class SemanticCacheManager:
             self.enabled,
             cache_key.tenant_id,
         )
-
         # Shadow mode may measure candidate hits but must never serve cached output.
         if not self.enabled and not allow_shadow_candidate:
             return None
@@ -828,7 +840,6 @@ class SemanticCacheManager:
             else getattr(c, "text", "").strip().lower()
             for c in (live_claims or [])
         }
-
         if cached_claim_texts and live_claim_texts:
             intersection = cached_claim_texts.intersection(live_claim_texts)
             union = cached_claim_texts.union(live_claim_texts)
@@ -851,7 +862,6 @@ class SemanticCacheManager:
             cached_payload.cosine_similarity_score >= self.similarity_threshold
             and claim_parity >= 0.80
         )
-
         record = ShadowTelemetryRecord(
             cache_id=cached_payload.cache_entry_id or cached_payload.itinerary_id,
             tenant_id=cached_payload.tenant_id,
@@ -865,7 +875,6 @@ class SemanticCacheManager:
             timestamp_iso=datetime.now(UTC).isoformat(),
             pass_14day_benchmark=pass_benchmark,
         )
-
         logger.info(
             "Semantic cache shadow telemetry evaluated for tenant %s [CacheID: %s]: "
             "ClaimParity=%.2f, TextSim=%.2f, LatencySaved=%.1fms, PassBenchmark=%s",
@@ -941,7 +950,6 @@ class SemanticCacheManager:
                     explicit_expiry = datetime.fromisoformat(explicit_expiry)
                 except ValueError:
                     explicit_expiry = ref_time
-
             if isinstance(explicit_expiry, datetime):
                 if explicit_expiry.tzinfo is None:
                     explicit_expiry = explicit_expiry.replace(tzinfo=UTC)
@@ -1001,7 +1009,6 @@ class SemanticCacheManager:
         evidence_serialized = [
             asdict(e) if isinstance(e, EvidenceRecord) else e for e in evidence_records
         ]
-
         cache_id = f"cache_{uuid.uuid4().hex}"
         payload = CachedItineraryPayload(
             itinerary_id=f"itin_{uuid.uuid4().hex[:12]}",
@@ -1121,7 +1128,7 @@ def create_semantic_cache_manager(
     e_model = (
         embedding_model
         or (getattr(ff_settings, "semantic_cache_embedding_model", None) if ff_settings else None)
-        or "text-embedding-3-small"
+        or "gemini-embedding-001"
     )
     threshold = (
         similarity_threshold
