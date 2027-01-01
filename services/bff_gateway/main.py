@@ -1006,6 +1006,7 @@ async def retry_trip_domains(trip_id: str, retry_req: TripRetryRequest, request:
         mode="full",
         idempotency_key=idempotency_key,
         user_query="Retry failed domains",
+        cache_control_no_cache="no-cache" in request.headers.get("Cache-Control", "").casefold(),
     )
     return res
 
@@ -1212,6 +1213,7 @@ async def regenerate_itinerary(trip_id: str, req: TripPlanRequestV2, request: Re
         target_day=req.target_day,
         target_section=req.target_section,
         preserve_user_edits=req.preserve_user_edits,
+        cache_control_no_cache="no-cache" in request.headers.get("Cache-Control", "").casefold(),
     )
     return res
 

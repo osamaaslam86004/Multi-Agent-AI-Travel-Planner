@@ -6,7 +6,11 @@ import math
 import uuid
 from typing import Any
 
-from services.common.db_repositories.connections import get_tenant_conn, init_db_pool
+from services.common.db_repositories.connections import (
+    _in_memory_db,
+    get_tenant_conn,
+    init_db_pool,
+)
 
 logger = logging.getLogger("travelbrain.db.semantic_cache")
 
@@ -81,6 +85,19 @@ async def db_save_semantic_cache_entry(
                         ),
                     )
                     return cid
+    _in_memory_db.setdefault("tenant_iso_semantic_cache", []).append(
+        {
+            "cache_id": cid,
+            "tenant_id": tenant_id,
+            "user_id": user_id,
+            "preference_hash": preference_hash,
+            "prompt_version_id": prompt_version_id,
+            "query_text": query_text,
+            "query_vector": list(query_vector),
+            "response_json": dict(payload_dict),
+            "min_expires_at": min_expires_at_iso,
+        }
+    )
     return cid
 
 
@@ -99,7 +116,11 @@ async def db_purge_semantic_cache_for_tenant(tenant_id: str) -> int:
                     )
                     return int(cur.rowcount or 0)
             return 0
-    return 0
+    records = _in_memory_db.setdefault("tenant_iso_semantic_cache", [])
+    retained = [item for item in records if item.get("tenant_id") != tenant_id]
+    purged = len(records) - len(retained)
+    _in_memory_db["tenant_iso_semantic_cache"] = retained
+    return purged
 
 
 async def db_record_semantic_cache_shadow_telemetry(record: dict[str, Any]) -> None:
@@ -149,9 +170,16 @@ async def db_record_semantic_cache_shadow_telemetry(record: dict[str, Any]) -> N
                             cache_id, tenant_id, user_id, query_fingerprint,
                             cosine_similarity_score, claim_parity_score, text_similarity_score,
                             latency_saved_ms, token_cost_saved_usd, evaluated_at,
-                            pass_14day_benchmark
-                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::timestamptz,%s)""",
-                        values,
+                            pass_14day_benchmark, adjudicated_correct,
+                            unsupported_claim_delta_pct, p99_latency_ms, token_savings_pct
+                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::timestamptz,%s,%s,%s,%s,%s)""",
+                        (
+                            *values,
+                            record.get("adjudicated_correct"),
+                            record.get("unsupported_claim_delta_pct"),
+                            record.get("p99_latency_ms"),
+                            record.get("token_savings_pct"),
+                        ),
                     )
                 return
     from services.common.db_repositories.connections import _in_memory_db
@@ -169,5 +197,9 @@ async def db_record_semantic_cache_shadow_telemetry(record: dict[str, Any]) -> N
             "token_cost_saved_usd": values[8],
             "timestamp_iso": values[9],
             "pass_14day_benchmark": values[10],
+            "adjudicated_correct": record.get("adjudicated_correct"),
+            "unsupported_claim_delta_pct": record.get("unsupported_claim_delta_pct"),
+            "p99_latency_ms": record.get("p99_latency_ms"),
+            "token_savings_pct": record.get("token_savings_pct"),
         }
     )

@@ -110,6 +110,10 @@ class ShadowTelemetryRecord:
     token_cost_saved_usd: float
     timestamp_iso: str
     pass_14day_benchmark: bool
+    adjudicated_correct: bool | None = None
+    unsupported_claim_delta_pct: float | None = None
+    p99_latency_ms: float | None = None
+    token_savings_pct: float | None = None
 
 
 class EmbeddingProvider(ABC):
@@ -826,6 +830,10 @@ class SemanticCacheManager:
         live_claims: Sequence[dict[str, Any] | Any] | None = None,
         live_latency_ms: float = 0.0,
         live_cost_usd: float = 0.0,
+        adjudicated_correct: bool | None = None,
+        unsupported_claim_delta_pct: float | None = None,
+        p99_latency_ms: float | None = None,
+        token_savings_pct: float | None = None,
     ) -> ShadowTelemetryRecord:
         """Evaluates shadow lookup against live synthesis output for telemetry and 14-day benchmark."""
         cached_claim_texts = {
@@ -874,6 +882,10 @@ class SemanticCacheManager:
             token_cost_saved_usd=max(0.0, live_cost_usd),
             timestamp_iso=datetime.now(UTC).isoformat(),
             pass_14day_benchmark=pass_benchmark,
+            adjudicated_correct=adjudicated_correct,
+            unsupported_claim_delta_pct=unsupported_claim_delta_pct,
+            p99_latency_ms=p99_latency_ms,
+            token_savings_pct=token_savings_pct,
         )
         logger.info(
             "Semantic cache shadow telemetry evaluated for tenant %s [CacheID: %s]: "

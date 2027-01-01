@@ -1,6 +1,6 @@
 # TravelBrain AI Alembic Schema
 ## Fresh Database Baseline
-This repository intentionally keeps consolidated revisions for a fresh database rebuild. The legacy revision history (001 through 010, including the former 006, 007, and 008 revisions) has been retired and consolidated. The current semantic-cache revision is `006_semantic_cache_schema`.
+This repository intentionally keeps consolidated revisions for a fresh database rebuild. The legacy revision history (001 through 010, including the former 006, 007, and 008 revisions) has been retired and consolidated. The current semantic-cache revision is `007_semantic_cache_acceptance_gate`.
 | Revision | File | Scope |
 |---|---|---|
 | `002_enterprise_identity_schema` | `002_enterprise_identity_schema.py` | Phase 2 identity, organization, federation, SSO and SCIM tables |
@@ -8,15 +8,16 @@ This repository intentionally keeps consolidated revisions for a fresh database 
 | `004_trip_lifecycle_workflow_management` | `004_trip_lifecycle_workflow_management.py` | Phase 4 trip lifecycle, workflow attempts, cancellation fencing and processed-event idempotency |
 | `005_agent_expansion` | `005_ai_plateform_personalization_and_intelligence.py` | Consolidated Phase 6 AI platform schema: generation ledger, usage/budget accounting, preferences & personalization audit, provider quality & provenance, prompt activation pointers & activation audit, tenant hard-constraint policy persistence, and shadow policy (routing & claim validation) comparison audit tables |
 | `006_semantic_cache_schema` | `004_semantic_cache_schema.py` | Phase 6 enterprise semantic cache schema: pgvector vector table, tenant-scoped RLS, lookup/expiry/HNSW indexes, and tenant-isolated shadow telemetry table |
+| `007_semantic_cache_acceptance_gate` | `007_semantic_cache_acceptance_gate.py` | Adds human-adjudication and measured KPI columns plus durable 14-day acceptance-run history; promotion gate is fail-closed |
 
-**Alembic head:** `006_semantic_cache_schema`.
+**Alembic head:** `007_semantic_cache_acceptance_gate`.
 
 ### Consolidation & Semantic Cache Note
-The Phase 6 AI platform schema additions are consolidated into revision `005_agent_expansion` (`005_ai_plateform_personalization_and_intelligence.py`), and Phase 6 Enterprise Semantic Caching schema follows it via revision `006_semantic_cache_schema` (`004_semantic_cache_schema.py`).
+The Phase 6 AI platform schema additions are consolidated into revision `005_agent_expansion` (`005_ai_plateform_personalization_and_intelligence.py`), and Phase 6 Enterprise Semantic Caching schema follows it via revision `006_semantic_cache_schema` (`004_semantic_cache_schema.py`), then revision `007_semantic_cache_acceptance_gate` adds benchmark adjudication and evaluation history.
 
 The Phase 6 schema baseline includes:
 - **Enterprise Semantic Cache (`004_semantic_cache_schema.py`)**: Enables the `vector` extension and creates `tenant_iso_semantic_cache` with pgvector 1536-dimensional query vectors, serialized JSONB itinerary payloads, preference fingerprinting (`preference_hash`), prompt version tagging, and composite TTL expiry tracking (`min_expires_at`). Enforces forced PostgreSQL Row-Level Security and tenant-scoped compound, expiry, and HNSW cosine indexes.
-- **Semantic Cache Shadow Telemetry**: Creates `semantic_cache_shadow_telemetry` with forced tenant RLS, per-hit similarity/claim/text parity, latency and estimated token-cost savings, benchmark outcome, and a one-way query fingerprint rather than raw query text.
+- **Semantic Cache Shadow Telemetry**: Creates `semantic_cache_shadow_telemetry` with forced tenant RLS, per-hit similarity/claim/text parity, latency and estimated token-cost savings, benchmark outcome, and a one-way query fingerprint rather than raw query text. Revision 007 adds nullable human adjudication, unsupported-claim delta, p99 latency, and token-savings percentage inputs, plus durable acceptance-run history. The gate fails closed until required adjudicated and measured values exist.
 - **AI Generation Ledger & Usage Attribution**: `ai_generation_records`, `provider_usage`, `llm_budget_reservations`, `provider_quality_observations`, and `llm_usage.generation_id` linkage.
 - **Personalization & Preference Audit**: `user_preferences` expansion (weights & expirations) and `user_preference_audit` table.
 - **Prompt Governance & Activation**: `prompt_active_pointers` and `prompt_activation_audit` tables with scope and tenant-level override audit history.

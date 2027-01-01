@@ -1,10 +1,10 @@
 """Database Integration Tests for Enterprise Semantic Cache RLS, HNSW & Persistence (Phase 6).
-
 Step 3 Live PostgreSQL Validation Gate.
 Tests repository methods, PgvectorStoreAdapter, shadow telemetry persistence, RLS cross-tenant isolation,
 and HNSW vector similarity search against running PostgreSQL/pgvector instance or fallback.
 """
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from unittest import IsolatedAsyncioTestCase
@@ -17,6 +17,8 @@ from services.common.db_repositories.semantic_cache import (
     db_save_semantic_cache_entry,
 )
 
+logger = logging.getLogger("travelbrain.tests.db")
+
 
 class TestSemanticCacheDB(IsolatedAsyncioTestCase):
     """Integration test suite validating Step 3 (Live PostgreSQL Validation) for Phase 6 Semantic Cache."""
@@ -27,12 +29,11 @@ class TestSemanticCacheDB(IsolatedAsyncioTestCase):
         self.tenant_a = "tenant_test_a"
         self.tenant_b = "tenant_test_b"
         self.user_id = "usr_123"
-
         try:
             pool = await init_db_pool(allow_fallback=True)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Database pool initialization fallback in setup: %s", exc)
             pool = None
-
         if pool is not None:
             for tid in (self.tenant_id, self.tenant_a, self.tenant_b):
                 async with get_tenant_conn(tid, service_name="synthesis_service") as conn:
@@ -48,8 +49,10 @@ class TestSemanticCacheDB(IsolatedAsyncioTestCase):
         for tid in (self.tenant_id, self.tenant_a, self.tenant_b):
             try:
                 await db_purge_semantic_cache_for_tenant(tid)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to purge semantic cache for tenant %s during teardown: %s", tid, exc
+                )
 
     async def test_semantic_cache_db_repository_fallback(self) -> None:
         """Test DB persistence and purge repository functions with RLS context."""
@@ -65,7 +68,6 @@ class TestSemanticCacheDB(IsolatedAsyncioTestCase):
         )
         self.assertIsNotNone(cache_id)
         self.assertTrue(cache_id.startswith("cache_"))
-
         purged = await db_purge_semantic_cache_for_tenant(self.tenant_id)
         self.assertIsInstance(purged, int)
         self.assertGreaterEqual(purged, 1)
@@ -121,7 +123,6 @@ class TestSemanticCacheDB(IsolatedAsyncioTestCase):
             top_k=1,
             min_score=0.90,
         )
-
         if results:  # In live PG environment, verify result attributes
             self.assertEqual(len(results), 1)
             self.assertEqual(results[0].cache_id, cache_id)

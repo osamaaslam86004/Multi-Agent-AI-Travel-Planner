@@ -1,10 +1,10 @@
-"""
-Performance and Load Integration Benchmark for HNSW Vector Search (Phase 6).
+"""Performance and Load Integration Benchmark for HNSW Vector Search (Phase 6).
 Populates 1,000 synthetic 1536-dimensional vector embeddings into tenant_iso_semantic_cache
 and validates PostgreSQL query planner index selection (idx_semantic_cache_vector_hnsw),
 query execution latency, throughput, and Row-Level Security performance under load.
 """
 
+import logging
 import math
 import random
 import time
@@ -16,6 +16,8 @@ from services.common.db_repositories.connections import get_tenant_conn, init_db
 from services.common.db_repositories.semantic_cache import (
     db_purge_semantic_cache_for_tenant,
 )
+
+logger = logging.getLogger("travelbrain.tests.perf")
 
 TENANT_ID = "tenant_perf_hnsw_load"
 USER_ID = "usr_perf_bench"
@@ -40,8 +42,8 @@ class TestHNSWVectorSearchPerformance(unittest.IsolatedAsyncioTestCase):
         """Ensure database pool is initialized and benchmark tenant is purged prior to run."""
         try:
             await init_db_pool(allow_fallback=True)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Database pool initialization fallback in perf setup: %s", exc)
         await db_purge_semantic_cache_for_tenant(TENANT_ID)
 
     async def asyncTearDown(self) -> None:
@@ -98,7 +100,6 @@ class TestHNSWVectorSearchPerformance(unittest.IsolatedAsyncioTestCase):
                             expires_at,
                         )
                     )
-
                 await cur.executemany(insert_sql, records)
 
         duration = time.perf_counter() - start_time
@@ -124,7 +125,6 @@ class TestHNSWVectorSearchPerformance(unittest.IsolatedAsyncioTestCase):
 
     async def test_02_observe_hnsw_index_scan_and_query_plan(self) -> None:
         """Executes EXPLAIN ANALYZE under 1,000 record load to inspect index scan behavior."""
-
         pool = await init_db_pool(allow_fallback=True)
         if pool is None:
             self.skipTest("Live PostgreSQL pool not available for performance test.")
@@ -149,7 +149,6 @@ class TestHNSWVectorSearchPerformance(unittest.IsolatedAsyncioTestCase):
             await cur.execute(explain_sql, (query_vec_str, TENANT_ID, query_vec_str))
             plan_rows = await cur.fetchall()
             plan_text = "\n".join(r[0] for r in plan_rows)
-
             print("\n[EXPLAIN ANALYZE Query Plan (1,000 Vectors)]:")
             print(plan_text)
 
@@ -206,10 +205,4 @@ class TestHNSWVectorSearchPerformance(unittest.IsolatedAsyncioTestCase):
         print(f"  - P95 Latency:     {p95_latency:.2f} ms")
         print(f"  - P99 Latency:     {p99_latency:.2f} ms")
 
-        self.assertLess(
-            avg_latency, 50.0, "Average vector cosine search latency must be under 50ms."
-        )
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertLess(avg_latency, 50.0, "Average search latency must be under 50ms.")

@@ -36,7 +36,18 @@ async def db_delete_user_preferences(user_id: str, tenant_id: str = "default") -
                             "VALUES (%s, %s, %s, 'DELETE', '[\"all\"]'::jsonb)",
                             (f"pa_{uuid.uuid4().hex[:16]}", tenant_id, user_id),
                         )
-                    return bool(deleted)
+                        from services.common.cache.invalidation_events import (
+                            enqueue_semantic_cache_invalidation,
+                        )
+
+                        await enqueue_semantic_cache_invalidation(
+                            cur,
+                            "user.preferences.updated",
+                            tenant_id=tenant_id,
+                            user_id=user_id,
+                            reason="preferences_deleted",
+                        )
+                return bool(deleted)
     prefs = _in_memory_db["user_preferences"].get(user_id)
     if prefs and prefs.get("tenant_id", "default") == tenant_id:
         del _in_memory_db["user_preferences"][user_id]
@@ -48,6 +59,14 @@ async def db_delete_user_preferences(user_id: str, tenant_id: str = "default") -
                 "action": "DELETE",
                 "changed_fields": ["all"],
             }
+        )
+        from services.common.cache.invalidation_events import publish_semantic_cache_invalidation
+
+        await publish_semantic_cache_invalidation(
+            "user.preferences.updated",
+            tenant_id=tenant_id,
+            user_id=user_id,
+            reason="preferences_deleted",
         )
         return True
     return False
@@ -115,9 +134,28 @@ async def db_save_user_preferences(prefs: dict[str, Any]) -> None:
                             json.dumps(sorted(prefs.keys() - {"user_id", "tenant_id"})),
                         ),
                     )
+                    from services.common.cache.invalidation_events import (
+                        enqueue_semantic_cache_invalidation,
+                    )
+
+                    await enqueue_semantic_cache_invalidation(
+                        cur,
+                        "user.preferences.updated",
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        reason="preferences_updated",
+                    )
                 return
     _in_memory_db["user_preferences"][user_id] = dict(
         prefs, preference_id=pref_id, tenant_id=tenant_id
+    )
+    from services.common.cache.invalidation_events import publish_semantic_cache_invalidation
+
+    await publish_semantic_cache_invalidation(
+        "user.preferences.updated",
+        tenant_id=tenant_id,
+        user_id=user_id,
+        reason="preferences_updated",
     )
 
 

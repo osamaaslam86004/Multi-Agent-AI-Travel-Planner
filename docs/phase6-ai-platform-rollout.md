@@ -30,3 +30,7 @@ pytest -v
 ```
 
 The CI workflow uses the same complete `tests/` suite. Record the exact test counts, skipped tests, warnings, and command in the release handoff. PostgreSQL/Redis integration requirements must be provided by CI services or explicitly marked as skipped by their test fixtures; unit and fake-provider tests must not depend on external AI credentials.
+
+## Semantic-cache acceptance gate
+
+The semantic-cache 14-day gate is evaluated every six hours by the synthesis worker. The gate requires at least 1,000 shadow pairs and 1,000 adjudicated pairs across 14 observed calendar days, precision of at least 99.5%, no unsupported-claim increase, p99 latency below 150 ms, and token savings of at least 30%. The evaluator persists aggregate results in `semantic_cache_acceptance_runs` and fails closed when any evidence field is missing. It does not change the serving feature flag; semantic caching remains disabled until the gate passes and a separately approved canary is initiated.

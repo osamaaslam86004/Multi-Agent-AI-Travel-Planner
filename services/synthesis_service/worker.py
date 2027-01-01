@@ -23,6 +23,7 @@ try:
     )
 except ImportError:
     pass
+from services.common.cache.acceptance import evaluate_semantic_cache_acceptance
 from services.common.cache.invalidation_consumer import SemanticCacheInvalidationConsumer
 from services.common.db import (
     db_get_tenant_policy,
@@ -1048,6 +1049,20 @@ async def janitor_loop() -> None:
         await asyncio.sleep(1.0)
 
 
+async def semantic_cache_acceptance_loop() -> None:
+    """Run the rolling 14-day acceptance gate every six hours; never auto-enable serving."""
+    while not stop_event.is_set():
+        try:
+            result = await evaluate_semantic_cache_acceptance()
+            logger.info("Semantic-cache 14-day acceptance evaluation: %s", result)
+        except Exception:
+            logger.exception("Semantic-cache acceptance evaluation failed")
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=6 * 60 * 60)
+        except TimeoutError:
+            continue
+
+
 async def main() -> None:
     global barrier_sm
     await init_db_pool(service_name="synthesis_service")
@@ -1066,6 +1081,7 @@ async def main() -> None:
             pass
     asyncio.create_task(start_health_server())
     janitor_task = asyncio.create_task(janitor_loop())
+    acceptance_task = asyncio.create_task(semantic_cache_acceptance_loop())
     try:
         await asyncio.gather(
             event_bus.consume(
@@ -1134,6 +1150,7 @@ async def main() -> None:
         )
     finally:
         janitor_task.cancel()
+        acceptance_task.cancel()
         await event_bus.close()
         logger.info("Synthesis worker shutdown complete.")
 

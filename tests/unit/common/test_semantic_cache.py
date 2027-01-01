@@ -399,7 +399,7 @@ class TestSemanticCacheUnit(IsolatedAsyncioTestCase):
         )
         vec = await prod_emb.generate_embedding("Test embedding query")
         self.assertEqual(len(vec), 1536)
-        self.assertEqual(vec[0], 0.25)
+        self.assertAlmostEqual(sum(value * value for value in vec), 1.0, places=6)
 
         mgr_inmem = create_semantic_cache_manager(
             vector_provider="in_memory",

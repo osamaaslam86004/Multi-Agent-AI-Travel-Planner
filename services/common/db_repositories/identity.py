@@ -1468,6 +1468,9 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
                         (uid, uid),
                     )
                     await cur.execute("DELETE FROM scim_users WHERE user_name = %s;", (_email,))
+                    from services.common.cache.invalidation_events import publish_privacy_purge
+
+                    await publish_privacy_purge(str(_tid), user_id=str(uid), tenant_wide=False)
                     cleaned_count += 1
         return cleaned_count
     now_iso = datetime.now(UTC).isoformat()
@@ -1496,5 +1499,13 @@ async def db_purge_hard_deleted_accounts(dry_run: bool = False) -> int:
                     profile.status = "deleted"
                 _in_memory_db["user_credentials"].pop(uid, None)
                 _in_memory_db["user_preferences"].pop(uid, None)
+                tenant_value = (
+                    profile.get("tenant_id", "default")
+                    if isinstance(profile, dict)
+                    else getattr(profile, "tenant_id", "default")
+                )
+                from services.common.cache.invalidation_events import publish_privacy_purge
+
+                await publish_privacy_purge(str(tenant_value), user_id=str(uid), tenant_wide=False)
             cleaned_count += 1
     return cleaned_count
